@@ -238,6 +238,8 @@ impl Model {
                 dispatch: None,
                 kv_caches: None,
                 cpu_kv_caches: None,
+                delta_kv_caches: vec![],
+                delta_steps: vec![],
                 capture_per_layer: None,
                 weight_store: None,
             },

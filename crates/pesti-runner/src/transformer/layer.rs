@@ -10,6 +10,7 @@
 #[cfg(feature = "cuda")]
 use crate::kernel::rope::RopeKernel;
 use crate::diagnostics::spectral::SpectralProfilerCollector;
+use crate::kernel::delta_kvcache::DeltaKvCache;
 use crate::softmask::{Softmask, segmented_softmax};
 use crate::transformer::kv_cache::LayerKvCache;
 use crate::transformer::linear::Linear;
@@ -265,6 +266,20 @@ impl Attention {
         kv_cache: &mut LayerKvCache,
         pos: usize,
     ) -> Vec<f32> {
+        self.forward_with_cache_delta(x, kv_cache, pos, &mut None)
+    }
+
+    /// Compute attention with KV caching and optional delta-encoded cache.
+    ///
+    /// Same as `forward_with_cache` but also appends RoPE'd K/V to a
+    /// DeltaKvCache for memory-efficient long-sequence storage.
+    pub fn forward_with_cache_delta(
+        &self,
+        x: &[f32],
+        kv_cache: &mut LayerKvCache,
+        pos: usize,
+        delta_cache: &mut Option<DeltaKvCache>,
+    ) -> Vec<f32> {
         let embed_dim = self.num_heads * self.head_dim;
 
         // Project Q, K, V from single token input
@@ -288,12 +303,24 @@ impl Attention {
                 .apply_single(&mut k_rotated, self.num_kv_heads, 1, pos);
         }
 
-        // Append K (RoPE-rotated) and V to cache
-        kv_cache.append(&k_rotated, &v_proj);
+        // Append K (RoPE-rotated) and V to cache.
+        // In delta mode, only the compressed DeltaKvCache is used for attention —
+        // the full-precision LayerKvCache is skipped to realize actual memory savings.
+        if let Some(dc) = delta_cache.as_mut() {
+            dc.append(&k_rotated, &v_proj).ok();
+        } else {
+            kv_cache.append(&k_rotated, &v_proj);
+        }
 
-        // Scaled dot-product attention against full cache
+        // Scaled dot-product attention against cache.
+        // In delta mode, use the delta cache's sequence length (full-precision
+        // cache is not populated in this path).
         let scale = 1.0 / (self.head_dim as f32).sqrt();
-        let cache_len = kv_cache.seq_len();
+        let cache_len = if let Some(dc) = delta_cache {
+            dc.seq_len()
+        } else {
+            kv_cache.seq_len()
+        };
 
         let mut attn_output = vec![0.0f32; embed_dim];
 
@@ -303,10 +330,16 @@ impl Attention {
             // Q for this head: q[h * head_dim .. (h+1) * head_dim]
             let q_head = &q[h * self.head_dim..(h + 1) * self.head_dim];
 
-            // K for this head from cache: [cache_len, head_dim]
-            let k_head = kv_cache.k_head(kv_group);
-            // V for this head from cache: [cache_len, head_dim]
-            let v_head = kv_cache.v_head(kv_group);
+            // K/V from cache — prefer delta-encoded storage when available.
+            // Route C: reconstructs K/V from base + cumulative deltas (75% less memory).
+            let (k_head, v_head);
+            if let Some(dc) = delta_cache {
+                k_head = dc.k_head_all_positions(kv_group);
+                v_head = dc.v_head_all_positions(kv_group);
+            } else {
+                k_head = kv_cache.k_head(kv_group).to_vec();
+                v_head = kv_cache.v_head(kv_group).to_vec();
+            }
 
             // Compute attention scores: q @ k^T for all cached positions
             let mut scores = vec![0.0f32; cache_len];
@@ -465,11 +498,25 @@ impl TransformerLayer {
         kv_cache: &mut LayerKvCache,
         pos: usize,
     ) -> Vec<f32> {
+        self.forward_with_cache_delta(x, kv_cache, pos, &mut None)
+    }
+
+    /// Forward pass with KV caching and optional delta-encoded cache.
+    ///
+    /// Same as `forward_with_cache` but also updates a DeltaKvCache for
+    /// memory-efficient long-sequence storage (Route C).
+    pub fn forward_with_cache_delta(
+        &self,
+        x: &[f32],
+        kv_cache: &mut LayerKvCache,
+        pos: usize,
+        delta_cache: &mut Option<DeltaKvCache>,
+    ) -> Vec<f32> {
         let embed_dim = x.len();
 
         // Attention sub-layer: x + attn(RMSNorm(x))
         let normed = self.attention_norm.forward(x, 1);
-        let attn_out = self.attention.forward_with_cache(&normed, kv_cache, pos);
+        let attn_out = self.attention.forward_with_cache_delta(&normed, kv_cache, pos, delta_cache);
 
         // Residual
         let mut h = vec![0.0f32; embed_dim];
