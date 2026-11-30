@@ -1,6 +1,6 @@
-use pesti_runner::diagnostics::spectral::SpectralProfiler;
 use pesti_structural_tokenizer::StructuralTokenizer;
 use rmcp::{handler::server::wrapper::Parameters, schemars, tool, tool_router};
+use std::sync::Arc;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct FileRequest {
@@ -8,13 +8,73 @@ pub struct FileRequest {
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
-pub struct SpectralAnalysisRequest {
-    /// 2D attention matrix as [query_positions][key_positions]
-    pub matrix: Vec<Vec<f64>>,
+pub struct SandboxRunRequest {
+    pub sandbox_id: String,
+    pub command: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct SandboxShutdownRequest {
+    pub sandbox_id: String,
+}
+
+#[derive(Debug)]
+struct SandboxClient {
+    base_url: String,
+    http: reqwest::Client,
+}
+
+impl SandboxClient {
+    fn new() -> Self {
+        let base_url = std::env::var("SANDBOX_URL")
+            .unwrap_or_else(|_| "http://localhost:9090".to_string());
+        Self { base_url, http: reqwest::Client::new() }
+    }
+
+    async fn spawn(&self) -> Result<String, String> {
+        let resp = self.http.post(format!("{}/sandboxes", self.base_url))
+            .send().await
+            .map_err(|e| format!("Sandbox server unreachable at {}: {}", self.base_url, e))?;
+        if !resp.status().is_success() {
+            return Err(format!("Spawn failed ({}): {}", resp.status(), resp.text().await.unwrap_or_default()));
+        }
+        let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+        body.get("sandbox_id").and_then(|v| v.as_str()).map(String::from)
+            .ok_or_else(|| "No sandbox_id in response".to_string())
+    }
+
+    async fn run(&self, id: &str, cmd: &str) -> Result<String, String> {
+        let resp = self.http.post(format!("{}/sandboxes/{}/run", self.base_url, id))
+            .json(&serde_json::json!({"command": cmd}))
+            .send().await
+            .map_err(|e| format!("Run failed: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("Run error ({}): {}", resp.status(), resp.text().await.unwrap_or_default()));
+        }
+        resp.text().await.map_err(|e| e.to_string())
+    }
+
+    async fn shutdown(&self, id: &str) -> Result<String, String> {
+        let resp = self.http.delete(format!("{}/sandboxes/{}", self.base_url, id))
+            .send().await
+            .map_err(|e| format!("Shutdown failed: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("Shutdown error ({}): {}", resp.status(), resp.text().await.unwrap_or_default()));
+        }
+        resp.text().await.map_err(|e| e.to_string())
+    }
 }
 
 #[derive(Debug, Clone)]
-pub struct PestiMcpServer;
+pub struct PestiMcpServer {
+    sandbox: Arc<SandboxClient>,
+}
+
+impl Default for PestiMcpServer {
+    fn default() -> Self {
+        Self { sandbox: Arc::new(SandboxClient::new()) }
+    }
+}
 
 #[tool_router(server_handler)]
 impl PestiMcpServer {
@@ -106,32 +166,28 @@ impl PestiMcpServer {
         }
     }
 
-    #[tool(description = "Analyze attention matrix for spectral degeneracy using RMT bounds. Takes a square 2D attention matrix (query x key) and returns effective rank, participation ratio, Marchenko-Pastur bounds, and severity assessment.")]
-    fn spectral_analyze(&self, params: Parameters<SpectralAnalysisRequest>) -> String {
-        let request = &params.0;
-        let n = request.matrix.len();
-        if n == 0 {
-            return "Error: empty attention matrix".to_string();
+    #[tool(description = "Spawn a new isolated microVM sandbox. Returns sandbox_id for use with sandbox_run and sandbox_shutdown.")]
+    async fn sandbox_spawn(&self) -> String {
+        match self.sandbox.spawn().await {
+            Ok(id) => serde_json::json!({"sandbox_id": id, "status": "spawned"}).to_string(),
+            Err(e) => format!("Error: {}", e),
         }
-        let m = request.matrix[0].len();
-        if m != n {
-            return format!("Error: attention matrix must be square (got {}x{})", n, m);
-        }
+    }
 
-        // Convert to ndarray Array2<f32>
-        use ndarray::Array2;
-        let mut data = vec![0.0f32; n * n];
-        for i in 0..n {
-            for j in 0..n {
-                data[i * n + j] = request.matrix[i][j] as f32;
-            }
+    #[tool(description = "Run a shell command inside an existing sandbox. Returns stdout/stderr/exit_code as JSON.")]
+    async fn sandbox_run(&self, params: Parameters<SandboxRunRequest>) -> String {
+        match self.sandbox.run(&params.0.sandbox_id, &params.0.command).await {
+            Ok(body) => body,
+            Err(e) => format!("Error: {}", e),
         }
-        let attention = Array2::from_shape_vec((n, n), data).unwrap();
+    }
 
-        // Analyze using RMT-based spectral profiler
-        let profiler = SpectralProfiler::new();
-        let spectrum = profiler.analyze_attention(0, 0, &attention);
-        serde_json::to_string_pretty(&spectrum).unwrap_or_else(|e| format!("Serialization error: {}", e))
+    #[tool(description = "Shut down and destroy a sandbox by its ID.")]
+    async fn sandbox_shutdown(&self, params: Parameters<SandboxShutdownRequest>) -> String {
+        match self.sandbox.shutdown(&params.0.sandbox_id).await {
+            Ok(body) => body,
+            Err(e) => format!("Error: {}", e),
+        }
     }
 }
 
@@ -139,9 +195,9 @@ impl PestiMcpServer {
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
 
-    let server = PestiMcpServer;
+    let server = PestiMcpServer::default();
 
-    eprintln!("PESTI MCP Server starting...");
+    eprintln!("PESTI MCP Server starting... (sandbox: {})", std::env::var("SANDBOX_URL").unwrap_or_else(|_| "http://localhost:9090".into()));
     let running = rmcp::serve_server(server, (tokio::io::stdin(), tokio::io::stdout())).await?;
     running.waiting().await?;
 
