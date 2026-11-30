@@ -67,21 +67,25 @@ impl CudaBridge {
                 .memcpy_htod(weights, &mut w_dev)
                 .map_err(|e| format!("cudaMemcpy H2D W failed: {:?}", e))?;
 
-            // Compute C = X @ W^T where X is [m,k], W is [n,k] -> C is [m,n]
+            // Compute C = X @ W^T where X is [m,k] row-major, W is [n,k] row-major -> C is [m,n]
+            // cuBLAS is column-major. In col-major terms: C_colmajor[n,m] = W @ X^T
+            //   - A=W stored as row-major[n,k]=col-major[k,n], use transa=T, lda=k
+            //   - B=X stored as row-major[m,k]=col-major[k,m], use transb=N, ldb=k
+            //   - C=[n,m] col-major, ldc=n (for batch_size=1 flat output is identical)
             let alpha = f16::from_f32(1.0);
             let beta = f16::from_f32(0.0);
 
             unsafe {
                 self.blas.gemm(
                     GemmConfig {
-                        transa: sys::cublasOperation_t::CUBLAS_OP_N,
-                        transb: sys::cublasOperation_t::CUBLAS_OP_T,
+                        transa: sys::cublasOperation_t::CUBLAS_OP_T,
+                        transb: sys::cublasOperation_t::CUBLAS_OP_N,
                         m: n as i32,
                         n: m as i32,
                         k: k as i32,
                         alpha,
-                        lda: n as i32,
-                        ldb: m as i32,
+                        lda: k as i32,
+                        ldb: k as i32,
                         beta,
                         ldc: n as i32,
                     },
@@ -143,21 +147,25 @@ impl CudaBridge {
                 crate::error::RunnerError::Kernel(format!("cudaMemcpy H2D X failed: {:?}", e))
             })?;
 
-            // Compute C = X @ W^T where X is [m,k], W is [n,k] -> C is [m,n]
+            // Compute C = X @ W^T where X is [m,k] row-major, W is [n,k] row-major -> C is [m,n]
+            // cuBLAS is column-major. In col-major terms: C_colmajor[n,m] = W @ X^T
+            //   - A=W stored as row-major[n,k]=col-major[k,n], use transa=T, lda=k
+            //   - B=X stored as row-major[m,k]=col-major[k,m], use transb=N, ldb=k
+            //   - C=[n,m] col-major, ldc=n (for batch_size=1 flat output is identical)
             let alpha = f16::from_f32(1.0);
             let beta = f16::from_f32(0.0);
 
             unsafe {
                 self.blas.gemm(
                     GemmConfig {
-                        transa: sys::cublasOperation_t::CUBLAS_OP_N,
-                        transb: sys::cublasOperation_t::CUBLAS_OP_T,
+                        transa: sys::cublasOperation_t::CUBLAS_OP_T,
+                        transb: sys::cublasOperation_t::CUBLAS_OP_N,
                         m: n as i32,
                         n: m as i32,
                         k: k as i32,
                         alpha,
-                        lda: n as i32,
-                        ldb: m as i32,
+                        lda: k as i32,
+                        ldb: k as i32,
                         beta,
                         ldc: n as i32,
                     },
