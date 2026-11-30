@@ -1318,65 +1318,97 @@ impl AttentionDispatch {
         let mut output = vec![0.0f32; batch_size * seq_len * embed_dim];
         let cache_len = start_pos + seq_len;
         let heads_per_group = self.num_heads / self.num_kv_heads;
+
+        // Flash attention optimization: use blocked GEMM for score computation
+        // instead of scalar dot products. Extract K/V matrices per KV head once,
+        // then compute scores via Q @ K^T and output via scores @ V.
+        let gemm = crate::kernel::gemm::CpuGemmKernel::new();
+
         for b in 0..batch_size {
+            // For each KV head group, extract the full K and V matrices from cache.
+            // Layout: [cache_len × head_dim] — row j is position j's vector.
+            let mut k_matrices: Vec<Vec<f32>> = Vec::with_capacity(self.num_kv_heads);
+            let mut v_matrices: Vec<Vec<f32>> = Vec::with_capacity(self.num_kv_heads);
+
+            for group in 0..self.num_kv_heads {
+                let mut k_mat = vec![0.0f32; cache_len * self.head_dim];
+                let mut v_mat = vec![0.0f32; cache_len * self.head_dim];
+                for j in 0..cache_len {
+                    let k_slice = Self::extract_head_slice(key_cache, true, group, j, self.head_dim);
+                    let v_slice = Self::extract_head_slice(value_cache, false, group, j, self.head_dim);
+                    if k_slice.len() == self.head_dim {
+                        for d in 0..self.head_dim {
+                            k_mat[j * self.head_dim + d] = k_slice[d].to_f32();
+                        }
+                    }
+                    if v_slice.len() == self.head_dim {
+                        for d in 0..self.head_dim {
+                            v_mat[j * self.head_dim + d] = v_slice[d].to_f32();
+                        }
+                    }
+                }
+                k_matrices.push(k_mat);
+                v_matrices.push(v_mat);
+            }
+
+            // For each position in the chunk, compute attention using GEMM.
             for pos in 0..seq_len {
                 let q_idx = (b * seq_len + pos) * embed_dim;
                 let mut attn_output = vec![0.0f32; self.num_heads * self.head_dim];
 
-                // Per-head GQA attention. Each query head h attends over the KV
-                // cache using its group's KV head (h / heads_per_group), with its
-                // OWN score vector and OWN softmax. (The previous code summed all
-                // heads' Q·K into one scalar per position and shared a single
-                // softmax across heads — that is not attention and produced
-                // garbage.)
+                // Causal mask: position `pos` can only attend to 0..(start_pos + pos)
+                let max_causal_j = (start_pos + pos).min(cache_len - 1);
+
                 for h in 0..self.num_heads {
-                    let q_start = q_idx + h * self.head_dim;
                     let group = h / heads_per_group;
+                    let q_head = &q_rope[q_idx + h * self.head_dim..q_idx + (h + 1) * self.head_dim];
+                    let k_mat = &k_matrices[group];
+                    let v_mat = &v_matrices[group];
 
-                    // scores[j] = scale * dot(q_head_h, k_head_group @ pos j)
-                    // Causal masking: position `pos` in chunk can only attend to
-                    // positions 0..(start_pos + pos), not future positions in chunk.
-                    let max_causal_j = start_pos + pos;
+                    // scores[j] = scale * dot(q_head, k_mat[j]) for j in 0..=max_causal_j
+                    // Use GEMM: [1 × head_dim] @ [cache_len × head_dim]^T → [1 × cache_len]
                     let mut scores = vec![f32::NEG_INFINITY; cache_len];
-                    for j in 0..=max_causal_j.min(cache_len - 1) {
-                        let k_slice =
-                            Self::extract_head_slice(key_cache, true, group, j, self.head_dim);
-                        if k_slice.len() == self.head_dim {
-                            let mut sum = 0.0f32;
-                            for d in 0..self.head_dim {
-                                sum += q_rope[q_start + d] * k_slice[d].to_f32();
-                            }
-                            scores[j] = sum * scale;
-                        }
+                    if max_causal_j > 0 {
+                        // Extract causal portion of K matrix
+                        let k_causal = &k_mat[..(max_causal_j + 1) * self.head_dim];
+                        gemm.gemm_f32_t(
+                            q_head,
+                            k_causal,
+                            &mut scores[..max_causal_j + 1],
+                            1,
+                            max_causal_j + 1,
+                            self.head_dim,
+                            scale,
+                            0.0,
+                        ).ok();
                     }
 
-                    // Per-head numerically-stable softmax.
-                    let max_val = scores.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                    let exps: Vec<f32> = scores.iter().map(|w| (*w - max_val).exp()).collect();
-                    let exp_sum: f32 = exps.iter().sum();
-                    let inv_sum = if exp_sum > 0.0 {
-                        1.0 / exp_sum
-                    } else {
-                        1.0 / cache_len as f32
-                    };
+                    // Per-head numerically-stable softmax (only over causal positions).
+                    let causal_scores = &mut scores[..max_causal_j + 1];
+                    let max_val = causal_scores.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                    let exp_sum: f32 = causal_scores.iter()
+                        .map(|w| (*w - max_val).exp())
+                        .sum();
+                    let inv_sum = if exp_sum > 0.0 { 1.0 / exp_sum } else { 1.0 / (max_causal_j + 1) as f32 };
 
-                    // V-weighted sum for this head (only over causally valid positions).
-                    for d in 0..self.head_dim {
-                        let mut sum = 0.0f32;
-                        for j in 0..=max_causal_j.min(cache_len - 1) {
-                            let v_slice = Self::extract_head_slice(
-                                value_cache,
-                                false,
-                                group,
-                                j,
-                                self.head_dim,
-                            );
-                            if !v_slice.is_empty() {
-                                sum += (exps[j] * inv_sum) * v_slice[d].to_f32();
-                            }
-                        }
-                        attn_output[h * self.head_dim + d] = sum;
+                    // Normalize scores in-place to get attention weights.
+                    for w in causal_scores.iter_mut() {
+                        *w = (*w - max_val).exp() * inv_sum;
                     }
+
+                    // attn_out[d] = sum_j weights[j] * v_mat[j][d]
+                    // Use GEMM: [1 × (max_causal_j+1)] @ [(max_causal_j+1) × head_dim] → [1 × head_dim]
+                    let v_causal = &v_mat[..(max_causal_j + 1) * self.head_dim];
+                    gemm.gemm_f32(
+                        causal_scores,
+                        v_causal,
+                        &mut attn_output[h * self.head_dim..(h + 1) * self.head_dim],
+                        1,
+                        self.head_dim,
+                        max_causal_j + 1,
+                        1.0,
+                        0.0,
+                    ).ok();
                 }
 
                 let wo_output = self.wo.forward(ctx, &attn_output, 1)?;
