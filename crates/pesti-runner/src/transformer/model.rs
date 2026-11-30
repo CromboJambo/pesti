@@ -739,7 +739,62 @@ impl LlamaModel {
         // This reduces memory bandwidth by 4-8x vs f32 for Q4_K/Q8_0 models.
         model.apply_quantized_weights(&weights);
 
+        // Initialize fused attention kernels for GPU dispatch (CUDA only).
+        // TEMPORARILY DISABLED — investigating CUDA_ERROR_ILLEGAL_ADDRESS
+        // #[cfg(feature = "cuda")]
+        // model.init_fused_kernels();
+
         Ok(model)
+    }
+
+    /// Load fused attention kernels into all AttentionDispatch layers.
+    /// Must be called after CUDA initialization when running on GPU.
+    #[cfg(feature = "cuda")]
+    fn init_fused_kernels(&mut self) {
+        use crate::cuda_runtime::{CudaRuntime, is_available};
+        use crate::kernel::fused_attention_conformant::{FusedAttentionArch, FusedAttentionKernelBuilder};
+
+        if !is_available() {
+            return;
+        }
+
+        let rt = match CudaRuntime::new(0) {
+            Ok(rt) => rt,
+            Err(e) => {
+                tracing::warn!(error = %e, "Failed to init CUDA runtime for fused kernels");
+                return;
+            }
+        };
+
+        let stream = match rt.new_stream() {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(error = %e, "Failed to create CUDA stream for fused kernels");
+                return;
+            }
+        };
+
+        // Build fused kernel for each layer.
+        if let Some(layers) = &mut self.dispatch_layers {
+            for (i, layer_dispatch) in layers.iter_mut().enumerate() {
+                let result = FusedAttentionKernelBuilder::new(
+                    FusedAttentionArch::MmaSync,
+                    rt.context().clone(),
+                    stream.clone(),
+                )
+                .build();
+
+                match result {
+                    Ok(kernel) => {
+                        layer_dispatch.attention.set_fused_kernel(kernel);
+                        tracing::debug!(layer = i, "Loaded fused attention kernel");
+                    }
+                    Err(e) => {
+                        tracing::warn!(layer = i, error = %e, "Failed to build fused attention kernel");
+                    }
+                }
+            }
+        }
     }
 
     /// Run attention spectral diagnostics on this model.
@@ -2567,6 +2622,15 @@ impl LlamaModel {
             .unwrap_or(self.config.max_seq_len)
             + 1; // +1 to handle edge case where we generate exactly max_seq_len tokens
         if self.kv_caches.is_none() {
+            // Always initialize delta_kv_caches with correct length so layer
+            // indexing works even when no delta kernel is available.
+            if self.delta_kv_caches.len() != self.config.num_layers {
+                let mut init = Vec::with_capacity(self.config.num_layers);
+                for _ in 0..self.config.num_layers {
+                    init.push(None);
+                }
+                self.delta_kv_caches = init;
+            }
             let mut key_caches = Vec::with_capacity(self.config.num_layers);
             let mut value_caches = Vec::with_capacity(self.config.num_layers);
             for _ in 0..self.config.num_layers {
@@ -2927,6 +2991,7 @@ impl LlamaModel {
         let last_start = (chunk_size - 1) * hidden_dim;
         Ok(h[last_start..].to_vec())
     }
+
 
     /// Get the model architecture string from GGUF header.
     pub fn architecture(header: &GgufHeader) -> Option<&str> {

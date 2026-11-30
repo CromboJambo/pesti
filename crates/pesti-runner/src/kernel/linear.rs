@@ -211,13 +211,24 @@ impl LinearLayer for GpuLinearLayer {
         let w_dev = self.get_or_upload_weights()?;
         let x_f16: Vec<half::f16> = x.iter().map(|&v| half::f16::from_f32(v)).collect();
 
-        crate::kernel::cuda_bridge::gemm_f16_with_persistent_weights(
+        let mut output = crate::kernel::cuda_bridge::gemm_f16_with_persistent_weights(
             &x_f16,
             &w_dev,
             batch_size,
             self.out_features,
             self.in_features,
-        )
+        )?;
+
+        // Apply bias (matching CpuLinearLayer behavior)
+        if let Some(ref bias) = self.bias {
+            for b in 0..batch_size {
+                for o in 0..self.out_features {
+                    output[b * self.out_features + o] += bias[o];
+                }
+            }
+        }
+
+        Ok(output)
     }
 
     fn in_features(&self) -> usize {

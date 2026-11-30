@@ -204,10 +204,12 @@ impl Model {
                 kv_caches: None,
                 #[cfg(feature = "cuda")]
                 delta_kv_caches: vec![],
+                delta_steps: vec![],
                 cpu_kv_caches: None,
                 capture_per_layer: None,
                 dispatch_layers: None,
                 output_weight_t_gpu: None,
+                cached_output_f16: None,
                 #[cfg(feature = "cuda")]
                 q4k_kvcache: None,
                 weight_store: None,

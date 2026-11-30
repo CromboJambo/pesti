@@ -1368,7 +1368,9 @@ impl AttentionDispatch {
                     // scores[j] = scale * dot(q_head, k_mat[j]) for j in 0..=max_causal_j
                     // Use GEMM: [1 × head_dim] @ [cache_len × head_dim]^T → [1 × cache_len]
                     let mut scores = vec![f32::NEG_INFINITY; cache_len];
-                    if max_causal_j > 0 {
+                    // Compute scores for all causal positions (including position 0).
+                    // max_causal_j is always >= 0 here since cache_len >= 1.
+                    {
                         // Extract causal portion of K matrix
                         let k_causal = &k_mat[..(max_causal_j + 1) * self.head_dim];
                         gemm.gemm_f32_t(
