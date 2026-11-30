@@ -8,7 +8,13 @@ use rand::SeedableRng;
 use std::path::Path;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let model_path = Path::new("conformance-corpus/qwen2.5-0.5b-instruct-q4_k_m.gguf");
+    // Accept optional model path as first argument
+    let args: Vec<String> = std::env::args().collect();
+    let model_path = if args.len() > 1 {
+        Path::new(&args[1])
+    } else {
+        Path::new("conformance-corpus/qwen2.5-0.5b-instruct-q4_k_m.gguf")
+    };
     if !model_path.exists() {
         eprintln!("Model not found: {:?}", model_path);
         return Err("Model file not found".into());

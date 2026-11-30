@@ -19,6 +19,12 @@ pub struct CudaBridge {
 }
 
 impl CudaBridge {
+    /// Get a reference to the CUDA stream (for weight uploads etc.)
+    #[cfg(feature = "cuda")]
+    pub fn stream(&self) -> &Arc<CudaStream> {
+        &self.stream
+    }
+
     /// Create a new CUDA bridge with cuBLAS handle.
     pub fn new() -> Result<Self, String> {
         #[cfg(feature = "cuda")]
@@ -34,6 +40,81 @@ impl CudaBridge {
 
         #[cfg(not(feature = "cuda"))]
         Err("CUDA feature not enabled".to_string())
+    }
+
+    /// Execute F32 GEMM: y = x @ W^T where x is [m,k], W is [n,k] -> y is [m,n]
+    pub fn gemm_f32(
+        &self,
+        x: &[f32],
+        weights: &[f32],
+        m: usize,
+        n: usize,
+        k: usize,
+    ) -> Result<Vec<f32>, String> {
+        #[cfg(feature = "cuda")]
+        {
+            use cudarc::cublas::sys;
+
+            let stream = &self.stream;
+
+            // Allocate device memory for f32 data
+            let mut x_dev = unsafe { stream.alloc(x.len()) }
+                .map_err(|e| format!("cudaMalloc X (f32) failed: {:?}", e))?;
+            let mut w_dev = unsafe { stream.alloc(weights.len()) }
+                .map_err(|e| format!("cudaMalloc W (f32) failed: {:?}", e))?;
+            let mut y_dev = unsafe { stream.alloc(m * n) }
+                .map_err(|e| format!("cudaMalloc Y (f32) failed: {:?}", e))?;
+
+            // Copy input to device
+            stream
+                .memcpy_htod(x, &mut x_dev)
+                .map_err(|e| format!("cudaMemcpy H2D X (f32) failed: {:?}", e))?;
+            stream
+                .memcpy_htod(weights, &mut w_dev)
+                .map_err(|e| format!("cudaMemcpy H2D W (f32) failed: {:?}", e))?;
+
+            // Compute C = X @ W^T using f32 cuBLAS (sgemm)
+            // Same layout as f16 version but with f32 alpha/beta
+            let alpha = 1.0f32;
+            let beta = 0.0f32;
+
+            unsafe {
+                self.blas.gemm(
+                    GemmConfig {
+                        transa: sys::cublasOperation_t::CUBLAS_OP_T,
+                        transb: sys::cublasOperation_t::CUBLAS_OP_N,
+                        m: n as i32,
+                        n: m as i32,
+                        k: k as i32,
+                        alpha,
+                        lda: k as i32,
+                        ldb: k as i32,
+                        beta,
+                        ldc: n as i32,
+                    },
+                    &w_dev,
+                    &x_dev,
+                    &mut y_dev,
+                );
+            }
+
+            // Copy result back to host
+            let mut y_host = vec![0.0f32; m * n];
+            stream
+                .memcpy_dtoh(&y_dev, &mut y_host)
+                .map_err(|e| format!("cudaMemcpy D2H Y (f32) failed: {:?}", e))?;
+
+            drop(x_dev);
+            drop(w_dev);
+            drop(y_dev);
+
+            Ok(y_host)
+        }
+
+        #[cfg(not(feature = "cuda"))]
+        {
+            Err("CUDA feature not enabled".to_string())
+        }
     }
 
     /// Execute F16 GEMM: y = x @ W^T where x is [m,k], W is [n,k] -> y is [m,n]
@@ -205,6 +286,81 @@ pub fn get_bridge() -> &'static CudaBridge {
         Ok(b) => b,
         Err(e) => panic!("CUDA bridge init failed: {}", e),
     })
+}
+
+impl CudaBridge {
+    /// Execute F32 GEMM with pre-uploaded device weights (persistent buffer).
+    pub fn gemm_f32_with_device_weights(
+        &self,
+        x: &[f32],
+        w_dev: &cudarc::driver::CudaSlice<f32>,
+        m: usize,
+        n: usize,
+        k: usize,
+    ) -> crate::error::Result<Vec<f32>> {
+        #[cfg(feature = "cuda")]
+        {
+            use cudarc::cublas::sys;
+
+            let stream = &self.stream;
+
+            // Allocate device memory for input and output only (weights already on GPU)
+            let mut x_dev = unsafe { stream.alloc(x.len()) }.map_err(|e| {
+                crate::error::RunnerError::Kernel(format!("cudaMalloc X f32 failed: {:?}", e))
+            })?;
+            let mut y_dev = unsafe { stream.alloc(m * n) }.map_err(|e| {
+                crate::error::RunnerError::Kernel(format!("cudaMalloc Y f32 failed: {:?}", e))
+            })?;
+
+            // Copy input to device
+            stream.memcpy_htod(x, &mut x_dev).map_err(|e| {
+                crate::error::RunnerError::Kernel(format!("cudaMemcpy H2D X f32 failed: {:?}", e))
+            })?;
+
+            // Compute C = X @ W^T using f32 (sgemm)
+            let alpha = 1.0f32;
+            let beta = 0.0f32;
+
+            unsafe {
+                self.blas.gemm(
+                    GemmConfig {
+                        transa: sys::cublasOperation_t::CUBLAS_OP_T,
+                        transb: sys::cublasOperation_t::CUBLAS_OP_N,
+                        m: n as i32,
+                        n: m as i32,
+                        k: k as i32,
+                        alpha,
+                        lda: k as i32,
+                        ldb: k as i32,
+                        beta,
+                        ldc: n as i32,
+                    },
+                    w_dev,
+                    &x_dev,
+                    &mut y_dev,
+                );
+            }
+
+            // Copy result back to host (no sync — caller will sync once at end of forward pass)
+            let mut y_host = vec![0.0f32; m * n];
+            stream.memcpy_dtoh(&y_dev, &mut y_host).map_err(|e| {
+                crate::error::RunnerError::Kernel(format!("cudaMemcpy D2H Y f32 failed: {:?}", e))
+            })?;
+
+            // Free device memory
+            drop(x_dev);
+            drop(y_dev);
+
+            Ok(y_host)
+        }
+
+        #[cfg(not(feature = "cuda"))]
+        {
+            Err(crate::error::RunnerError::Kernel(
+                "CUDA feature not enabled".to_string(),
+            ))
+        }
+    }
 }
 
 /// Free function wrapper for GEMM (f16 input/output, returns f32).

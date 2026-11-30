@@ -169,6 +169,10 @@ impl LinearLayer for CpuLinearLayer {
 pub struct GpuLinearLayer {
     weight_f16: Vec<half::f16>,
     weight_dev: std::sync::Mutex<Option<cudarc::driver::CudaSlice<half::f16>>>,
+    /// F32 mode: store weights in f32 and use sgemm for higher precision
+    use_f32: bool,
+    weight_f32: Option<Vec<f32>>,
+    weight_f32_dev: std::sync::Mutex<Option<cudarc::driver::CudaSlice<f32>>>,
     bias: Option<Vec<f32>>,
     in_features: usize,
     out_features: usize,
@@ -182,14 +186,33 @@ impl GpuLinearLayer {
         in_features: usize,
         out_features: usize,
     ) -> Self {
-        let weight_f16: Vec<half::f16> = weight.iter().map(|&v| half::f16::from_f32(v)).collect();
-        drop(weight);
-        Self {
-            weight_f16,
-            weight_dev: std::sync::Mutex::new(None),
-            bias,
-            in_features,
-            out_features,
+        // Check if f32 mode is enabled via environment variable
+        let use_f32 = std::env::var("PESTI_GPU_F32").map(|v| v == "1" || v == "true").unwrap_or(false);
+        
+        if use_f32 {
+            Self {
+                weight_f16: vec![],
+                weight_dev: std::sync::Mutex::new(None),
+                use_f32: true,
+                weight_f32: Some(weight.clone()),
+                weight_f32_dev: std::sync::Mutex::new(None),
+                bias,
+                in_features,
+                out_features,
+            }
+        } else {
+            let weight_f16: Vec<half::f16> = weight.iter().map(|&v| half::f16::from_f32(v)).collect();
+            drop(weight);
+            Self {
+                weight_f16,
+                weight_dev: std::sync::Mutex::new(None),
+                use_f32: false,
+                weight_f32: None,
+                weight_f32_dev: std::sync::Mutex::new(None),
+                bias,
+                in_features,
+                out_features,
+            }
         }
     }
 
@@ -203,21 +226,55 @@ impl GpuLinearLayer {
         *guard = Some(w_dev);
         Ok(guard.as_ref().unwrap().clone())
     }
+
+    fn get_or_upload_weights_f32(&self) -> Result<cudarc::driver::CudaSlice<f32>> {
+        let mut guard = self.weight_f32_dev.lock().unwrap();
+        if let Some(w) = guard.as_ref() {
+            return Ok(w.clone());
+        }
+        let weights = self.weight_f32.as_ref().ok_or_else(|| {
+            crate::error::RunnerError::Kernel("f32 mode enabled but no f32 weights".to_string())
+        })?;
+        // Upload f32 weights to GPU
+        let bridge = crate::kernel::cuda_bridge::get_bridge();
+        let mut w_dev = unsafe {
+            bridge.stream().alloc(weights.len()).map_err(|e| {
+                crate::error::RunnerError::Kernel(format!("cudaMalloc f32 weights failed: {:?}", e))
+            })?
+        };
+        bridge.stream().memcpy_htod(weights, &mut w_dev).map_err(|e| {
+            crate::error::RunnerError::Kernel(format!("cudaMemcpy H2D f32 weights failed: {:?}", e))
+        })?;
+        *guard = Some(w_dev);
+        Ok(guard.as_ref().unwrap().clone())
+    }
 }
 
 #[cfg(feature = "cuda")]
 impl LinearLayer for GpuLinearLayer {
     fn forward(&self, x: &[f32], batch_size: usize) -> Result<Vec<f32>> {
-        let w_dev = self.get_or_upload_weights()?;
-        let x_f16: Vec<half::f16> = x.iter().map(|&v| half::f16::from_f32(v)).collect();
-
-        let mut output = crate::kernel::cuda_bridge::gemm_f16_with_persistent_weights(
-            &x_f16,
-            &w_dev,
-            batch_size,
-            self.out_features,
-            self.in_features,
-        )?;
+        let mut output = if self.use_f32 {
+            // F32 mode: use sgemm with f32 weights and f32 input
+            let w_dev = self.get_or_upload_weights_f32()?;
+            crate::kernel::cuda_bridge::get_bridge().gemm_f32_with_device_weights(
+                x,
+                &w_dev,
+                batch_size,
+                self.out_features,
+                self.in_features,
+            )?
+        } else {
+            // F16 mode: convert to f16 and use standard gemm
+            let w_dev = self.get_or_upload_weights()?;
+            let x_f16: Vec<half::f16> = x.iter().map(|&v| half::f16::from_f32(v)).collect();
+            crate::kernel::cuda_bridge::gemm_f16_with_persistent_weights(
+                &x_f16,
+                &w_dev,
+                batch_size,
+                self.out_features,
+                self.in_features,
+            )?
+        };
 
         // Apply bias (matching CpuLinearLayer behavior)
         if let Some(ref bias) = self.bias {
