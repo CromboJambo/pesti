@@ -508,6 +508,10 @@ pub struct LlamaModel {
     /// every forward call dominated step time.
     #[cfg(feature = "cuda")]
     pub output_weight_t_gpu: Option<Tensor>,
+    /// Cached host-side f16 copy of transposed output weights [hidden×vocab].
+    /// Avoids rebuilding 134M-element transpose on every forward call.
+    #[cfg(feature = "cuda")]
+    pub cached_output_f16: Option<Vec<half::f16>>,
     /// Shared weight store (set when loaded via `from_store`). Allows multiple
     /// model instances to share the same underlying mmap'd weight file.
     pub weight_store: Option<std::sync::Arc<WeightStore>>,
@@ -702,6 +706,8 @@ impl LlamaModel {
         let dispatch_layers = Some(Self::build_dispatch_layers(&layers));
         #[cfg(feature = "cuda")]
         let output_weight_t_gpu = Self::build_output_weight_t_gpu(&output, &config, vocab_size);
+        #[cfg(feature = "cuda")]
+        let cached_output_f16 = Self::build_cached_output_f16(&output, &config);
 
         let mut model = Self {
             config,
@@ -724,6 +730,8 @@ impl LlamaModel {
             dispatch_layers,
             #[cfg(feature = "cuda")]
             output_weight_t_gpu,
+            #[cfg(feature = "cuda")]
+            cached_output_f16,
             weight_store: None,
         };
 
@@ -948,6 +956,31 @@ impl LlamaModel {
         }
     }
 
+    /// Build a cached host-side f16 copy of the transposed output weights
+    /// [hidden × vocab]. Avoids rebuilding this 134M-element transpose on
+    /// every forward call during prefill.
+    #[cfg(feature = "cuda")]
+    fn build_cached_output_f16(
+        output: &Option<Linear>,
+        config: &LlamaConfig,
+    ) -> Option<Vec<half::f16>> {
+        let output = output.as_ref()?;
+        if !crate::kernel::candle_bridge::bridge_is_cuda() {
+            return None;
+        }
+        let hidden = config.embed_dim;
+        let vocab = output.weight.len() / hidden;
+        let weight = &output.weight;
+        // Weight is stored [vocab, hidden] row-major. Transpose to [hidden, vocab].
+        let mut w_t: Vec<half::f16> = Vec::with_capacity(hidden * vocab);
+        for k in 0..hidden {
+            for v in 0..vocab {
+                w_t.push(half::f16::from_f32(weight[v * hidden + k]));
+            }
+        }
+        Some(w_t)
+    }
+
     /// Build a model from already-loaded safetensors weights.
     ///
     /// Unlike GGUF, safetensors doesn't embed model config — the caller must
@@ -1098,6 +1131,8 @@ impl LlamaModel {
         let dispatch_layers = Some(Self::build_dispatch_layers(&layers));
         #[cfg(feature = "cuda")]
         let output_weight_t_gpu = Self::build_output_weight_t_gpu(&output, &config, vocab_size);
+        #[cfg(feature = "cuda")]
+        let cached_output_f16 = Self::build_cached_output_f16(&output, &config);
 
         Ok(Self {
             config,
@@ -1120,6 +1155,8 @@ impl LlamaModel {
             dispatch_layers,
             #[cfg(feature = "cuda")]
             output_weight_t_gpu,
+            #[cfg(feature = "cuda")]
+            cached_output_f16,
             weight_store: None,
         })
     }
@@ -1279,6 +1316,8 @@ impl LlamaModel {
         let dispatch_layers = Some(Self::build_dispatch_layers(&layers));
         #[cfg(feature = "cuda")]
         let output_weight_t_gpu = Self::build_output_weight_t_gpu(&output, &config, vocab_size);
+        #[cfg(feature = "cuda")]
+        let cached_output_f16 = Self::build_cached_output_f16(&output, &config);
 
         Ok(Self {
             config,
@@ -1301,6 +1340,8 @@ impl LlamaModel {
             dispatch_layers,
             #[cfg(feature = "cuda")]
             output_weight_t_gpu,
+            #[cfg(feature = "cuda")]
+            cached_output_f16,
             weight_store: Some(store),
         })
     }
@@ -2492,6 +2533,20 @@ impl LlamaModel {
     /// KV caches are initialized on first call and persist across calls.
     #[cfg(feature = "cuda")]
     pub fn forward_with_dispatch(&mut self, hidden: &[f32], start_pos: usize) -> Result<Vec<f32>> {
+        self.forward_with_dispatch_opt(hidden, start_pos, true)
+    }
+
+    /// Forward pass with optional output head computation.
+    /// When `compute_output` is false, skips the final projection to vocab logits,
+    /// returning the post-norm hidden state instead. Used during prefill to avoid
+    /// redundant 134M-FLOP GEMMs for tokens whose logits are discarded.
+    #[cfg(feature = "cuda")]
+    pub fn forward_with_dispatch_opt(
+        &mut self,
+        hidden: &[f32],
+        start_pos: usize,
+        compute_output: bool,
+    ) -> Result<Vec<f32>> {
         let ctx = self
             .dispatch
             .as_ref()
@@ -2665,6 +2720,10 @@ impl LlamaModel {
             );
         }
 
+        if !compute_output {
+            return Ok(h);
+        }
+
         // Output head projection: hidden → logits via GEMM
         let output = self
             .output
@@ -2684,10 +2743,21 @@ impl LlamaModel {
         // and computed a scrambled projection.)
         let vocab = self.vocab_size as usize;
         let hidden = self.config.embed_dim;
-        let weight = &output.weight;
-        let output_f16: Vec<half::f16> = (0..hidden)
-            .flat_map(|k| (0..vocab).map(move |v| half::f16::from_f32(weight[v * hidden + k])))
-            .collect();
+
+        // Use cached transposed f16 output weights if available, otherwise build.
+        let output_f16_owned: Option<Vec<half::f16>>;
+        let output_f16: &[half::f16] = match &self.cached_output_f16 {
+            Some(cached) => cached.as_slice(),
+            None => {
+                let weight = &output.weight;
+                output_f16_owned = Some(
+                    (0..hidden)
+                        .flat_map(|k| (0..vocab).map(move |v| half::f16::from_f32(weight[v * hidden + k])))
+                        .collect()
+                );
+                output_f16_owned.as_ref().unwrap().as_slice()
+            }
+        };
 
         // Dispatch GEMM: C[1×vocab] = alpha * A[1×hidden] @ B[hidden×vocab] + beta*C
         // Use dispatch_gemm (auto-selects GPU when available) instead of dispatch_gemm_cpu
@@ -2720,6 +2790,142 @@ impl LlamaModel {
         }
 
         Ok(logits_vec)
+    }
+
+    /// Process a chunk of tokens through all layers at once (chunked prefill).
+    /// Returns the hidden state of the LAST token in the chunk.
+    /// Uses causal masking so each position only attends to previous positions.
+    pub fn forward_chunk_with_dispatch(
+        &mut self,
+        tokens: &[u32],
+        start_pos: usize,
+    ) -> Result<Vec<f32>> {
+        use std::borrow::Cow;
+
+        let ctx = self
+            .dispatch
+            .as_ref()
+            .ok_or_else(|| RunnerError::Kernel("dispatch context not initialized".into()))?;
+
+        // Initialize GPU KV caches on first call (same as forward_with_dispatch_opt)
+        let kv_max_seq = std::env::var("PESTI_KV_MAX_SEQ")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(self.config.max_seq_len)
+            + 1;
+        if self.kv_caches.is_none() {
+            let mut key_caches = Vec::with_capacity(self.config.num_layers);
+            let mut value_caches = Vec::with_capacity(self.config.num_layers);
+            for _ in 0..self.config.num_layers {
+                let key_cache = Kvcache::new(
+                    self.config.num_heads,
+                    self.config.num_kv_heads,
+                    self.config.head_dim,
+                    kv_max_seq,
+                    ctx.gpu_available() && crate::kernel::candle_bridge::bridge_is_cuda(),
+                );
+                let value_cache = Kvcache::new(
+                    self.config.num_heads,
+                    self.config.num_kv_heads,
+                    self.config.head_dim,
+                    kv_max_seq,
+                    ctx.gpu_available() && crate::kernel::candle_bridge::bridge_is_cuda(),
+                );
+                key_caches.push(key_cache);
+                value_caches.push(value_cache);
+            }
+            self.kv_caches = Some((key_caches, value_caches));
+
+            // Initialize delta caches if available
+            let has_delta_kernel = self.dispatch_layers.as_ref()
+                .and_then(|layers| layers.first())
+                .map(|layer| layer.attention.has_delta_decode_kernel())
+                .unwrap_or(false);
+            if has_delta_kernel {
+                if self.delta_steps.is_empty() {
+                    self.delta_steps = vec![[0.05, 0.05]; self.config.num_layers];
+                }
+                let mut delta_caches = Vec::with_capacity(self.config.num_layers);
+                for (i, layer) in self.layers.iter().enumerate() {
+                    let [key_step, value_step] = self.delta_steps[i];
+                    let dc = DeltaKvCache::new(
+                        layer.attention.num_kv_heads,
+                        self.config.head_dim,
+                        kv_max_seq,
+                        key_step,
+                        value_step,
+                    );
+                    delta_caches.push(Some(dc));
+                }
+                self.delta_kv_caches = delta_caches;
+            }
+        }
+
+        // Ensure delta caches exist for all layers
+        if self.delta_kv_caches.len() < self.config.num_layers {
+            while self.delta_kv_caches.len() < self.config.num_layers {
+                self.delta_kv_caches.push(None);
+            }
+        }
+
+        let chunk_size = tokens.len();
+        let hidden_dim = self.config.embed_dim;
+
+        // Embed all tokens in the chunk → [chunk_size × hidden] matrix
+        // (Must happen BEFORE borrowing kv_caches mutably)
+        let mut h = Vec::with_capacity(chunk_size * hidden_dim);
+        for (i, &tok) in tokens.iter().enumerate() {
+            let emb = self.embed(tok, start_pos + i)?;
+            h.extend_from_slice(&emb);
+        }
+
+        // Now borrow caches mutably for the forward pass
+        let (key_caches, value_caches) = self
+            .kv_caches
+            .as_mut()
+            .ok_or_else(|| RunnerError::Kernel("kv caches not initialized".into()))?;
+
+        // Process through all layers as a batch
+        for (layer_idx, layer) in self.layers.iter().enumerate() {
+            let layer_dispatch: Cow<'_, crate::kernel::dispatch::LayerDispatch> =
+                if let Some(cached) = self
+                    .dispatch_layers
+                    .as_ref()
+                    .and_then(|layers| layers.get(layer_idx))
+                {
+                    Cow::Borrowed(cached)
+                } else {
+                    let built = Self::build_layer_dispatch(layer);
+                    if let Some(cache) = self.dispatch_layers.as_mut() {
+                        cache.push(built.clone());
+                    }
+                    Cow::Owned(built)
+                };
+
+            // Delta-KV is not supported for chunked prefill (seq_len > 1)
+            // Use full precision KV caches during prefill
+            let mut no_delta: Option<DeltaKvCache> = None;
+            let delta_cache_ref = &mut no_delta;
+            h = layer_dispatch.forward(
+                ctx,
+                &h,
+                1, // batch_size (single sequence)
+                chunk_size as usize, // seq_len (multiple positions in chunk)
+                start_pos,
+                &mut key_caches[layer_idx],
+                &mut value_caches[layer_idx],
+                delta_cache_ref,
+            )?;
+        }
+
+        // Apply final norm for architectures that have it
+        if let Some(ref norm) = self.final_norm {
+            h = norm.forward(&h, chunk_size);
+        }
+
+        // Return only the last token's hidden state
+        let last_start = (chunk_size - 1) * hidden_dim;
+        Ok(h[last_start..].to_vec())
     }
 
     /// Get the model architecture string from GGUF header.
@@ -2868,23 +3074,52 @@ impl LlamaModel {
             }
         }
 
-        // Prefill: run each prompt token through the model at its position so
-        // the KV cache contains the full prompt context. The logits from the
-        // LAST prompt token seed the first generated token.
+        // Prefill with chunked processing for speed.
+        // Process tokens in chunks to reduce per-token GPU overhead (kernel
+        // launches, syncs). Each chunk goes through all layers as a batch,
+        // with causal masking ensuring correct attention within the chunk.
         let mut logits: Vec<f32> = Vec::new();
         let mut pos = 0;
-        for (i, &tok) in prompt.iter().enumerate() {
-            let hidden = self.embed(tok, i)?;
-            logits = if self.dispatch.is_some() {
-                // forward_with_dispatch already applies the output head and
-                // returns final logits — do NOT apply it again.
-                self.forward_with_dispatch(&hidden, i)?
-            } else {
-                // CPU-only fallback (no CUDA): use KV cache for autoregressive context
-                let hidden_out = self.forward_layers_with_cache(&hidden, i)?;
-                self.apply_output_head(&hidden_out)?
-            };
-            pos = i + 1;
+        let prompt_len = prompt.len();
+
+        if self.dispatch.is_some() {
+            // GPU path: use chunked prefill
+            let chunk_size: usize = std::env::var("PESTI_PREFILL_CHUNK")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(32);
+
+            for chunk_start in (0..prompt_len).step_by(chunk_size) {
+                let chunk_end = (chunk_start + chunk_size).min(prompt_len);
+                let chunk = &prompt[chunk_start..chunk_end];
+
+                if chunk.len() == 1 && chunk_end == prompt_len {
+                    // Last single token: compute output head for sampling
+                    let hidden = self.embed(chunk[0], chunk_start)?;
+                    logits = self.forward_with_dispatch_opt(&hidden, chunk_start, true)?;
+                } else {
+                    // Process chunk as batch — returns last token's hidden state
+                    let last_hidden = self.forward_chunk_with_dispatch(chunk, chunk_start)?;
+                    if chunk_end == prompt_len {
+                        // Last chunk: compute output head on the last hidden state
+                        logits = self.apply_output_head(&last_hidden)?;
+                    }
+                }
+                pos = chunk_end;
+            }
+        } else {
+            // CPU-only fallback: sequential processing with KV cache
+            for (i, &tok) in prompt.iter().enumerate() {
+                let hidden = self.embed(tok, i)?;
+                let is_last_prompt_token = i == prompt_len.saturating_sub(1);
+                if is_last_prompt_token {
+                    let hidden_out = self.forward_layers_with_cache(&hidden, i)?;
+                    logits = self.apply_output_head(&hidden_out)?;
+                } else {
+                    let _hidden_out = self.forward_layers_with_cache(&hidden, i)?;
+                }
+                pos = i + 1;
+            }
         }
 
         if prompt.is_empty() {
@@ -3078,6 +3313,22 @@ impl LlamaModel {
     pub fn forward_with_dispatch(&mut self, hidden: &[f32], start_pos: usize) -> Result<Vec<f32>> {
         // On CPU, dispatch just means regular forward pass
         self.forward_layers(hidden, start_pos)
+    }
+
+    /// CPU-only fallback for forward_with_dispatch_opt.
+    #[cfg(not(feature = "cuda"))]
+    pub fn forward_with_dispatch_opt(
+        &mut self,
+        hidden: &[f32],
+        start_pos: usize,
+        compute_output: bool,
+    ) -> Result<Vec<f32>> {
+        if compute_output {
+            let h = self.forward_layers(hidden, start_pos)?;
+            self.apply_output_head(&h)
+        } else {
+            self.forward_layers(hidden, start_pos)
+        }
     }
 }
 

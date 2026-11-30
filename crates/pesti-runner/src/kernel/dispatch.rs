@@ -1249,9 +1249,10 @@ impl AttentionDispatch {
         let scale = 1.0 / (self.head_dim as f32).sqrt();
 
         // Q/K/V projections (GPU or CPU)
-        let q = self.wq.forward(ctx, x, batch_size)?;
-        let k = self.wk.forward(ctx, x, batch_size)?;
-        let v = self.wv.forward(ctx, x, batch_size)?;
+        let effective_batch = batch_size * seq_len;
+        let q = self.wq.forward(ctx, x, effective_batch)?;
+        let k = self.wk.forward(ctx, x, effective_batch)?;
+        let v = self.wv.forward(ctx, x, effective_batch)?;
 
         // Selector-based dispatch: decide GPU vs CPU attention via the kernel registry.
         use crate::kernel::selector::{ComputeArch, KernelDType, KernelId, KernelRequest};
@@ -1333,8 +1334,11 @@ impl AttentionDispatch {
                     let group = h / heads_per_group;
 
                     // scores[j] = scale * dot(q_head_h, k_head_group @ pos j)
-                    let mut scores = vec![0.0f32; cache_len];
-                    for j in 0..cache_len {
+                    // Causal masking: position `pos` in chunk can only attend to
+                    // positions 0..(start_pos + pos), not future positions in chunk.
+                    let max_causal_j = start_pos + pos;
+                    let mut scores = vec![f32::NEG_INFINITY; cache_len];
+                    for j in 0..=max_causal_j.min(cache_len - 1) {
                         let k_slice =
                             Self::extract_head_slice(key_cache, true, group, j, self.head_dim);
                         if k_slice.len() == self.head_dim {
@@ -1356,10 +1360,10 @@ impl AttentionDispatch {
                         1.0 / cache_len as f32
                     };
 
-                    // V-weighted sum for this head.
+                    // V-weighted sum for this head (only over causally valid positions).
                     for d in 0..self.head_dim {
                         let mut sum = 0.0f32;
-                        for j in 0..cache_len {
+                        for j in 0..=max_causal_j.min(cache_len - 1) {
                             let v_slice = Self::extract_head_slice(
                                 value_cache,
                                 false,
@@ -1769,11 +1773,15 @@ impl AttentionDispatch {
         let cos_q = cos
             .unsqueeze(0)
             .map_err(|e| DispatchError::Kernel(format!("rope cos unsqueeze q: {e}")))?
+            .unsqueeze(2)
+            .map_err(|e| DispatchError::Kernel(format!("rope cos unsqueeze2 q: {e}")))?
             .expand(&[1, seq_len, num_heads_q, head_dim / 2])
             .map_err(|e| DispatchError::Kernel(format!("rope cos expand q: {e}")))?;
         let sin_q = sin
             .unsqueeze(0)
             .map_err(|e| DispatchError::Kernel(format!("rope sin unsqueeze q: {e}")))?
+            .unsqueeze(2)
+            .map_err(|e| DispatchError::Kernel(format!("rope sin unsqueeze2 q: {e}")))?
             .expand(&[1, seq_len, num_heads_q, head_dim / 2])
             .map_err(|e| DispatchError::Kernel(format!("rope sin expand q: {e}")))?;
 
@@ -1781,11 +1789,15 @@ impl AttentionDispatch {
         let cos_k = cos
             .unsqueeze(0)
             .map_err(|e| DispatchError::Kernel(format!("rope cos unsqueeze k: {e}")))?
+            .unsqueeze(2)
+            .map_err(|e| DispatchError::Kernel(format!("rope cos unsqueeze2 k: {e}")))?
             .expand(&[1, seq_len, num_heads_k, head_dim / 2])
             .map_err(|e| DispatchError::Kernel(format!("rope cos expand k: {e}")))?;
         let sin_k = sin
             .unsqueeze(0)
             .map_err(|e| DispatchError::Kernel(format!("rope sin unsqueeze k: {e}")))?
+            .unsqueeze(2)
+            .map_err(|e| DispatchError::Kernel(format!("rope sin unsqueeze2 k: {e}")))?
             .expand(&[1, seq_len, num_heads_k, head_dim / 2])
             .map_err(|e| DispatchError::Kernel(format!("rope sin expand k: {e}")))?;
 
@@ -2603,12 +2615,15 @@ impl LayerDispatch {
     ) -> Result<Vec<f32>, DispatchError> {
         use crate::profiler;
 
-        let embed_dim = x.len() / batch_size;
+        // When seq_len > 1, x is [batch_size × seq_len × embed_dim]
+        // Treat each position as a separate token for norms/FFN
+        let effective_batch = batch_size * seq_len;
+        let embed_dim = x.len() / effective_batch;
 
         // Attention sub-layer: x + attn(RMSNorm(x))
-        let normed = self.attention_norm.forward(x, batch_size)?;
+        let normed = self.attention_norm.forward(x, effective_batch)?;
 
-        let mut h = vec![0.0f32; batch_size * embed_dim];
+        let mut h = vec![0.0f32; effective_batch * embed_dim];
         {
             let _timer = profiler::time(profiler::KernelCategory::Attention);
             let attn_out = self.attention.forward(
@@ -2629,11 +2644,11 @@ impl LayerDispatch {
         }
 
         // FFN sub-layer: h + ffn(RMSNorm(h))
-        let normed_ffn = self.ffn_norm.forward(&h, batch_size)?;
+        let normed_ffn = self.ffn_norm.forward(&h, effective_batch)?;
 
         {
             let _timer = profiler::time(profiler::KernelCategory::Gemm);
-            let ffn_out = self.feed_forward.forward(ctx, &normed_ffn, batch_size)?;
+            let ffn_out = self.feed_forward.forward(ctx, &normed_ffn, effective_batch)?;
 
             // Residual: h + ffn_out
             for i in 0..h.len() {
