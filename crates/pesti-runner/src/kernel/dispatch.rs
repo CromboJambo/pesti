@@ -1050,16 +1050,15 @@ impl Clone for LinearDispatch {
 
 impl LinearDispatch {
     pub fn new(
-        weights_f16: Vec<f16>,
-        _weights_f32: Vec<f32>,
+        _weights_f16: Vec<f16>,
+        weights_f32: Vec<f32>,
         bias: Option<Vec<f32>>,
         in_features: usize,
         out_features: usize,
     ) -> Self {
         use crate::kernel::linear::new_linear_layer;
-        // Convert f16 weights to f32 for the linear layer
-        let weight_f32: Vec<f32> = weights_f16.iter().map(|w| (*w).into()).collect();
-        let inner = new_linear_layer(weight_f32, bias, in_features, out_features);
+        // Use f32 weights directly (no precision loss from f32→f16→f32 round-trip)
+        let inner = new_linear_layer(weights_f32, bias, in_features, out_features);
         Self { inner }
     }
 
