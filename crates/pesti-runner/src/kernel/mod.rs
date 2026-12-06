@@ -92,6 +92,9 @@ pub mod gemm;
 #[cfg(not(feature = "cuda"))]
 pub mod gemm_stub;
 #[cfg(feature = "cuda")]
+pub mod gpu_decode_session;
+pub mod helper_kernels; // GPU-resident decode session: eliminates H2D/D2H round-trips between layers
+#[cfg(feature = "cuda")]
 pub mod kvcache;
 #[cfg(not(feature = "cuda"))]
 pub mod kvcache_stub;

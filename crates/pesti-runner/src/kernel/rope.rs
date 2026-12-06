@@ -30,6 +30,7 @@ pub trait RopeKernel: Send + Sync {
 pub struct CudaRopeKernel {
     context: Arc<CudaContext>,
     stream: Arc<CudaStream>,
+    module: std::sync::Arc<crate::cuda_shim::CudaModule>,
     function: CudaFunction,
 }
 
@@ -60,6 +61,7 @@ impl CudaRopeKernelBuilder {
         Ok(CudaRopeKernel {
             context: self.context,
             stream: self.stream,
+            module,
             function,
         })
     }

@@ -1,0 +1,63 @@
+// SwiGLU activation kernel for f16: out[i] = silu(gate[i]) * up[i]
+// Element index computed from thread position: i = blockIdx.x * blockDim.x + threadIdx.x
+// Total elements processed = gridDim.x * blockDim.x
+.version 7.0
+.target sm_75
+.address_size 64
+
+.visible .entry swiglu_f16(
+    .param .u64 swiglu_f16_param_0,  // out_ptr (f16*)
+    .param .u64 swiglu_f16_param_1,  // gate_ptr (f16*)
+    .param .u64 swiglu_f16_param_2   // up_ptr (f16*)
+)
+{
+    .reg .b32 %r<15>;
+    .reg .b64 %rd<15>;
+    .reg .f32 %f<15>;
+    .reg .b16 %rs<10>;
+
+    ld.param.u64 %rd1, [swiglu_f16_param_0];
+    ld.param.u64 %rd2, [swiglu_f16_param_1];
+    ld.param.u64 %rd3, [swiglu_f16_param_2];
+
+    mov.u32 %r1, %tid.x;
+    mov.u32 %r2, %blockIdx.x;
+    mov.u32 %r3, %blockDim.x;
+
+    mul.wide.u32 %rd4, %r2, %r3;
+    add.s64 %rd5, %rd4, %r1;
+
+    shl.b64 %rd6, %rd5, 1;
+
+    // Load gate[i] and up[i]
+    add.s64 %rd7, %rd2, %rd6;
+    ld.global.b16 %rs1, [%rd7];
+
+    add.s64 %rd8, %rd3, %rd6;
+    ld.global.b16 %rs2, [%rd8];
+
+    // Convert to f32
+    cvt.f32.f16 %f1, %rs1;  // gate_val
+    cvt.f32.f16 %f2, %rs2;  // up_val
+
+    // Compute silu(gate_val) = gate_val / (1 + exp(-gate_val))
+    // exp(-x) = 2^(-x / ln(2)) using ex2.approx
+    mov.f32 %f5, 1.4426950408889634;  // 1/ln(2)
+    mul.f32 %f6, %f1, %f5;            // x / ln(2)
+    neg.f32 %f7, %f6;                 // -x / ln(2)
+    ex2.approx.f32 %f8, %f7;          // 2^(-x/ln(2)) = exp(-x)
+    mov.f32 %f9, 1.0f;
+    add.f32 %f10, %f9, %f8;           // 1 + exp(-x)
+    div.approx.f32 %f11, %f1, %f10;   // x / (1 + exp(-x)) = silu(x)
+
+    // Multiply by up_val
+    mul.f32 %f12, %f11, %f2;          // silu(gate) * up
+
+    // Convert back to f16
+    cvt.rn.f16.f32 %rs3, %f12;
+
+    add.s64 %rd9, %rd1, %rd6;
+    st.global.b16 [%rd9], %rs3;
+
+    ret;
+}

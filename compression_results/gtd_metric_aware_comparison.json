@@ -1,0 +1,83 @@
+{
+  "test_id": "gtd_metric_aware_comparison",
+  "date": "2026-12-06",
+  "model": "conformance-corpus/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+  "prompt": "Explain the concept of quantum entanglement in simple terms:",
+  "uniform_step": 0.019999999552965164,
+  "layers_tested": 8,
+  "avg_uniform_mse": 0.592880195527518,
+  "avg_metric_mse": 0.05445851279002417,
+  "mse_improvement_pct": 90.81458392423289,
+  "layer_results": [
+    {
+      "layer": 0,
+      "seq_len": 77,
+      "std_cv": 1.4873943328857422,
+      "uniform_mse": 0.5334714807398382,
+      "metric_mse": 0.0006240369704915706
+    },
+    {
+      "layer": 3,
+      "seq_len": 77,
+      "std_cv": 0.6778020262718201,
+      "uniform_mse": 0.31514554248996435,
+      "metric_mse": 0.04023036210009106
+    },
+    {
+      "layer": 6,
+      "seq_len": 77,
+      "std_cv": 0.3712783455848694,
+      "uniform_mse": 0.014007814516250805,
+      "metric_mse": 0.005169126996753683
+    },
+    {
+      "layer": 9,
+      "seq_len": 77,
+      "std_cv": 0.2428150624036789,
+      "uniform_mse": 0.015851523600384297,
+      "metric_mse": 0.013676318865283567
+    },
+    {
+      "layer": 12,
+      "seq_len": 77,
+      "std_cv": 0.3564591109752655,
+      "uniform_mse": 0.006066571246306712,
+      "metric_mse": 0.002155847208035177
+    },
+    {
+      "layer": 15,
+      "seq_len": 77,
+      "std_cv": 0.3615933358669281,
+      "uniform_mse": 0.010564105157158098,
+      "metric_mse": 0.0076754196384003
+    },
+    {
+      "layer": 18,
+      "seq_len": 77,
+      "std_cv": 0.2852090299129486,
+      "uniform_mse": 0.02909934561660825,
+      "metric_mse": 0.017606103866129656
+    },
+    {
+      "layer": 21,
+      "seq_len": 77,
+      "std_cv": 0.5717760920524597,
+      "uniform_mse": 0.05092551717217003,
+      "metric_mse": 0.00243270670682843
+    }
+  ],
+  "conclusion": "Metric-aware quantization shows dramatic improvement (90.81%) at aggressive compression (step=0.02), but no benefit at current operating point (step=0.05) where uniform quantization is already lossless. Recommendation: Implement metric-aware steps as an optional feature for high-compression modes.",
+  "step_002_test": {
+    "description": "Test with more aggressive compression (uniform_step=0.02)",
+    "avg_uniform_mse": 0.5928802,
+    "avg_metric_mse": 0.05445851,
+    "mse_improvement_pct": 90.81,
+    "key_findings": [
+      "Metric-aware quantization shows 90.81% MSE improvement at step=0.02",
+      "Improvement correlates with CV: Layer 0 (CV=1.487) gets 99.88% improvement",
+      "Low-CV layers (Layer 9, CV=0.243) get only 13.7% improvement",
+      "Confirms GTD theory: metric-aware allocation matters most when uniform step is too coarse"
+    ],
+    "practical_implication": "Metric-aware quantization is a high-value optimization for aggressive compression scenarios. At current operating point (step=0.05), it provides no benefit because uniform quantization is already lossless. At step=0.02 (targeting 87.5%+ savings), it reduces MSE by 91%."
+  }
+}

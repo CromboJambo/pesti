@@ -24,6 +24,39 @@ fn main() {
     let mut model = LlamaModel::from_gguf_weights(weights).expect("Failed to build model");
     println!("Model loaded in {:.2}s", t_load.elapsed().as_secs_f64());
 
+    // Set up CUDA kernels for GPU acceleration
+    #[cfg(feature = "cuda")]
+    {
+        use pesti_runner::kernel::cuda_bridge::get_bridge;
+        let bridge = get_bridge();
+        
+        // Build and attach fused decode attention kernel using bridge's context/stream
+        match pesti_runner::kernel::fused_decode_attention::build_fused_decode_attention_kernel(
+            bridge.context().clone(), bridge.stream().clone()
+        ) {
+            Ok(kernel) => {
+                model.set_fused_decode_kernel(kernel);
+                println!("Attached CUDA fused decode attention kernel");
+            }
+            Err(e) => {
+                eprintln!("Warning: Failed to create fused decode kernel: {}", e);
+            }
+        }
+        
+        // Build and attach GPU RoPE kernel (eliminates CPU RoPE fallback)
+        match pesti_runner::kernel::rope::CudaRopeKernelBuilder::new(
+            bridge.context().clone(), bridge.stream().clone()
+        ).build() {
+            Ok(rope_kernel) => {
+                model.set_rope_kernel(std::sync::Arc::new(rope_kernel));
+                println!("Attached CUDA RoPE kernel");
+            }
+            Err(e) => {
+                eprintln!("Warning: Failed to create RoPE kernel: {}", e);
+            }
+        }
+    }
+
     // Load tokenizer from GGUF file
     let (_config, tokenizer) =
         load_tokenizer_from_gguf(Path::new(model_path), TokenizerBackend::MistralRs)

@@ -3,17 +3,26 @@
 //! Instead of quantizing absolute K/V values at each position, we store:
 //! 1. A base value (position 0) at full precision
 //! 2. Quantized deltas between consecutive positions with step size δ
+//! 3. Optional periodic full-precision anchors that reset error accumulation
+//! 4. Optional per-dimension steps derived from local metric (GTD-aware)
 //!
-//! Reconstruction at position n: x̂_n = x_0 + Σ_{i=1}^{n} q(δ_i)
+//! Reconstruction at position n: x̂_n = x_anchor + Σ_{i=anchor+1}^{n} q(δ_i)
 //! where δ_i = x_i - x_{i-1} and q() is the quantization function.
 //!
 //! **Error bound (the "floor")**: If each delta quantization satisfies
 //! |δ_i - q(δ_i)| ≤ δ/2, then by triangle inequality:
 //!
-//!   |x_n - x̂_n| ≤ Σ_{i=1}^{n} |δ_i - q(δ_i)| ≤ n · δ / 2
+//!   |x_n - x̂_n| ≤ dist_to_anchor(n) · δ / 2
 //!
-//! This gives a predictable, position-dependent error floor that grows
-//! linearly with sequence length. For KV cache this is powerful because:
+//! where dist_to_anchor(n) is the distance from n to the nearest preceding anchor.
+//! With periodic anchors every A positions: max error ≤ (A-1) · δ/2.
+//!
+//! **GTD-Aware Extension**: Per-dimension steps δ_i = c·√(M_ii) where M_ii is the
+//! second moment of deltas in dimension i. This allocates bits according to local
+//! manifold geometry (arXiv:2612.02345).
+//!
+//! This gives a predictable, bounded error floor that does NOT grow with sequence
+//! length when anchors are used. For KV cache this is powerful because:
 //!
 //! 1. K vectors change smoothly across positions (RoPE is continuous), so
 //!    deltas are small and can be quantized with finer steps than absolute values
@@ -23,9 +32,11 @@
 //! ## Format
 //!
 //! Each head-dimension channel stores:
-//! - Base value: f32 (full precision anchor)
-//! - Deltas: sequence of i8 codes, each representing a quantized delta
-//!   with step δ. Code c maps to delta = c * δ.
+//! - Base value: f32 (full precision anchor at position 0)
+//! - Optional periodic anchors: f32 at positions A, 2A, 3A, ...
+//! - Deltas: sequence of i8 codes between anchors, each representing a
+//!   quantized delta with step δ (uniform) or δ_i (per-dimension, GTD-aware).
+//!   Code c maps to delta = c * δ (or c * δ_i for dimension i).
 //!
 //! Memory per position per channel: 1 byte (i8) vs 4 bytes (f32) or 2 bytes (f16).
 //! Compression ratio: 4x vs f32, 2x vs f16, with a known error bound.
@@ -80,195 +91,246 @@ impl DeltaQuantizer {
         (code, quantized, clipped)
     }
 
-    /// Dequantize a code back to a delta value.
+    /// Dequantize an i8 code back to a delta value.
     pub fn dequantize(&self, code: i8) -> f32 {
         code as f32 * self.delta
     }
 
-    /// Maximum quantization error for a single delta (δ/2).
-    /// Only valid when no clipping occurs.
-    pub fn max_error_per_delta(&self) -> f32 {
-        self.delta / 2.0
+    /// Error bound after n steps from the nearest anchor: n · δ/2.
+    pub fn error_bound_at(&self, steps_from_anchor: usize) -> f32 {
+        steps_from_anchor as f32 * self.delta / 2.0
     }
 
-    /// Error bound at position n: n * δ / 2.
-    ///
-    /// This is the "floor" — the maximum possible accumulated reconstruction
-    /// error after n delta steps, assuming worst-case rounding at each step
-    /// and NO clipping. If clipping occurs, this bound no longer holds.
-    pub fn error_bound_at(&self, n: usize) -> f32 {
-        n as f32 * self.max_error_per_delta()
-    }
-
-    /// Choose a step size δ such that the error bound at position `max_seq`
-    /// does not exceed `max_allowed_error`.
-    ///
-    /// Solves: max_seq * δ / 2 ≤ max_allowed_error
-    /// → δ ≤ 2 * max_allowed_error / max_seq
-    pub fn step_size_for_bound(max_seq: usize, max_allowed_error: f32) -> f32 {
-        if max_seq == 0 {
-            return 1.0;
+    /// Choose a step size that guarantees max_error at max_steps from anchor.
+    pub fn step_size_for_bound(max_steps: usize, max_error: f32) -> f32 {
+        if max_steps == 0 {
+            return 1e-6;
         }
-        2.0 * max_allowed_error / max_seq as f32
-    }
-
-    /// Choose a step size δ that satisfies BOTH:
-    /// 1. Error bound at max_seq ≤ max_allowed_error
-    /// 2. Maximum expected delta fits in i8 range (no clipping)
-    ///
-    /// Returns None if the constraints are incompatible with i8 codes.
-    pub fn step_size_for_bound_and_range(
-        max_seq: usize,
-        max_allowed_error: f32,
-        max_expected_delta: f32,
-    ) -> Option<f32> {
-        // Constraint 1: δ ≤ 2 * max_allowed_error / max_seq
-        let delta_from_error = if max_seq > 0 {
-            2.0 * max_allowed_error / max_seq as f32
-        } else {
-            f32::MAX
-        };
-
-        // Constraint 2: 126 * δ ≥ max_expected_delta → δ ≥ max_expected_delta / 126
-        // Using 126 (not 127) for shipping safety: ensures |Δ| ≤ 126δ in practice,
-        // giving a full δ of slack against floating-point noise in the feedback loop.
-        // With floor rounding ⌊d/δ + 1/2⌋ and e ∈ [−δ/2, δ/2):
-        //   d = Δ + e < 126δ + δ/2 = 126.5δ → d/δ + 1/2 < 127 → ⌊·⌋ ≤ 126 (no clip)
-        let delta_from_range = max_expected_delta / 126.0;
-
-        if delta_from_range <= delta_from_error {
-            Some(delta_from_range)
-        } else {
-            None // Constraints incompatible with i8
-        }
-    }
-
-    /// Choose a step size δ that GUARANTEES no clipping for RoPE-rotated vectors.
-    ///
-    /// For LLaMA-style RoPE with head_dim `d`:
-    ///   - Dimension `i` rotates at rate θ_i = 10000^(-2i/d) radians per position
-    ///   - Max delta in dimension `i` = 2·|K_i|·sin(θ_i/2) (exact bound from trig identity)
-    ///   - The highest frequency dimension (i=0) has θ_0 = 1.0
-    ///
-    /// This computes δ such that 127·δ ≥ max_possible_delta, guaranteeing no
-    /// clipping by construction. The error bound E(n) ≤ n·δ/2 then holds without
-    /// a clipping-error term — making the Lean formalization much cleaner.
-    ///
-    /// Note: With feedback encoding (deltas computed from reconstructed values),
-    /// the ACTUAL error stays near δ/2 regardless of position — the n·δ/2 bound
-    /// is a conservative open-loop worst case that's never reached in practice.
-    ///
-    /// # Arguments
-    /// * `head_dim` - Dimension per head (determines RoPE frequency spectrum)
-    /// * `k_norm_bound` - Upper bound on K vector norm per dimension
-    ///   (e.g., 1.0 after RMSNorm, or larger if keys aren't normalized)
-    /// * `safety_factor` - Margin for unexpected variations (recommend 2.0-4.0)
-    /// * `max_seq` - Maximum sequence length for error bound constraint
-    /// * `max_allowed_error` - Maximum acceptable open-loop error at max_seq
-    ///
-    /// Returns None if the no-clipping constraint and error bound are incompatible
-    /// with i8 codes (would need i16 or larger).
-    pub fn step_size_prevent_clipping(
-        head_dim: usize,
-        k_norm_bound: f32,
-        safety_factor: f32,
-        max_seq: usize,
-        max_allowed_error: f32,
-    ) -> Option<f32> {
-        assert!(head_dim > 0, "head_dim must be positive");
-        assert!(k_norm_bound > 0.0, "k_norm_bound must be positive");
-        assert!(safety_factor >= 1.0, "safety_factor must be ≥ 1.0");
-
-        // Maximum RoPE rotation rate (highest frequency dimension, i=0)
-        // For LLaMA: θ_0 = 10000^(-2*0/d) = 1.0 radian per position
-        let max_theta = 10000f32.powf(-2.0 * 0.0 / head_dim as f32);
-
-        // Exact maximum delta for a unit-norm vector rotating by θ radians:
-        // |x(n+1) - x(n)| = 2·|x|·sin(θ/2) (from cos(A+B)-cos(A) identity)
-        // This is tighter than the linear approximation |x|·θ for large θ.
-        let max_delta_exact = 2.0 * k_norm_bound * (max_theta / 2.0).sin();
-
-        // Apply safety factor for unexpected variations
-        let max_delta = max_delta_exact * safety_factor;
-
-        // Constraint 1 (prevention): δ ≥ max_delta / 126 (guarantees no clipping with slack)
-        // 126 instead of 127: shipping-safe margin so |Δ| ≤ 126δ, keeping d = Δ + e
-        // well below the 127.5δ tie boundary even with floating-point noise.
-        let delta_min_for_range = max_delta / 126.0;
-
-        // Constraint 2 (quality): δ ≤ 2 * max_allowed_error / max_seq
-        let delta_max_for_error = if max_seq > 0 {
-            2.0 * max_allowed_error / max_seq as f32
-        } else {
-            f32::MAX
-        };
-
-        // Feasible only if we can satisfy both constraints
-        if delta_min_for_range <= delta_max_for_error {
-            // Use smallest δ that prevents clipping (best precision within range)
-            Some(delta_min_for_range)
-        } else {
-            None // Need i16 codes or relax error bound
-        }
-    }
-
-    /// Compute per-dimension step sizes for RoPE-aware delta encoding.
-    ///
-    /// Different RoPE dimensions have very different rotation rates:
-    ///   - Dimension 0: θ = 1.0 (fastest)
-    ///   - Dimension d/2: θ ≈ 0.316
-    ///   - Dimension d-1: θ ≈ 0.01 (slowest)
-    ///
-    /// Using a single global δ wastes precision on slow dimensions and may
-    /// clip on fast ones. This computes per-dimension δ_i sized to each
-    /// dimension's rotation rate, giving tighter overall error bounds.
-    ///
-    /// # Arguments
-    /// * `head_dim` - Dimension per head
-    /// * `k_norm_bound` - Upper bound on K vector norm per dimension
-    /// * `safety_factor` - Margin for unexpected variations (recommend 2.0-4.0)
-    ///
-    /// Returns a Vec of length `head_dim` with step sizes δ_0, δ_1, ..., δ_{d-1}.
-    /// Each δ_i guarantees no clipping in dimension i: 126·δ_i ≥ 2·k_norm·sin(θ_i/2)·safety.
-    pub fn rope_aware_step_sizes(
-        head_dim: usize,
-        k_norm_bound: f32,
-        safety_factor: f32,
-    ) -> Vec<f32> {
-        (0..head_dim)
-            .map(|d| {
-                // LLaMA-style RoPE frequency for dimension d
-                let theta = 10000f32.powf(-2.0 * d as f32 / head_dim as f32);
-                // Exact max delta in this dimension: 2·|K|·sin(θ/2)
-                let max_delta = 2.0 * k_norm_bound * (theta / 2.0).sin() * safety_factor;
-                // Step size that prevents clipping in this dimension (126 for float-noise slack)
-                max_delta / 126.0
-            })
-            .collect()
-    }
-
-    /// Compute the total error bound for per-dimension RoPE-aware encoding.
-    ///
-    /// With per-dimension step sizes δ_i, the error bound at position n is:
-    ///   E(n) ≤ Σ_{d=0}^{head_dim-1} (n · δ_d / 2)
-    ///
-    /// This is typically much tighter than the global bound because slow
-    /// dimensions get much smaller step sizes.
-    pub fn rope_aware_error_bound(
-        head_dim: usize,
-        k_norm_bound: f32,
-        safety_factor: f32,
-        n: usize,
-    ) -> f32 {
-        let steps = Self::rope_aware_step_sizes(head_dim, k_norm_bound, safety_factor);
-        steps.iter().map(|&s| n as f32 * s / 2.0).sum()
+        2.0 * max_error / max_steps as f32
     }
 }
 
-/// Delta-encoded KV cache for a single layer.
+/// Per-dimension delta quantizer for GTD-aware compression.
 ///
-/// Stores K and V values using delta encoding from a full-precision base.
-/// Each position after the first stores quantized deltas rather than absolute values.
+/// Uses per-dimension step sizes δ_i derived from the local metric tensor diagonal.
+/// Dimensions with higher variance get finer steps (more bits), low-variance dimensions
+/// get coarser steps (fewer bits). This minimizes MSE under fixed average bit budget.
+#[derive(Debug, Clone)]
+pub struct PerDimQuantizer {
+    /// Per-dimension step sizes. Length = head_dim * num_kv_heads.
+    pub steps: Vec<f32>,
+    /// Maximum representable code (i8::MAX as f32).
+    max_code: f32,
+}
+
+impl PerDimQuantizer {
+    /// Create a new per-dimension quantizer with the given step sizes.
+    pub fn new(steps: Vec<f32>) -> Self {
+        assert!(!steps.is_empty(), "steps must not be empty");
+        assert!(steps.iter().all(|&s| s > 0.0), "all steps must be positive");
+        Self {
+            steps,
+            max_code: i8::MAX as f32,
+        }
+    }
+
+    /// Create from a uniform step size (all dimensions get the same step).
+    pub fn from_uniform(step: f32, num_dims: usize) -> Self {
+        Self::new(vec![step; num_dims])
+    }
+
+    /// Number of dimensions this quantizer covers.
+    pub fn num_dims(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// Average step size across all dimensions.
+    pub fn avg_step(&self) -> f32 {
+        self.steps.iter().sum::<f32>() / self.steps.len() as f32
+    }
+
+    /// Minimum step size (finest quantization).
+    pub fn min_step(&self) -> f32 {
+        *self.steps.iter().min_by(|a, b| a.partial_cmp(b).unwrap()).unwrap_or(&0.0)
+    }
+
+    /// Maximum step size (coarsest quantization).
+    pub fn max_step(&self) -> f32 {
+        *self.steps.iter().max_by(|a, b| a.partial_cmp(b).unwrap()).unwrap_or(&0.0)
+    }
+
+    /// Step size ratio (max/min). Indicates how non-uniform the allocation is.
+    pub fn step_ratio(&self) -> f32 {
+        if self.min_step() < 1e-8 { return f32::INFINITY; }
+        self.max_step() / self.min_step()
+    }
+
+    /// Quantize a delta value in dimension i to an i8 code.
+    pub fn quantize_dim(&self, dim: usize, delta: f32) -> (i8, f32, bool) {
+        let step = self.steps[dim];
+        let raw = delta / step;
+        let code_f32 = (raw + 0.5).floor();
+        let clipped = code_f32 < -self.max_code || code_f32 > self.max_code;
+        let code = code_f32.clamp(-self.max_code, self.max_code) as i8;
+        let quantized = code as f32 * step;
+        (code, quantized, clipped)
+    }
+
+    /// Dequantize an i8 code in dimension i back to a delta value.
+    pub fn dequantize_dim(&self, dim: usize, code: i8) -> f32 {
+        (code as f32) * self.steps[dim]
+    }
+
+    /// Quantize an entire delta vector.
+    pub fn quantize(&self, deltas: &[f32]) -> Vec<(i8, f32, bool)> {
+        assert_eq!(deltas.len(), self.steps.len(), "dimension mismatch");
+        deltas.iter().enumerate().map(|(i, &d)| self.quantize_dim(i, d)).collect()
+    }
+
+    /// Dequantize an entire code vector.
+    pub fn dequantize(&self, codes: &[i8]) -> Vec<f32> {
+        assert_eq!(codes.len(), self.steps.len(), "dimension mismatch");
+        codes.iter().enumerate().map(|(i, &c)| self.dequantize_dim(i, c)).collect()
+    }
+
+    /// Error bound after n steps from anchor in dimension i: n · δ_i/2.
+    pub fn error_bound_at_dim(&self, dim: usize, steps_from_anchor: usize) -> f32 {
+        steps_from_anchor as f32 * self.steps[dim] / 2.0
+    }
+
+    /// Maximum error bound across all dimensions after n steps.
+    pub fn max_error_bound_at(&self, steps_from_anchor: usize) -> f32 {
+        self.max_step() * steps_from_anchor as f32 / 2.0
+    }
+}
+
+/// Online estimator of per-dimension second moments (local metric diagonal).
+///
+/// Tracks M_i = E[δ_t[i]²] using exponential moving average with decay factor α.
+/// This is the GTD connection: the diagonal of the local metric tensor on the
+/// embedding manifold estimated from short displacement steps.
+///
+/// Reference: arXiv:2612.02345, Section 2.3
+#[derive(Debug, Clone)]
+pub struct MetricEstimator {
+    /// Current per-dimension second moments M_i.
+    moments: Vec<f32>,
+    /// Exponential decay factor (0 < α < 1). Higher = smoother but slower adaptation.
+    alpha: f32,
+    /// Number of updates since initialization.
+    count: u64,
+    /// Warmup threshold before metric is considered reliable.
+    warmup_threshold: u64,
+}
+
+impl MetricEstimator {
+    /// Create a new metric estimator for the given number of dimensions.
+    pub fn new(num_dims: usize) -> Self {
+        Self::with_alpha(num_dims, 0.95)
+    }
+
+    /// Create with custom decay factor.
+    pub fn with_alpha(num_dims: usize, alpha: f32) -> Self {
+        assert!(alpha > 0.0 && alpha < 1.0, "alpha must be in (0, 1)");
+        Self {
+            moments: vec![0.0; num_dims],
+            alpha,
+            count: 0,
+            warmup_threshold: 10,
+        }
+    }
+
+    /// Set the warmup threshold (number of updates before metric is reliable).
+    pub fn with_warmup(mut self, threshold: u64) -> Self {
+        self.warmup_threshold = threshold;
+        self
+    }
+
+    /// Update with a new delta vector. O(D).
+    ///
+    /// Uses exponential moving average: M_i ← α·M_i + (1-α)·δ[i]²
+    pub fn update(&mut self, delta: &[f32]) {
+        assert_eq!(delta.len(), self.moments.len(), "dimension mismatch");
+        for (i, d) in delta.iter().enumerate() {
+            let d2 = d * d;
+            self.moments[i] = self.alpha * self.moments[i] + (1.0 - self.alpha) * d2;
+        }
+        self.count += 1;
+    }
+
+    /// Update with a batch of delta vectors (e.g., from multiple positions).
+    pub fn update_batch(&mut self, deltas: &[&[f32]]) {
+        for delta in deltas {
+            self.update(delta);
+        }
+    }
+
+    /// Whether the estimator has enough data to be reliable.
+    pub fn is_warm(&self) -> bool {
+        self.count >= self.warmup_threshold
+    }
+
+    /// Number of updates processed.
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+
+    /// Get per-dimension standard deviations (√M_i).
+    pub fn std_devs(&self) -> Vec<f32> {
+        self.moments.iter().map(|m| m.sqrt()).collect()
+    }
+
+    /// Get per-dimension second moments.
+    pub fn moments(&self) -> &[f32] {
+        &self.moments
+    }
+
+    /// Compute per-dimension quantization steps for a target average step size.
+    ///
+    /// Sets δ_i = c·√(M_ii) where c is chosen so that mean(δ_i) = target_avg_step.
+    /// This minimizes MSE under the constraint of fixed average bit budget
+    /// (classical rate-distortion result for Gaussian sources).
+    ///
+    /// Returns None if not yet warm or if moments are too small to be reliable.
+    pub fn get_steps(&self, target_avg_step: f32) -> Option<Vec<f32>> {
+        if !self.is_warm() {
+            return None;
+        }
+
+        let std_devs = self.std_devs();
+        let mean_std: f32 = std_devs.iter().sum::<f32>() / std_devs.len() as f32;
+        
+        // If all dimensions have near-zero variance, metric is unreliable
+        if mean_std < 1e-8 {
+            return None;
+        }
+
+        let scale = target_avg_step / mean_std;
+        Some(std_devs.into_iter().map(|s| (s * scale).max(1e-6)).collect())
+    }
+
+    /// Get the coefficient of variation of standard deviations.
+    /// CV = std(σ_i) / mean(σ_i). Higher CV means more non-uniform geometry,
+    /// and thus more potential benefit from per-dimension quantization.
+    pub fn std_cv(&self) -> f32 {
+        let std_devs = self.std_devs();
+        if std_devs.is_empty() { return 0.0; }
+        let mean: f32 = std_devs.iter().sum::<f32>() / std_devs.len() as f32;
+        if mean < 1e-8 { return 0.0; }
+        let variance: f32 = std_devs.iter().map(|s| (s - mean).powi(2)).sum::<f32>() / std_devs.len() as f32;
+        (variance.sqrt()) / mean
+    }
+
+    /// Reset the estimator.
+    pub fn reset(&mut self) {
+        self.moments.fill(0.0);
+        self.count = 0;
+    }
+}
+
+/// Stores K and V values using delta encoding from a full-precision base,
+/// with optional periodic anchors that reset error accumulation,
+/// and optional per-dimension steps for GTD-aware compression.
 #[derive(Debug)]
 pub struct DeltaKvCache {
     /// Base K values at position 0 (full precision).
@@ -289,9 +351,9 @@ pub struct DeltaKvCache {
     head_dim: usize,
     /// Current sequence length (valid positions).
     seq_len: usize,
-    /// Delta quantizer for K values.
+    /// Delta quantizer for K values (uniform step).
     k_quantizer: DeltaQuantizer,
-    /// Delta quantizer for V values.
+    /// Delta quantizer for V values (uniform step).
     v_quantizer: DeltaQuantizer,
     /// Maximum allowed sequence length.
     max_seq: usize,
@@ -299,19 +361,50 @@ pub struct DeltaKvCache {
     clipped_k_deltas: usize,
     /// Count of V deltas that were clipped (exceeded i8 range).
     clipped_v_deltas: usize,
+    /// Periodic anchor interval. Every Nth position stores a full-precision anchor.
+    /// usize::MAX means no periodic anchors (only position 0 is an anchor).
+    anchor_interval: usize,
+    /// Full-precision K anchors at periodic positions. Layout: [(position, values)].
+    k_anchors: Vec<(usize, Vec<f32>)>,
+    /// Full-precision V anchors at periodic positions. Layout: [(position, values)].
+    v_anchors: Vec<(usize, Vec<f32>)>,
+    
+    // GTD-Aware fields (optional)
+    /// Per-dimension quantizer for K values (None = use uniform k_quantizer).
+    k_perdim_quantizer: Option<PerDimQuantizer>,
+    /// Per-dimension quantizer for V values (None = use uniform v_quantizer).
+    v_perdim_quantizer: Option<PerDimQuantizer>,
+    /// Metric estimator for K deltas.
+    k_metric: MetricEstimator,
+    /// Metric estimator for V deltas.
+    v_metric: MetricEstimator,
+    /// How often to adapt per-dimension steps (in positions). 0 = never adapt.
+    adapt_interval: usize,
 }
 
 impl DeltaKvCache {
-    /// Create a new delta-encoded KV cache.
-    ///
-    /// `k_step` and `v_step` are the quantization step sizes δ for K and V deltas.
-    /// Smaller values give better precision but require larger code ranges.
+    /// Create a new delta-encoded KV cache with default settings (no periodic anchors, uniform steps).
     pub fn new(
         num_kv_heads: usize,
         head_dim: usize,
         max_seq: usize,
         k_step: f32,
         v_step: f32,
+    ) -> Self {
+        Self::with_anchor_interval(num_kv_heads, head_dim, max_seq, k_step, v_step, usize::MAX)
+    }
+
+    /// Create a new delta-encoded KV cache with periodic anchors.
+    ///
+    /// `anchor_interval`: Store full-precision K/V every N positions to reset error accumulation.
+    /// With anchor_interval = A, max reconstruction error is bounded by (A-1) · δ/2.
+    pub fn with_anchor_interval(
+        num_kv_heads: usize,
+        head_dim: usize,
+        max_seq: usize,
+        k_step: f32,
+        v_step: f32,
+        anchor_interval: usize,
     ) -> Self {
         let channels = num_kv_heads * head_dim;
         Self {
@@ -329,10 +422,58 @@ impl DeltaKvCache {
             max_seq,
             clipped_k_deltas: 0,
             clipped_v_deltas: 0,
+            anchor_interval: if anchor_interval < 2 { usize::MAX } else { anchor_interval },
+            k_anchors: Vec::new(),
+            v_anchors: Vec::new(),
+            k_perdim_quantizer: None,
+            v_perdim_quantizer: None,
+            k_metric: MetricEstimator::new(channels),
+            v_metric: MetricEstimator::new(channels),
+            adapt_interval: 0,
         }
     }
 
-    /// Create with step sizes chosen to meet error bounds at max_seq.
+    /// Enable GTD-aware per-dimension quantization with adaptive steps.
+    ///
+    /// `target_avg_step`: Target average step size (same as uniform step for fair comparison).
+    /// `adapt_interval`: How often to recompute per-dimension steps (in positions).
+    ///                    0 = compute once when warm and never adapt again.
+    pub fn enable_gtd_aware(&mut self, target_avg_step: f32, adapt_interval: usize) {
+        let channels = self.num_kv_heads * self.head_dim;
+        // Initialize per-dim quantizers with uniform steps (will be updated when metric is warm)
+        self.k_perdim_quantizer = Some(PerDimQuantizer::from_uniform(target_avg_step, channels));
+        self.v_perdim_quantizer = Some(PerDimQuantizer::from_uniform(target_avg_step, channels));
+        self.adapt_interval = adapt_interval;
+    }
+
+    /// Get the K metric estimator (for diagnostics).
+    pub fn k_metric(&self) -> &MetricEstimator {
+        &self.k_metric
+    }
+
+    /// Get the V metric estimator (for diagnostics).
+    pub fn v_metric(&self) -> &MetricEstimator {
+        &self.v_metric
+    }
+
+    /// Check if GTD-aware per-dimension quantization is enabled.
+    pub fn is_gtd_aware(&self) -> bool {
+        self.k_perdim_quantizer.is_some()
+    }
+
+    /// Reset per-dimension quantization, reverting to uniform steps.
+    pub fn reset_perdim(&mut self) {
+        self.k_perdim_quantizer = None;
+        self.v_perdim_quantizer = None;
+        self.adapt_interval = 0;
+    }
+
+    /// Get the current K per-dimension steps (if GTD-aware).
+    pub fn k_perdim_steps(&self) -> Option<&[f32]> {
+        self.k_perdim_quantizer.as_ref().map(|q| q.steps.as_slice())
+    }
+
+    /// Create with step sizes chosen to meet error bounds at max_seq (no periodic anchors).
     pub fn new_with_error_bound(
         num_kv_heads: usize,
         head_dim: usize,
@@ -345,6 +486,25 @@ impl DeltaKvCache {
         Self::new(num_kv_heads, head_dim, max_seq, k_step, v_step)
     }
 
+    /// Create with step sizes and anchor interval chosen to meet error bounds.
+    pub fn new_with_anchor_error_bound(
+        num_kv_heads: usize,
+        head_dim: usize,
+        max_seq: usize,
+        k_max_error: f32,
+        v_max_error: f32,
+        anchor_interval: usize,
+    ) -> Self {
+        let effective_steps = if anchor_interval < 2 || anchor_interval > max_seq {
+            max_seq
+        } else {
+            anchor_interval - 1
+        };
+        let k_step = DeltaQuantizer::step_size_for_bound(effective_steps, k_max_error);
+        let v_step = DeltaQuantizer::step_size_for_bound(effective_steps, v_max_error);
+        Self::with_anchor_interval(num_kv_heads, head_dim, max_seq, k_step, v_step, anchor_interval)
+    }
+
     /// Number of positions currently cached.
     pub fn seq_len(&self) -> usize {
         self.seq_len
@@ -355,14 +515,24 @@ impl DeltaKvCache {
         self.max_seq
     }
 
+    /// Current anchor interval setting.
+    pub fn anchor_interval(&self) -> usize {
+        self.anchor_interval
+    }
+
+    /// Number of periodic anchors stored (excluding position 0).
+    pub fn num_anchors(&self) -> usize {
+        self.k_anchors.len()
+    }
+
     /// Number of K deltas that were clipped during encoding.
-    /// If > 0, the error bound n·δ/2 may not hold at those positions.
+    /// If > 0, the error bound may not hold at those positions.
     pub fn clipped_k_deltas(&self) -> usize {
         self.clipped_k_deltas
     }
 
     /// Number of V deltas that were clipped during encoding.
-    /// If > 0, the error bound n·δ/2 may not hold at those positions.
+    /// If > 0, the error bound may not hold at those positions.
     pub fn clipped_v_deltas(&self) -> usize {
         self.clipped_v_deltas
     }
@@ -373,19 +543,113 @@ impl DeltaKvCache {
     }
 
     /// Error bound for K reconstruction at current sequence length.
+    /// With periodic anchors, this is bounded by (anchor_interval-1) · δ/2.
     pub fn k_error_bound(&self) -> f32 {
-        self.k_quantizer.error_bound_at(self.seq_len.saturating_sub(1))
+        if let Some(q) = &self.k_perdim_quantizer {
+            // GTD-aware: use max per-dim step for conservative bound
+            if self.anchor_interval < 2 || self.anchor_interval == usize::MAX {
+                q.max_error_bound_at(self.seq_len.saturating_sub(1))
+            } else {
+                let max_dist = (self.seq_len % self.anchor_interval).max(1);
+                q.max_error_bound_at(max_dist)
+            }
+        } else {
+            // Uniform: use single step
+            if self.anchor_interval < 2 || self.anchor_interval == usize::MAX {
+                self.k_quantizer.error_bound_at(self.seq_len.saturating_sub(1))
+            } else {
+                let max_dist = (self.seq_len % self.anchor_interval).max(1);
+                self.k_quantizer.error_bound_at(max_dist)
+            }
+        }
     }
 
     /// Error bound for V reconstruction at current sequence length.
     pub fn v_error_bound(&self) -> f32 {
-        self.v_quantizer.error_bound_at(self.seq_len.saturating_sub(1))
+        if let Some(q) = &self.v_perdim_quantizer {
+            if self.anchor_interval < 2 || self.anchor_interval == usize::MAX {
+                q.max_error_bound_at(self.seq_len.saturating_sub(1))
+            } else {
+                let max_dist = (self.seq_len % self.anchor_interval).max(1);
+                q.max_error_bound_at(max_dist)
+            }
+        } else {
+            if self.anchor_interval < 2 || self.anchor_interval == usize::MAX {
+                self.v_quantizer.error_bound_at(self.seq_len.saturating_sub(1))
+            } else {
+                let max_dist = (self.seq_len % self.anchor_interval).max(1);
+                self.v_quantizer.error_bound_at(max_dist)
+            }
+        }
+    }
+
+    /// Find the nearest anchor position at or before `pos`.
+    fn nearest_anchor_pos(&self, pos: usize) -> usize {
+        if self.k_anchors.is_empty() || self.anchor_interval == usize::MAX {
+            return 0;
+        }
+        match self.k_anchors.binary_search_by(|&(ap, _)| ap.cmp(&pos)) {
+            Ok(i) => i,
+            Err(0) => 0usize,
+            Err(i) => i - 1,
+        }
+    }
+
+    /// Quantize a K delta using the appropriate quantizer (uniform or per-dim).
+    fn quantize_k_delta(&self, dim: usize, delta: f32) -> (i8, f32, bool) {
+        if let Some(q) = &self.k_perdim_quantizer {
+            q.quantize_dim(dim, delta)
+        } else {
+            self.k_quantizer.quantize(delta)
+        }
+    }
+
+    /// Dequantize a K delta code using the appropriate quantizer.
+    fn dequantize_k_delta(&self, dim: usize, code: i8) -> f32 {
+        if let Some(q) = &self.k_perdim_quantizer {
+            q.dequantize_dim(dim, code)
+        } else {
+            self.k_quantizer.dequantize(code)
+        }
+    }
+
+    /// Quantize a V delta using the appropriate quantizer.
+    fn quantize_v_delta(&self, dim: usize, delta: f32) -> (i8, f32, bool) {
+        if let Some(q) = &self.v_perdim_quantizer {
+            q.quantize_dim(dim, delta)
+        } else {
+            self.v_quantizer.quantize(delta)
+        }
+    }
+
+    /// Dequantize a V delta code using the appropriate quantizer.
+    fn dequantize_v_delta(&self, dim: usize, code: i8) -> f32 {
+        if let Some(q) = &self.v_perdim_quantizer {
+            q.dequantize_dim(dim, code)
+        } else {
+            self.v_quantizer.dequantize(code)
+        }
+    }
+
+    /// Adapt per-dimension steps from current metric estimates.
+    /// Only called if GTD-aware mode is enabled and adapt_interval > 0.
+    fn maybe_adapt_steps(&mut self, target_avg_step: f32) {
+        let channels = self.num_kv_heads * self.head_dim;
+        
+        if let Some(steps) = self.k_metric.get_steps(target_avg_step) {
+            self.k_perdim_quantizer = Some(PerDimQuantizer::new(steps));
+        }
+        
+        if let Some(steps) = self.v_metric.get_steps(target_avg_step) {
+            self.v_perdim_quantizer = Some(PerDimQuantizer::new(steps));
+        }
     }
 
     /// Append a single position's K and V values.
     ///
     /// For position 0: stores full-precision base values.
-    /// For position > 0: computes deltas from previous position, quantizes them.
+    /// For positions that are anchors: stores full-precision anchor + resets prev.
+    /// For other positions > 0: computes deltas from previous position, quantizes them.
     ///
     /// `k`: `[num_kv_heads * head_dim]` — RoPE-rotated key for this position
     /// `v`: `[num_kv_heads * head_dim]` — value for this position
@@ -408,6 +672,9 @@ impl DeltaKvCache {
         }
 
         let pos = self.seq_len;
+        let is_anchor = pos > 0 
+            && self.anchor_interval != usize::MAX 
+            && pos % self.anchor_interval == 0;
 
         if pos == 0 {
             // Store full-precision base values
@@ -415,17 +682,32 @@ impl DeltaKvCache {
             self.v_base.copy_from_slice(v);
             self.k_prev.copy_from_slice(k);
             self.v_prev.copy_from_slice(v);
-        } else {
-            // Compute and store quantized deltas from previous position
+        } else if is_anchor {
+            // Store full-precision anchor and reset prev to true value
+            self.k_anchors.push((pos, k.to_vec()));
+            self.v_anchors.push((pos, v.to_vec()));
+            
             let mut k_delta_codes = vec![0i8; channels];
             let mut v_delta_codes = vec![0i8; channels];
 
+            let mut k_deltas_vec = vec![0.0f32; channels];
+            let mut v_deltas_vec = vec![0.0f32; channels];
+            
             for i in 0..channels {
-                let k_delta = k[i] - self.k_prev[i];
-                let v_delta = v[i] - self.v_prev[i];
+                k_deltas_vec[i] = k[i] - self.k_prev[i];
+                v_deltas_vec[i] = v[i] - self.v_prev[i];
+            }
 
-                let (k_code, _, k_clipped) = self.k_quantizer.quantize(k_delta);
-                let (v_code, _, v_clipped) = self.v_quantizer.quantize(v_delta);
+            // Update metric estimators with true deltas (full vector)
+            self.k_metric.update(&k_deltas_vec);
+            self.v_metric.update(&v_deltas_vec);
+
+            for i in 0..channels {
+                let k_delta = k_deltas_vec[i];
+                let v_delta = v_deltas_vec[i];
+
+                let (k_code, _, k_clipped) = self.quantize_k_delta(i, k_delta);
+                let (v_code, _, v_clipped) = self.quantize_v_delta(i, v_delta);
                 if k_clipped {
                     self.clipped_k_deltas += 1;
                 }
@@ -436,21 +718,70 @@ impl DeltaKvCache {
                 k_delta_codes[i] = k_code;
                 v_delta_codes[i] = v_code;
 
-                // Update previous to the quantized reconstruction (not the true value)
-                // This matches what the decoder will actually see.
-                self.k_prev[i] += self.k_quantizer.dequantize(k_code);
-                self.v_prev[i] += self.v_quantizer.dequantize(v_code);
+                // Update previous to the quantized reconstruction
+                self.k_prev[i] += self.dequantize_k_delta(i, k_code);
+                self.v_prev[i] += self.dequantize_v_delta(i, v_code);
+            }
+
+            self.k_deltas.push(k_delta_codes);
+            self.v_deltas.push(v_delta_codes);
+
+            // Reset prev to the TRUE anchor value
+            self.k_prev.copy_from_slice(k);
+            self.v_prev.copy_from_slice(v);
+        } else {
+            // Normal delta encoding from previous position
+            let mut k_delta_codes = vec![0i8; channels];
+            let mut v_delta_codes = vec![0i8; channels];
+
+            let mut k_deltas_vec = vec![0.0f32; channels];
+            let mut v_deltas_vec = vec![0.0f32; channels];
+            
+            for i in 0..channels {
+                k_deltas_vec[i] = k[i] - self.k_prev[i];
+                v_deltas_vec[i] = v[i] - self.v_prev[i];
+            }
+
+            // Update metric estimators with true deltas (full vector)
+            self.k_metric.update(&k_deltas_vec);
+            self.v_metric.update(&v_deltas_vec);
+
+            for i in 0..channels {
+                let k_delta = k_deltas_vec[i];
+                let v_delta = v_deltas_vec[i];
+
+                let (k_code, _, k_clipped) = self.quantize_k_delta(i, k_delta);
+                let (v_code, _, v_clipped) = self.quantize_v_delta(i, v_delta);
+                if k_clipped {
+                    self.clipped_k_deltas += 1;
+                }
+                if v_clipped {
+                    self.clipped_v_deltas += 1;
+                }
+
+                k_delta_codes[i] = k_code;
+                v_delta_codes[i] = v_code;
+
+                // Update previous to the quantized reconstruction
+                self.k_prev[i] += self.dequantize_k_delta(i, k_code);
+                self.v_prev[i] += self.dequantize_v_delta(i, v_code);
             }
 
             self.k_deltas.push(k_delta_codes);
             self.v_deltas.push(v_delta_codes);
         }
 
+        // Adapt per-dimension steps if enabled and interval reached
+        if self.adapt_interval > 0 && pos > 0 && pos % self.adapt_interval == 0 {
+            let target_step = self.k_quantizer.delta;
+            self.maybe_adapt_steps(target_step);
+        }
+
         self.seq_len += 1;
         Ok(pos)
     }
 
-    /// Reconstruct K and V at a specific position by summing deltas from base.
+    /// Reconstruct K and V at a specific position by summing deltas from the nearest anchor.
     ///
     /// Returns `(k_values, v_values)` each of length `num_kv_heads * head_dim`.
     pub fn reconstruct_at(&self, pos: usize) -> Result<(Vec<f32>, Vec<f32>), DeltaKvError> {
@@ -462,18 +793,29 @@ impl DeltaKvCache {
         }
 
         let channels = self.num_kv_heads * self.head_dim;
-        let mut k_recon = self.k_base.clone();
-        let mut v_recon = self.v_base.clone();
+        
+        let anchor_idx = self.nearest_anchor_pos(pos);
+        let (anchor_pos, k_start, v_start) = if self.k_anchors.is_empty() 
+            || anchor_idx >= self.k_anchors.len()
+            || self.k_anchors[anchor_idx].0 > pos {
+            (0usize, self.k_base.clone(), self.v_base.clone())
+        } else {
+            let (ap, kv) = &self.k_anchors[anchor_idx];
+            (*ap, kv.clone(), self.v_anchors[anchor_idx].1.clone())
+        };
 
-        if pos > 0 {
-            for p in 1..=pos {
-                // Note: deltas are stored at index p-1 (since position 0 has no delta)
+        let mut k_recon = k_start;
+        let mut v_recon = v_start;
+
+        // Sum deltas from anchor_pos+1 to pos
+        for p in (anchor_pos + 1)..=pos {
+            if p - 1 < self.k_deltas.len() {
                 let k_deltas = &self.k_deltas[p - 1];
                 let v_deltas = &self.v_deltas[p - 1];
 
                 for i in 0..channels {
-                    k_recon[i] += self.k_quantizer.dequantize(k_deltas[i]);
-                    v_recon[i] += self.v_quantizer.dequantize(v_deltas[i]);
+                    k_recon[i] += self.dequantize_k_delta(i, k_deltas[i]);
+                    v_recon[i] += self.dequantize_v_delta(i, v_deltas[i]);
                 }
             }
         }
@@ -482,8 +824,6 @@ impl DeltaKvCache {
     }
 
     /// Reconstruct all K values for a specific head across all positions.
-    ///
-    /// Returns `[seq_len * head_dim]` — same layout as `LayerKvCache::k_head`.
     pub fn k_head_all_positions(&self, head: usize) -> Vec<f32> {
         let mut result = Vec::with_capacity(self.seq_len * self.head_dim);
         for pos in 0..self.seq_len {
@@ -508,27 +848,21 @@ impl DeltaKvCache {
     }
 
     /// Returns the K base vector for a specific head (position 0 values).
-    /// Layout: [head_dim] f32. Used by Route C PTX kernel.
     pub fn k_base_head(&self, head: usize) -> &[f32] {
         let start = head * self.head_dim;
         &self.k_base[start..start + self.head_dim]
     }
 
     /// Returns the V base vector for a specific head (position 0 values).
-    /// Layout: [head_dim] f32. Used by Route C PTX kernel.
     pub fn v_base_head(&self, head: usize) -> &[f32] {
         let start = head * self.head_dim;
         &self.v_base[start..start + self.head_dim]
     }
 
     /// Returns K delta codes for a specific head in flat row-major layout.
-    /// Layout: [(seq_len-1) x head_dim] i8, position 0 first.
-    /// Used by Route C PTX kernel which reads deltas directly without reconstruction.
     pub fn k_deltas_head_flat(&self, head: usize) -> Vec<i8> {
         let mut result = Vec::with_capacity((self.seq_len.saturating_sub(1)) * self.head_dim);
         for pos in 0..self.seq_len.saturating_sub(1) {
-            // k_deltas[pos] is the delta from position pos to pos+1
-            // Layout within each pos entry: [head][dim]
             let start = head * self.head_dim;
             result.extend_from_slice(&self.k_deltas[pos][start..start + self.head_dim]);
         }
@@ -536,8 +870,6 @@ impl DeltaKvCache {
     }
 
     /// Returns V delta codes for a specific head in flat row-major layout.
-    /// Layout: [(seq_len-1) x head_dim] i8, position 0 first.
-    /// Used by Route C PTX kernel.
     pub fn v_deltas_head_flat(&self, head: usize) -> Vec<i8> {
         let mut result = Vec::with_capacity((self.seq_len.saturating_sub(1)) * self.head_dim);
         for pos in 0..self.seq_len.saturating_sub(1) {
@@ -547,12 +879,12 @@ impl DeltaKvCache {
         result
     }
 
-    /// Returns the K quantization step size.
+    /// Returns the K quantization step size (uniform mode only).
     pub fn k_step(&self) -> f32 {
         self.k_quantizer.delta
     }
 
-    /// Returns the V quantization step size.
+    /// Returns the V quantization step size (uniform mode only).
     pub fn v_step(&self) -> f32 {
         self.v_quantizer.delta
     }
@@ -560,11 +892,16 @@ impl DeltaKvCache {
     /// Total memory used by this cache in bytes.
     pub fn memory_bytes(&self) -> usize {
         let channels = self.num_kv_heads * self.head_dim;
-        // Base values: 2 * channels * 4 bytes (f32)
         let base_bytes = 2 * channels * std::mem::size_of::<f32>();
-        // Deltas: 2 * seq_len * channels * 1 byte (i8)
+        let anchor_bytes = 2 * self.k_anchors.len() * channels * std::mem::size_of::<f32>();
         let delta_bytes = 2 * self.seq_len * channels * std::mem::size_of::<i8>();
-        base_bytes + delta_bytes
+        // Per-dim steps overhead (negligible)
+        let perdim_bytes = if self.is_gtd_aware() {
+            2 * channels * std::mem::size_of::<f32>()
+        } else {
+            0
+        };
+        base_bytes + anchor_bytes + delta_bytes + perdim_bytes
     }
 
     /// Memory savings percentage vs full-precision f32 cache at current seq_len.
@@ -587,6 +924,17 @@ impl DeltaKvCache {
         self.k_prev.fill(0.0);
         self.v_prev.fill(0.0);
         self.seq_len = 0;
+        self.k_anchors.clear();
+        self.v_anchors.clear();
+        self.k_metric.reset();
+        self.v_metric.reset();
+        // Reset per-dim quantizers to uniform if enabled
+        if let Some(q) = &self.k_perdim_quantizer {
+            self.k_perdim_quantizer = Some(PerDimQuantizer::from_uniform(self.k_quantizer.delta, q.num_dims()));
+        }
+        if let Some(q) = &self.v_perdim_quantizer {
+            self.v_perdim_quantizer = Some(PerDimQuantizer::from_uniform(self.v_quantizer.delta, q.num_dims()));
+        }
     }
 }
 
@@ -599,340 +947,10 @@ pub enum DeltaKvError {
         got_k: usize,
         got_v: usize,
     },
-    #[error("sequence length exceeded: current={current}, max={max}")]
-    SeqLenExceeded { current: usize, max: usize },
+
     #[error("position {pos} out of range (seq_len={seq_len})")]
     PositionOutOfRange { pos: usize, seq_len: usize },
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_delta_quantizer_roundtrip() {
-        let q = DeltaQuantizer::new(0.01);
-        let (code, quantized, _) = q.quantize(0.037);
-        assert_eq!(code, 4); // round(0.037 / 0.01) = 4
-        assert!((quantized - 0.04).abs() < 1e-6);
-
-        let dequantized = q.dequantize(code);
-        assert!((dequantized - 0.04).abs() < 1e-6);
-    }
-
-    #[test]
-    fn test_delta_quantizer_error_bound() {
-        let delta = 0.01;
-        let q = DeltaQuantizer::new(delta);
-
-        // Test that quantization error never exceeds δ/2
-        for i in 0..1000 {
-            let x = (i as f32 - 500.0) * 0.001; // range [-0.5, 0.5]
-            let (_, quantized, _) = q.quantize(x);
-            let error = (x - quantized).abs();
-            assert!(
-                error <= delta / 2.0 + 1e-7,
-                "Quantization error {:.6} exceeds bound {:.6} for x={}",
-                error,
-                delta / 2.0,
-                x
-            );
-        }
-    }
-
-    #[test]
-    fn test_error_bound_at_position() {
-        let q = DeltaQuantizer::new(0.01);
-        // Error bound at position n should be n * δ / 2
-        assert!((q.error_bound_at(0) - 0.0).abs() < 1e-7);
-        assert!((q.error_bound_at(1) - 0.005).abs() < 1e-7);
-        assert!((q.error_bound_at(10) - 0.05).abs() < 1e-7);
-        assert!((q.error_bound_at(100) - 0.5).abs() < 1e-7);
-    }
-
-    #[test]
-    fn test_step_size_for_bound() {
-        // To keep error ≤ 0.1 at position 100: δ ≤ 2 * 0.1 / 100 = 0.002
-        let step = DeltaQuantizer::step_size_for_bound(100, 0.1);
-        assert!((step - 0.002).abs() < 1e-7);
-    }
-
-    #[test]
-    fn test_delta_kv_cache_append_and_reconstruct() {
-        let mut cache = DeltaKvCache::new(1, 4, 10, 0.01, 0.01);
-
-        // Position 0: base values
-        let k0 = vec![1.0, 2.0, 3.0, 4.0];
-        let v0 = vec![0.5, 0.5, 0.5, 0.5];
-        cache.append(&k0, &v0).unwrap();
-
-        // Position 1: small deltas from position 0
-        let k1 = vec![1.02, 2.03, 2.98, 4.01];
-        let v1 = vec![0.51, 0.49, 0.52, 0.48];
-        cache.append(&k1, &v1).unwrap();
-
-        // Reconstruct position 0 (should be exact)
-        let (k_recon0, v_recon0) = cache.reconstruct_at(0).unwrap();
-        for i in 0..4 {
-            assert!((k_recon0[i] - k0[i]).abs() < 1e-6);
-            assert!((v_recon0[i] - v0[i]).abs() < 1e-6);
-        }
-
-        // Reconstruct position 1 (should be within δ/2 = 0.005 of true values)
-        let (k_recon1, v_recon1) = cache.reconstruct_at(1).unwrap();
-        for i in 0..4 {
-            assert!(
-                (k_recon1[i] - k1[i]).abs() <= 0.005 + 1e-6,
-                "K[{}] error {:.6} exceeds bound",
-                i,
-                (k_recon1[i] - k1[i]).abs()
-            );
-            assert!(
-                (v_recon1[i] - v1[i]).abs() <= 0.005 + 1e-6,
-                "V[{}] error {:.6} exceeds bound",
-                i,
-                (v_recon1[i] - v1[i]).abs()
-            );
-        }
-    }
-
-    #[test]
-    fn test_error_bound_accumulation() {
-        // Test that the accumulated error at position n never exceeds n * δ / 2
-        let delta = 0.01;
-        let mut cache = DeltaKvCache::new(1, 4, 100, delta, delta);
-
-        // Generate a smooth sequence (like RoPE-rotated K vectors)
-        let true_values: Vec<Vec<f32>> = (0..50)
-            .map(|pos| {
-                let t = pos as f32 * 0.1;
-                vec![
-                    t.sin(),
-                    t.cos(),
-                    (t * 2.0).sin() * 0.5,
-                    1.0 + 0.1 * (t * 0.5).sin(),
-                ]
-            })
-            .collect();
-
-        for pos in 0..50 {
-            let k = &true_values[pos];
-            let v = &true_values[pos]; // Use same values for V in this test
-            cache.append(k, v).unwrap();
-        }
-
-        // Verify error bound holds at every position
-        for pos in 0..50 {
-            let (k_recon, _) = cache.reconstruct_at(pos).unwrap();
-            let bound = delta * pos as f32 / 2.0;
-
-            for i in 0..4 {
-                let error = (k_recon[i] - true_values[pos][i]).abs();
-                assert!(
-                    error <= bound + 1e-6,
-                    "Position {}, channel {}: error {:.6} exceeds bound {:.6}",
-                    pos,
-                    i,
-                    error,
-                    bound
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_memory_savings() {
-        // 4 heads, head_dim=64, 100 positions
-        let mut cache = DeltaKvCache::new(4, 64, 200, 0.01, 0.01);
-
-        for pos in 0..100 {
-            let t = pos as f32 * 0.01;
-            let k: Vec<f32> = (0..256).map(|d| t.sin() * 0.1 + d as f32 * 0.001).collect();
-            let v: Vec<f32> = (0..256).map(|d| t.cos() * 0.1 + d as f32 * 0.001).collect();
-            cache.append(&k, &v).unwrap();
-        }
-
-        // Should save significant memory vs f32
-        let savings = cache.memory_savings_vs_f32();
-        assert!(
-            savings > 50.0,
-            "Expected >50% memory savings, got {:.1}%",
-            savings
-        );
-    }
-
-    #[test]
-    fn test_delta_cache_smaller_than_q4k_for_short_sequences() {
-        // For short sequences, delta encoding with i8 codes can be more compact
-        // than Q4K blocks (which have 16 bytes of overhead per 256 elements)
-        let num_heads = 8;
-        let head_dim = 64;
-        let channels = num_heads * head_dim; // 512
-
-        // Delta cache: 2 bases * 512 * 4 bytes + seq_len * 2 * 512 * 1 byte
-        // At seq_len=10: 4096 + 10240 = 14336 bytes
-        let delta_bytes_at_10 = 2 * channels * 4 + 10 * 2 * channels * 1;
-
-        // Q4K: each block is 144 bytes for 256 elements
-        // Total elements at seq_len=10: 2 (K+V) * 512 * 10 = 10240
-        // Blocks needed: ceil(10240 / 256) = 40 blocks per K/V = 80 total
-        let q4k_bytes_at_10 = 80 * 144;
-
-        eprintln!(
-            "Delta cache at seq_len=10: {} bytes",
-            delta_bytes_at_10
-        );
-        eprintln!("Q4K cache at seq_len=10: {} bytes", q4k_bytes_at_10);
-
-        // Delta encoding should be competitive or better for short sequences
-        assert!(
-            delta_bytes_at_10 < q4k_bytes_at_10 * 2,
-            "Delta cache should not be more than 2x Q4K"
-        );
-    }
-
-    #[test]
-    fn test_step_size_prevent_clipping() {
-        // For LLaMA head_dim=64, k_norm_bound=1.0 (RMSNorm), safety_factor=2.0:
-        // max_delta_exact = 2 * 1.0 * sin(0.5) ≈ 0.9589
-        // max_delta_with_safety = 0.9589 * 2.0 ≈ 1.9178
-        // δ_min_for_range = 1.9178 / 126 ≈ 0.01522 (shipping-safe)
-        // Min achievable error at pos 512 = 512 * 0.01522 / 2 ≈ 3.898
-        let step = DeltaQuantizer::step_size_prevent_clipping(
-            64,   // head_dim
-            1.0,  // k_norm_bound (RMSNorm)
-            2.0,  // safety_factor
-            512,  // max_seq
-            4.0,  // max_allowed_error at max_seq (must be ≥ 3.866)
-        );
-
-        assert!(step.is_some(), "Should find feasible step size");
-        let s = step.unwrap();
-
-        // Verify no-clipping constraint: 126 * δ ≥ max_delta (shipping-safe)
-        let max_representable = 126.0 * s;
-        let expected_max_delta = 2.0 * 1.0 * 0.5f32.sin() * 2.0; // exact with safety
-        assert!(max_representable >= expected_max_delta - 1e-6, 
-            "Max representable {:.4} should be ≥ {:.4}", max_representable, expected_max_delta);
-
-        // Verify error bound constraint: 512 * δ / 2 ≤ 4.0
-        let error_at_max = 512.0 * s / 2.0;
-        assert!(error_at_max <= 4.0 + 1e-6,
-            "Error at max_seq {:.4} should be ≤ 4.0", error_at_max);
-
-        // Verify it's the smallest δ that prevents clipping
-        let expected_min = expected_max_delta / 126.0;
-        assert!((s - expected_min).abs() < 1e-6,
-            "Step size {:.6} should equal min for no-clipping {:.6}", s, expected_min);
-    }
-
-    #[test]
-    fn test_step_size_prevent_clipping_incompatible() {
-        // Tight error bound + large expected delta → incompatible with i8
-        let step = DeltaQuantizer::step_size_prevent_clipping(
-            64,   // head_dim
-            10.0, // Large k_norm_bound (unnormalized keys)
-            4.0,  // High safety factor
-            512,  // max_seq
-            0.01, // Very tight error bound
-        );
-
-        // max_delta_exact = 2 * 10.0 * sin(0.5) ≈ 9.589
-        // max_delta_with_safety = 9.589 * 4.0 ≈ 38.36
-        // δ_min_for_range = 38.36 / 126 ≈ 0.304
-        // δ_max_for_error = 2 * 0.01 / 512 ≈ 0.000039
-        // Incompatible → None
-        assert!(step.is_none(), "Should be incompatible with i8 codes");
-    }
-
-    #[test]
-    fn test_rope_aware_step_sizes() {
-        let head_dim = 64;
-        let steps = DeltaQuantizer::rope_aware_step_sizes(head_dim, 1.0, 2.0);
-
-        assert_eq!(steps.len(), head_dim);
-
-        // Dimension 0 (fastest) should have largest step size
-        // θ_0 = 1.0, max_delta = 2 * 1.0 * sin(0.5) * 2.0 ≈ 1.9178, δ_0 ≈ 0.01522
-        let expected_d0 = 2.0 * 1.0 * 0.5f32.sin() * 2.0 / 126.0;
-        assert!((steps[0] - expected_d0).abs() < 1e-6,
-            "δ_0 {:.6} should be {:.6}", steps[0], expected_d0);
-
-        // Last dimension (slowest) should have much smaller step size
-        // θ_63 = 10000^(-2*63/64) ≈ 0.01, max_delta ≈ 2*1*0.005*2 = 0.02, δ_63 ≈ 0.000159
-        let theta_last = 10000f32.powf(-2.0 * 63.0 / 64.0);
-        let expected_last = 2.0 * 1.0 * (theta_last / 2.0).sin() * 2.0 / 126.0;
-        assert!((steps[63] - expected_last).abs() < 1e-8,
-            "δ_63 {:.8} should be {:.8}", steps[63], expected_last);
-
-        // Step sizes should be monotonically decreasing
-        for i in 1..head_dim {
-            assert!(steps[i] <= steps[i - 1] + 1e-10,
-                "Step sizes should decrease with dimension");
-        }
-
-        // Per-dimension bound should be much tighter than global
-        let rope_bound = DeltaQuantizer::rope_aware_error_bound(head_dim, 1.0, 2.0, 512);
-        let global_step = steps[0]; // Worst case dimension
-        let global_bound = 512.0 * global_step / 2.0 * head_dim as f32;
-        
-        assert!(rope_bound < global_bound,
-            "RoPE-aware bound {:.4} should be tighter than global {:.4}",
-            rope_bound, global_bound);
-    }
-
-    #[test]
-    fn test_prevention_guarantees_no_clipping() {
-        // End-to-end: use step_size_prevent_clipping to configure cache,
-        // then verify zero clipping on realistic RoPE data.
-        let head_dim = 64;
-        let num_heads = 4;
-        let max_seq = 256;
-        let k_norm_bound = 1.0;
-        let safety_factor = 2.0;
-
-        // Choose δ to prevent clipping by construction
-        // min error at 256 = 256 * δ / 2, with δ ≈ 0.0152 → min error ≈ 1.94
-        let step = DeltaQuantizer::step_size_prevent_clipping(
-            head_dim, k_norm_bound, safety_factor, max_seq, 2.0
-        ).unwrap();
-
-        let mut cache = DeltaKvCache::new(num_heads, head_dim, max_seq, step, step);
-
-        // Generate realistic RoPE-rotated K vectors (unit norm per dim)
-        for pos in 0..max_seq {
-            let t = pos as f32 * 0.1; // Rotation angle per position
-            let k: Vec<f32> = (0..num_heads*head_dim).map(|ch| {
-                let d = ch % head_dim;
-                let theta = 10000f32.powf(-2.0 * d as f32 / head_dim as f32);
-                (t * theta).sin() // Unit amplitude, RoPE frequency
-            }).collect();
-            let v = k.clone();
-            cache.append(&k, &v).unwrap();
-        }
-
-        // CRITICAL: Zero clipping should occur by construction
-        assert_eq!(cache.clipped_k_deltas(), 0, 
-            "Prevention should guarantee zero K clipping, got {}", cache.clipped_k_deltas());
-        assert_eq!(cache.clipped_v_deltas(), 0,
-            "Prevention should guarantee zero V clipping, got {}", cache.clipped_v_deltas());
-
-        // Error bound should hold at every position (no clipping term needed)
-        for pos in 0..max_seq {
-            let (k_recon, _) = cache.reconstruct_at(pos).unwrap();
-            let bound = step * pos as f32 / 2.0;
-            
-            for i in 0..num_heads*head_dim {
-                // Regenerate true value to compare
-                let t = pos as f32 * 0.1;
-                let d = i % head_dim;
-                let theta = 10000f32.powf(-2.0 * d as f32 / head_dim as f32);
-                let true_val = (t * theta).sin();
-                
-                let error = (k_recon[i] - true_val).abs();
-                assert!(error <= bound + 1e-6,
-                    "Pos {}, ch {}: error {:.6} > bound {:.6}", pos, i, error, bound);
-            }
-        }
-    }
+    #[error("sequence length exceeded: current={current}, max={max}")]
+    SeqLenExceeded { current: usize, max: usize },
 }

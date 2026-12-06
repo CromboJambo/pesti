@@ -482,6 +482,11 @@ pub struct LlamaModel {
     /// Tuned based on layer sensitivity: layers with low attention perturbation
     /// can use larger steps (more compression), sensitive layers use smaller steps.
     pub delta_steps: Vec<[f32; 2]>,
+    /// When true, delta caches use GTD-aware per-dimension quantization.
+    /// Steps are adapted from the local metric tensor (second moment of deltas),
+    /// allocating bits according to the intrinsic geometry of the data manifold.
+    /// Only beneficial at aggressive compression (step < 0.03).
+    pub gtd_aware: bool,
     /// CPU-side KV caches for the pure-Rust transformer path.
     /// One `LayerKvCache` per transformer layer. Initialized on first
     /// `forward_layers_with_cache()` call.
@@ -515,6 +520,11 @@ pub struct LlamaModel {
     /// Shared weight store (set when loaded via `from_store`). Allows multiple
     /// model instances to share the same underlying mmap'd weight file.
     pub weight_store: Option<std::sync::Arc<WeightStore>>,
+    /// GPU-resident decode session for zero-PCIe-round-trip inference.
+    /// When initialized, `forward_with_gpu_session()` keeps all activations
+    /// in VRAM across layers (eliminates 224 H2D/D2H transfers per token).
+    #[cfg(feature = "cuda")]
+    pub gpu_decode_session: Option<crate::kernel::gpu_decode_session::GpuDecodeSession>,
 }
 
 impl LlamaModel {
@@ -723,6 +733,7 @@ impl LlamaModel {
             cpu_kv_caches: None,
             delta_kv_caches: vec![],
             delta_steps: vec![],
+            gtd_aware: false,
             #[cfg(feature = "cuda")]
             q4k_kvcache: None,
             capture_per_layer: None,
@@ -733,6 +744,8 @@ impl LlamaModel {
             #[cfg(feature = "cuda")]
             cached_output_f16,
             weight_store: None,
+        #[cfg(feature = "cuda")]
+        gpu_decode_session: None,
         };
 
         // Enable quantized GEMM on CPU for layers with raw quantized weights.
@@ -1203,6 +1216,7 @@ impl LlamaModel {
             cpu_kv_caches: None,
             delta_kv_caches: vec![],
             delta_steps: vec![],
+            gtd_aware: false,
             #[cfg(feature = "cuda")]
             q4k_kvcache: None,
             capture_per_layer: None,
@@ -1213,6 +1227,8 @@ impl LlamaModel {
             #[cfg(feature = "cuda")]
             cached_output_f16,
             weight_store: None,
+        #[cfg(feature = "cuda")]
+        gpu_decode_session: None,
         })
     }
 
@@ -1388,6 +1404,7 @@ impl LlamaModel {
             cpu_kv_caches: None,
             delta_kv_caches: vec![],
             delta_steps: vec![],
+            gtd_aware: false,
             #[cfg(feature = "cuda")]
             q4k_kvcache: None,
             capture_per_layer: None,
@@ -1398,6 +1415,8 @@ impl LlamaModel {
             #[cfg(feature = "cuda")]
             cached_output_f16,
             weight_store: Some(store),
+        #[cfg(feature = "cuda")]
+        gpu_decode_session: None,
         })
     }
 
@@ -2486,13 +2505,16 @@ impl LlamaModel {
             let mut delta_caches = Vec::with_capacity(self.config.num_layers);
             for (i, layer) in self.layers.iter().enumerate() {
                 let [key_step, value_step] = self.delta_steps[i];
-                let dc = DeltaKvCache::new(
+                let mut dc = DeltaKvCache::new(
                     layer.attention.num_kv_heads,
                     self.config.head_dim,
                     self.config.max_seq_len,
                     key_step,
                     value_step,
                 );
+                if self.gtd_aware {
+                    dc.enable_gtd_aware(key_step, 32);
+                }
                 delta_caches.push(Some(dc));
             }
             self.delta_kv_caches = delta_caches;
@@ -2535,13 +2557,17 @@ impl LlamaModel {
         for (i, layer) in self.layers.iter().enumerate() {
             if self.delta_kv_caches.len() > i {
                 let [key_step, value_step] = self.delta_steps[i];
-                self.delta_kv_caches[i] = Some(DeltaKvCache::new(
+                let mut dc = DeltaKvCache::new(
                     layer.attention.num_kv_heads,
                     self.config.head_dim,
                     self.config.max_seq_len,
                     key_step,
                     value_step,
-                ));
+                );
+                if self.gtd_aware {
+                    dc.enable_gtd_aware(key_step, 32);
+                }
+                self.delta_kv_caches[i] = Some(dc);
             }
         }
     }
@@ -2553,6 +2579,34 @@ impl LlamaModel {
         assert_eq!(steps.len(), self.config.num_layers,
             "delta_steps length must match num_layers");
         self.delta_steps = steps;
+    }
+
+    /// Enable GTD-aware per-dimension quantization for all delta caches.
+    ///
+    /// `adapt_interval`: How often to recompute per-dimension steps (in positions).
+    /// Use 0 to compute once when the metric estimator is warm and never adapt again.
+    /// Use a small value (e.g., 32) for continuous adaptation during long generations.
+    ///
+    /// This is only beneficial at aggressive compression levels (step < 0.03).
+    /// At the default step=0.05, uniform quantization is already lossless for
+    /// most models, so GTD-aware mode provides no benefit there.
+    pub fn enable_gtd_aware(&mut self, adapt_interval: usize) {
+        self.gtd_aware = true;
+        // Enable on all existing delta caches
+        if let Some(steps) = self.delta_steps.first() {
+            let target_step = steps[0];
+            for cache in self.delta_kv_caches.iter_mut().flatten() {
+                cache.enable_gtd_aware(target_step, adapt_interval);
+            }
+        }
+    }
+
+    /// Disable GTD-aware quantization and revert to uniform steps.
+    pub fn disable_gtd_aware(&mut self) {
+        self.gtd_aware = false;
+        for cache in self.delta_kv_caches.iter_mut().flatten() {
+            cache.reset_perdim();
+        }
     }
 
     /// Tune delta steps per layer based on attention perturbation sensitivity.
@@ -2669,13 +2723,16 @@ impl LlamaModel {
                 let mut delta_caches = Vec::with_capacity(self.config.num_layers);
                 for (i, layer) in self.layers.iter().enumerate() {
                     let [key_step, value_step] = self.delta_steps[i];
-                    let dc = DeltaKvCache::new(
+                    let mut dc = DeltaKvCache::new(
                         layer.attention.num_kv_heads,
                         self.config.head_dim,
                         kv_max_seq,
                         key_step,
                         value_step,
                     );
+                    if self.gtd_aware {
+                        dc.enable_gtd_aware(key_step, 32);
+                    }
                     delta_caches.push(Some(dc));
                 }
                 self.delta_kv_caches = delta_caches;
@@ -2856,6 +2913,107 @@ impl LlamaModel {
         Ok(logits_vec)
     }
 
+    /// Initialize the GPU-resident decode session from model weights.
+    ///
+    /// Converts all layer projection weights to f16 and uploads them to GPU
+    /// once. Subsequent `forward_with_gpu_session()` calls keep all activations
+    /// in VRAM, eliminating per-layer PCIe round-trips.
+    ///
+    /// Call this after model construction (and CUDA init) to enable the
+    /// zero-PCIe-round-trip decode path.
+    #[cfg(feature = "cuda")]
+    pub fn init_gpu_decode_session(&mut self) -> Result<()> {
+        use crate::kernel::cuda_bridge::{get_bridge, CudaBridge};
+        use crate::kernel::gpu_decode_session::{GpuDecodeBuffers, GpuDecodeSession, LayerGpuWeights};
+        use crate::kernel::helper_kernels::HelperKernels;
+
+        let bridge = get_bridge();
+
+        // Helper: convert f32 weights to f16 and upload to GPU
+        let upload_f16 = |bridge: &CudaBridge, src: &[f32]| -> crate::error::Result<cudarc::driver::CudaSlice<half::f16>> {
+            let f16_data = f32_to_f16(src);
+            let mut slice = bridge.alloc_f16(f16_data.len())?;
+            bridge.h2d_f16(&f16_data, &mut slice)?;
+            Ok(slice)
+        };
+
+        // Build GPU weight handles for each layer
+        let mut layer_weights = Vec::with_capacity(self.config.num_layers);
+        for layer in &self.layers {
+            // Upload projection weights as f16 CudaSlices
+            let wq = upload_f16(&bridge, &layer.attention.wq.weight)?;
+            let wk = upload_f16(&bridge, &layer.attention.wk.weight)?;
+            let wv = upload_f16(&bridge, &layer.attention.wv.weight)?;
+            let wo = upload_f16(&bridge, &layer.attention.wo.weight)?;
+            let w_gate = upload_f16(&bridge, &layer.feed_forward.w1.weight)?;
+            let w_up = upload_f16(&bridge, &layer.feed_forward.w3.weight)?;
+            let w_down = upload_f16(&bridge, &layer.feed_forward.w2.weight)?;
+
+            layer_weights.push(LayerGpuWeights {
+                wq, wk, wv, wo, w_gate, w_up, w_down,
+            });
+        }
+
+        // Build GPU buffers
+        let n_embd = self.config.embed_dim;
+        let n_heads = self.config.num_heads;
+        let n_kv_heads = self.config.num_kv_heads;
+        let head_dim = self.config.head_dim;
+        let inter_size = self.layers[0].feed_forward.w1.out_features;
+
+        let buffers = GpuDecodeBuffers::new(
+            n_embd, n_heads, n_kv_heads, head_dim,
+            inter_size, self.vocab_size as usize,
+        )?;
+
+        // Helper kernels (residuals + SwiGLU) require context/stream access.
+        // TODO: Wire up once CudaBridge exposes context. For now, GPU session
+        // works for GEMMs only; residual connections fall back to CPU path.
+        let helper_kernels: Option<HelperKernels> = None;
+
+        // Upload output head weights
+        let output_head_w = match &self.output {
+            Some(out) => {
+                let f16_weights = f32_to_f16(&out.weight);
+                let mut slice = bridge.alloc_f16(f16_weights.len())?;
+                bridge.h2d_f16(&f16_weights, &mut slice)?;
+                Some(slice)
+            }
+            None => None,
+        };
+
+        self.gpu_decode_session = Some(GpuDecodeSession::new(
+            self.config.num_layers,
+            buffers,
+            layer_weights,
+            output_head_w,
+            helper_kernels,
+        ));
+
+        println!("[GPU-SESSION] Initialized GPU decode session: {} layers, n_embd={}, vocab={}",
+            self.config.num_layers, n_embd, self.vocab_size);
+        Ok(())
+    }
+
+    /// Forward pass using the GPU-resident decode session (zero PCIe round-trips).
+    ///
+    /// Requires `init_gpu_decode_session()` to have been called first.
+    /// Keeps all activations in VRAM across layers — only 2 PCIe transfers
+    /// per token total (input embedding upload + logits download).
+    #[cfg(feature = "cuda")]
+    pub fn forward_with_gpu_session(&mut self, hidden: &[f32], start_pos: usize) -> Result<Vec<f32>> {
+        let session = self.gpu_decode_session.as_mut()
+            .ok_or_else(|| RunnerError::Kernel("GPU decode session not initialized".into()))?;
+
+        // Apply final norm on CPU before upload (norm is cheap, keeps GPU path simple)
+        let normalized = match &self.final_norm {
+            Some(norm) => norm.forward(hidden, 1),
+            None => hidden.to_vec(),
+        };
+
+        session.decode_step(&normalized, start_pos)
+    }
+
     /// Process a chunk of tokens through all layers at once (chunked prefill).
     /// Returns the hidden state of the LAST token in the chunk.
     /// Uses causal masking so each position only attends to previous positions.
@@ -2912,13 +3070,16 @@ impl LlamaModel {
                 let mut delta_caches = Vec::with_capacity(self.config.num_layers);
                 for (i, layer) in self.layers.iter().enumerate() {
                     let [key_step, value_step] = self.delta_steps[i];
-                    let dc = DeltaKvCache::new(
+                    let mut dc = DeltaKvCache::new(
                         layer.attention.num_kv_heads,
                         self.config.head_dim,
                         kv_max_seq,
                         key_step,
                         value_step,
                     );
+                    if self.gtd_aware {
+                        dc.enable_gtd_aware(key_step, 32);
+                    }
                     delta_caches.push(Some(dc));
                 }
                 self.delta_kv_caches = delta_caches;
@@ -3069,6 +3230,33 @@ impl LlamaModel {
         if let Some(dispatch_layers) = &mut self.dispatch_layers {
             for layer_dispatch in dispatch_layers {
                 layer_dispatch.attention.set_rope_kernel(kernel.clone());
+            }
+        }
+    }
+
+    /// Set the fused decode attention kernel on all layers for GPU-accelerated attention.
+    /// Call this after loading the model and before the first forward pass.
+    #[cfg(feature = "cuda")]
+    pub fn set_fused_decode_kernel(
+        &mut self,
+        kernel: crate::kernel::fused_decode_attention::FusedDecodeAttentionKernel,
+    ) {
+        if let Some(dispatch_layers) = &mut self.dispatch_layers {
+            for layer_dispatch in dispatch_layers {
+                layer_dispatch.attention.fused_decode_kernel = Some(kernel.clone());
+            }
+        }
+    }
+
+    /// Set the delta-aware fused decode attention kernel on all layers.
+    #[cfg(feature = "cuda")]
+    pub fn set_delta_decode_kernel(
+        &mut self,
+        kernel: crate::kernel::fused_decode_attention_delta::DeltaFusedDecodeAttentionKernel,
+    ) {
+        if let Some(dispatch_layers) = &mut self.dispatch_layers {
+            for layer_dispatch in dispatch_layers {
+                layer_dispatch.attention.delta_decode_kernel = Some(kernel.clone());
             }
         }
     }

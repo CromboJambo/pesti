@@ -1,123 +1,137 @@
 // RoPE (Rotary Positional Embeddings) kernel for GPU
 // Applies rotation to query/key vectors in-place.
-// Each thread handles one element; pairs are processed together.
+// One thread per (pos, head); each thread processes all dim_half pairs for that head.
 //
-// Input layout: [seq_len * num_heads * head_dim] flattened row-major f32
+// Parameters: data_ptr (u64), base (f32), seq_len (u32), num_heads (u32), head_dim (u32), start_pos (u32)
+// Grid: ceil(seq_len * num_heads / 256) blocks of 256 threads
 
-.version 8.7
-.target sm_86
+.version 9.4
+.target sm_89
 .address_size 64
 
 .visible .entry rope_kernel(
-    .param .u64 data_ptr,        // [seq_len * num_heads * head_dim] f32 (in-place)
-    .param .f32 base,            // RoPE base frequency
-    .param .u32 seq_len,         // Number of sequence positions
-    .param .u32 num_heads,       // Number of attention heads
-    .param .u32 head_dim,        // Dimension per head (must be even)
-    .param .u32 start_pos        // Starting position for RoPE angles
+    .param .u64 data_ptr,
+    .param .f32 base,
+    .param .u32 seq_len,
+    .param .u32 num_heads,
+    .param .u32 head_dim,
+    .param .u32 start_pos
 ) {
+    // Register declarations (all at top)
     .reg .f32 f_cos, f_sin, f_x, f_y, f_x_new, f_y_new;
     .reg .f32 f_freq, f_angle, f_pos, f_log_base, f_exponent;
-    .reg .u32 u_thread, u_block, u_total, u_global;
-    .reg .u32 u_i, u_half_dim, u_head_off, u_pair, u_actual_pos;
-    .reg .u64 u_data_addr, u_elem_addr;
+    .reg .f32 f_dim_half_f, f_i, f_ratio, f_tmp;
+    .reg .u32 u_thread, u_block, u_total_lo, u_global;
+    .reg .u32 u_grid_x, u_block_dim_x;
+    .reg .u32 u_param_seq_len, u_param_num_heads, u_param_head_dim, u_param_start_pos;
+    .reg .u32 u_half_dim, u_pos, u_head, u_i;
+    .reg .u32 u_idx_lo, u_idx_hi, u_actual_pos, u_total_pairs;
+    .reg .u32 u_head_offset, u_pos_offset, u_base_elem_idx;
+    .reg .u64 u_data_addr, u_elem_addr_lo, u_elem_addr_hi, u_total_64;
+    .reg .u64 u_addr_lo, u_addr_hi;
+    .reg .pred p_done_early, p_pair_done;
 
-    // Load parameters
+    // Load parameters into registers
     ld.param.u64 u_data_addr, [data_ptr];
     ld.param.f32 f_log_base, [base];
-    ld.param.u32 seq_len, [seq_len];
-    ld.param.u32 num_heads, [num_heads];
-    ld.param.u32 head_dim, [head_dim];
-    ld.param.u32 start_pos, [start_pos];
+    ld.param.u32 u_param_seq_len, [seq_len];
+    ld.param.u32 u_param_num_heads, [num_heads];
+    ld.param.u32 u_param_head_dim, [head_dim];
+    ld.param.u32 u_param_start_pos, [start_pos];
 
-    // Compute half dimension (number of rotation pairs)
-    shr.u32 u_half_dim, head_dim, 1;
+    // Compute half dimension (number of rotation pairs per head)
+    shr.u32 u_half_dim, u_param_head_dim, 1;
 
-    // Each thread processes one element position across all heads and sequence positions
+    // Convert base to natural log space: ln(base) = lg2(base) * ln(2)
+    lg2.approx.f32 f_log_base, f_log_base;
+    mul.f32 f_log_base, f_log_base, 0.69314718;
+
+    // Compute global thread index
+    mov.u32 u_grid_x, %nctaid.x;
+    mov.u32 u_block_dim_x, %ntid.x;
     mov.u32 u_thread, %tid.x;
     mov.u32 u_block, %ctaid.x;
-    mul.u32 u_total, %gridDim.x, %blockDim.x;
-    mad.lo.u32 u_global, u_block, %blockDim.x, u_thread;
+    mul.lo.u32 u_total_lo, u_grid_x, u_block_dim_x;
+    mad.lo.s32 u_global, u_block, u_block_dim_x, u_thread;
 
-    // Total elements to process: seq_len * num_heads * head_dim / 2 pairs
-    // Each thread handles strided pairs
-    mul.u32 u_i, seq_len, num_heads;
-    mul.u32 u_i, u_i, u_half_dim;
-    sub.u32 u_i, u_i, u_global;
+    // Each thread handles one (pos, head) combination
+    mul.lo.u32 u_total_pairs, u_param_seq_len, u_param_num_heads;
+    setp.ge.u32 p_done_early, u_global, u_total_pairs;
+    @p_done_early ret;
 
-loop:
-    // Compute which (pos, head, pair) this iteration handles
-    mov.u32 u_pair, u_i;
-    mad.lo.u32 u_i, u_total, u_i, 1;
+    // Decompose global index into (pos, head)
+    div.u32 u_pos, u_global, u_param_num_heads;
+    rem.u32 u_head, u_global, u_param_num_heads;
 
-    // Decompose index: pair_idx -> (pos, head, dim_pair)
-    shr.u32 u_dim_pair, u_pair, 0;
-    and.b32 u_dim_pair, u_dim_pair, u_half_dim;
-    xor.b32 tmp_u, u_pair, u_dim_pair;
-    shr.u32 u_head_off, tmp_u, 1;
-    and.b32 u_head_off, u_head_off, num_heads;
-    xor.b32 tmp_u, u_head_off, u_pair;
-    shr.u32 u_pos, tmp_u, 1;
-
-    // Compute actual position for RoPE angle
-    add.u32 u_actual_pos, start_pos, u_pos;
+    // Compute actual position for RoPE angles
+    add.u32 u_actual_pos, u_param_start_pos, u_pos;
     cvt.rn.f32.u32 f_pos, u_actual_pos;
 
-    // Compute frequency: theta_i = base^(-2i/dim) where i is the pair index within head
-    // Simplified: use exp(-log(base) * 2 * dim_pair / head_dim)
-    mul.f32 f_freq, u_dim_pair, -2.0;
-    div.f32 f_freq, f_freq, head_dim;
-    log.f32 f_log_base, base;
-    mul.f32 f_exponent, f_freq, f_log_base;
-    exp.f32 f_freq, f_exponent;
+    // Precompute base element index for this (pos, head)
+    mul.lo.u32 u_head_offset, u_head, u_param_head_dim;
+    mul.lo.u32 u_pos_offset, u_pos, u_param_num_heads;
+    mul.lo.u32 u_base_elem_idx, u_pos_offset, u_param_head_dim;
+    add.u32 u_base_elem_idx, u_base_elem_idx, u_head_offset;
 
-    // Compute angle = pos * freq
+    // Loop over all rotation pairs for this head
+    mov.u32 u_i, 0;
+
+pair_loop:
+    setp.ge.u32 p_pair_done, u_i, u_half_dim;
+    @p_pair_done bra pair_end;
+
+    // Compute frequency: freq_i = base^(-i / half_dim)
+    cvt.rn.f32.u32 f_dim_half_f, u_half_dim;
+    cvt.rn.f32.u32 f_i, u_i;
+    div.rn.f32 f_ratio, f_i, f_dim_half_f;
+    neg.f32 f_ratio, f_ratio;
+    mul.f32 f_exponent, f_log_base, f_ratio;
+    // exp(x) = 2^(x / ln(2)) = ex2(x * 1.44269504)
+    mul.f32 f_exponent, f_exponent, 1.44269504;
+    ex2.approx.f32 f_freq, f_exponent;
+
+    // Compute angle = actual_pos * freq
     mul.f32 f_angle, f_pos, f_freq;
 
-    // Compute cos and sin (approximate using built-ins)
-    // For simplicity in PTX, use the approximation: cos(x) ~ 1 - x^2/2 for small x
-    // This is a simplified version; production would use more accurate trig
-    mul.f32 f_cos, f_angle, f_angle;
-    neg.f32 f_cos, f_cos;
-    mul.f32 f_cos, f_cos, 0.5;
-    add.f32 f_cos, f_cos, 1.0;
+    // Compute cos and sin using hardware approximations
+    cos.approx.f32 f_cos, f_angle;
+    sin.approx.f32 f_sin, f_angle;
 
-    // sin(x) ~ x for small angles (simplified)
-    mov.f32 f_sin, f_angle;
+    // Compute element addresses
+    add.u32 u_idx_lo, u_base_elem_idx, u_i;
+    add.u32 u_idx_hi, u_idx_lo, u_half_dim;
 
-    // Compute memory address for this pair
-    mad.lo.u32 u_head_off, u_head_off, head_dim, 0;
-    mad.lo.u32 u_elem_addr_u, u_pos, num_heads, u_head_off;
-    mul.u32 u_elem_addr_u, u_elem_addr_u, head_dim;
-    add.u32 u_elem_addr_u, u_elem_addr_u, u_dim_pair;
-    shl.u64 u_elem_addr, u_elem_addr_u, 2;  // * 4 for f32 size
+    // Convert to 64-bit byte addresses (f32 = 4 bytes)
+    cvt.u64.u32 u_elem_addr_lo, u_idx_lo;
+    shl.b64 u_elem_addr_lo, u_elem_addr_lo, 2;
+    cvt.u64.u32 u_elem_addr_hi, u_idx_hi;
+    shl.b64 u_elem_addr_hi, u_elem_addr_hi, 2;
 
-    // Load x and y values (pair)
-    ld.global.f32 f_x, [u_data_addr + u_elem_addr];
-    add.u64 u_y_addr, u_elem_addr, 8;  // Next pair element is 4 bytes away (f32)
-    ld.global.f32 f_y, [u_data_addr + u_y_addr];
+    // Compute full addresses
+    add.u64 u_addr_lo, u_data_addr, u_elem_addr_lo;
+    add.u64 u_addr_hi, u_data_addr, u_elem_addr_hi;
+
+    // Load pair values
+    ld.global.f32 f_x, [u_addr_lo];
+    ld.global.f32 f_y, [u_addr_hi];
 
     // Apply rotation: x' = x*cos - y*sin, y' = x*sin + y*cos
-    mul.f32 tmp_f, f_x, f_cos;
-    mul.f32 tmp_f2, f_y, f_sin;
-    sub.f32 f_x_new, tmp_f, tmp_f2;
+    mul.f32 f_x_new, f_x, f_cos;
+    mul.f32 f_y_new, f_y, f_sin;
+    sub.f32 f_x_new, f_x_new, f_y_new;
 
-    mul.f32 tmp_f, f_x, f_sin;
-    mul.f32 tmp_f2, f_y, f_cos;
-    add.f32 f_y_new, tmp_f, tmp_f2;
+    mul.f32 f_y_new, f_x, f_sin;
+    mul.f32 f_tmp, f_y, f_cos;
+    add.f32 f_y_new, f_y_new, f_tmp;
 
     // Store back
-    st.global.f32 [u_data_addr + u_elem_addr], f_x_new;
-    st.global.f32 [u_data_addr + u_y_addr], f_y_new;
+    st.global.f32 [u_addr_lo], f_x_new;
+    st.global.f32 [u_addr_hi], f_y_new;
 
-    // Check if we're done
-    setp.lt.u32 p_done, u_i, 0;
-    @p_done bra end_loop;
+    // Next pair
+    add.u32 u_i, u_i, 1;
+    bra pair_loop;
 
-    // Load next iteration index
-    sub.u32 u_i, u_i, 1;
-    bra loop;
-
-end_loop:
+pair_end:
     ret;
 }

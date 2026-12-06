@@ -193,6 +193,8 @@ impl Model {
                     rope_scaling_type: None,
                     rms_norm_eps: 1e-5,
                 },
+                #[cfg(feature = "cuda")]
+                gpu_decode_session: None,
                 token_embeddings: None,
                 output: None,
                 final_norm: None,
@@ -205,6 +207,7 @@ impl Model {
                 #[cfg(feature = "cuda")]
                 delta_kv_caches: vec![],
                 delta_steps: vec![],
+                gtd_aware: false,
                 cpu_kv_caches: None,
                 capture_per_layer: None,
                 dispatch_layers: None,
@@ -242,6 +245,7 @@ impl Model {
                 cpu_kv_caches: None,
                 delta_kv_caches: vec![],
                 delta_steps: vec![],
+                gtd_aware: false,
                 capture_per_layer: None,
                 weight_store: None,
             },

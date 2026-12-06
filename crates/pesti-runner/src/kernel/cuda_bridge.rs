@@ -13,12 +13,20 @@ use std::sync::Arc;
 /// CUDA bridge that manages cuBLAS handle and device context.
 pub struct CudaBridge {
     #[cfg(feature = "cuda")]
+    ctx: Arc<CudaContext>,
+    #[cfg(feature = "cuda")]
     blas: Arc<CudaBlas>,
     #[cfg(feature = "cuda")]
     stream: Arc<CudaStream>,
 }
 
 impl CudaBridge {
+    /// Get a reference to the CUDA context (for building kernels).
+    #[cfg(feature = "cuda")]
+    pub fn context(&self) -> &Arc<CudaContext> {
+        &self.ctx
+    }
+
     /// Get a reference to the CUDA stream (for weight uploads etc.)
     #[cfg(feature = "cuda")]
     pub fn stream(&self) -> &Arc<CudaStream> {
@@ -35,7 +43,7 @@ impl CudaBridge {
                 CudaBlas::new(stream.clone())
                     .map_err(|e| format!("cuBLAS create failed: {}", e))?,
             );
-            Ok(Self { blas, stream })
+            Ok(Self { ctx, blas, stream })
         }
 
         #[cfg(not(feature = "cuda"))]
@@ -352,6 +360,242 @@ impl CudaBridge {
             drop(y_dev);
 
             Ok(y_host)
+        }
+
+        #[cfg(not(feature = "cuda"))]
+        {
+            Err(crate::error::RunnerError::Kernel(
+                "CUDA feature not enabled".to_string(),
+            ))
+        }
+    }
+
+    /// Execute F16 GEMM entirely on GPU: y_dev = x_dev @ W_dev^T.
+    /// No host round-trip — all data stays in VRAM. This is the key optimization
+    /// for decode performance: eliminates H2D/D2H transfers for intermediate results.
+    ///
+    /// Layout: x_dev is [m, k] row-major (f16), W_dev is [n, k] row-major (f16),
+    /// y_dev is [m, n] row-major (f16). cuBLAS column-major equivalent:
+    /// C_colmajor[n,m] = W_colmajor[k,n]^T @ X_colmajor[k,m]
+    pub fn gemm_f16_d2d(
+        &self,
+        x_dev: &cudarc::driver::CudaSlice<f16>,
+        w_dev: &cudarc::driver::CudaSlice<f16>,
+        y_dev: &mut cudarc::driver::CudaSlice<f16>,
+        m: usize,
+        n: usize,
+        k: usize,
+    ) -> crate::error::Result<()> {
+        #[cfg(feature = "cuda")]
+        {
+            use cudarc::cublas::sys;
+
+            let alpha = f16::from_f32(1.0);
+            let beta = f16::from_f32(0.0);
+
+            unsafe {
+                self.blas.gemm(
+                    GemmConfig {
+                        transa: sys::cublasOperation_t::CUBLAS_OP_T,
+                        transb: sys::cublasOperation_t::CUBLAS_OP_N,
+                        m: n as i32,
+                        n: m as i32,
+                        k: k as i32,
+                        alpha,
+                        lda: k as i32,
+                        ldb: k as i32,
+                        beta,
+                        ldc: n as i32,
+                    },
+                    w_dev,
+                    x_dev,
+                    y_dev,
+                );
+            }
+
+            Ok(())
+        }
+
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = (x_dev, w_dev, y_dev, m, n, k);
+            Err(crate::error::RunnerError::Kernel(
+                "CUDA feature not enabled".to_string(),
+            ))
+        }
+    }
+
+    /// Execute F32 GEMM entirely on GPU: y_dev = x_dev @ W_dev^T.
+    pub fn gemm_f32_d2d(
+        &self,
+        x_dev: &cudarc::driver::CudaSlice<f32>,
+        w_dev: &cudarc::driver::CudaSlice<f32>,
+        y_dev: &mut cudarc::driver::CudaSlice<f32>,
+        m: usize,
+        n: usize,
+        k: usize,
+    ) -> crate::error::Result<()> {
+        #[cfg(feature = "cuda")]
+        {
+            use cudarc::cublas::sys;
+
+            let alpha = 1.0f32;
+            let beta = 0.0f32;
+
+            unsafe {
+                self.blas.gemm(
+                    GemmConfig {
+                        transa: sys::cublasOperation_t::CUBLAS_OP_T,
+                        transb: sys::cublasOperation_t::CUBLAS_OP_N,
+                        m: n as i32,
+                        n: m as i32,
+                        k: k as i32,
+                        alpha,
+                        lda: k as i32,
+                        ldb: k as i32,
+                        beta,
+                        ldc: n as i32,
+                    },
+                    w_dev,
+                    x_dev,
+                    y_dev,
+                );
+            }
+
+            Ok(())
+        }
+
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = (x_dev, w_dev, y_dev, m, n, k);
+            Err(crate::error::RunnerError::Kernel(
+                "CUDA feature not enabled".to_string(),
+            ))
+        }
+    }
+
+    /// Allocate a device buffer of `count` f16 elements.
+    pub fn alloc_f16(&self, count: usize) -> crate::error::Result<cudarc::driver::CudaSlice<f16>> {
+        #[cfg(feature = "cuda")]
+        {
+            let mut buf = unsafe { self.stream.alloc(count) }.map_err(|e| {
+                crate::error::RunnerError::Kernel(format!("cudaMalloc f16[{}] failed: {:?}", count, e))
+            })?;
+            Ok(buf)
+        }
+
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = count;
+            Err(crate::error::RunnerError::Kernel(
+                "CUDA feature not enabled".to_string(),
+            ))
+        }
+    }
+
+    /// Allocate a device buffer of `count` f32 elements.
+    pub fn alloc_f32(&self, count: usize) -> crate::error::Result<cudarc::driver::CudaSlice<f32>> {
+        #[cfg(feature = "cuda")]
+        {
+            let mut buf = unsafe { self.stream.alloc(count) }.map_err(|e| {
+                crate::error::RunnerError::Kernel(format!("cudaMalloc f32[{}] failed: {:?}", count, e))
+            })?;
+            Ok(buf)
+        }
+
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = count;
+            Err(crate::error::RunnerError::Kernel(
+                "CUDA feature not enabled".to_string(),
+            ))
+        }
+    }
+
+    /// Copy f32 host data to a device buffer.
+    pub fn h2d_f32(&self, src: &[f32], dst: &mut cudarc::driver::CudaSlice<f32>) -> crate::error::Result<()> {
+        #[cfg(feature = "cuda")]
+        {
+            self.stream.memcpy_htod(src, dst).map_err(|e| {
+                crate::error::RunnerError::Kernel(format!("cudaMemcpy H2D f32 failed: {:?}", e))
+            })?;
+            Ok(())
+        }
+
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = (src, dst);
+            Err(crate::error::RunnerError::Kernel(
+                "CUDA feature not enabled".to_string(),
+            ))
+        }
+    }
+
+    /// Copy f16 host data to a device buffer.
+    pub fn h2d_f16(&self, src: &[f16], dst: &mut cudarc::driver::CudaSlice<f16>) -> crate::error::Result<()> {
+        #[cfg(feature = "cuda")]
+        {
+            self.stream.memcpy_htod(src, dst).map_err(|e| {
+                crate::error::RunnerError::Kernel(format!("cudaMemcpy H2D f16 failed: {:?}", e))
+            })?;
+            Ok(())
+        }
+
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = (src, dst);
+            Err(crate::error::RunnerError::Kernel(
+                "CUDA feature not enabled".to_string(),
+            ))
+        }
+    }
+
+    /// Copy f32 data from device to host.
+    pub fn d2h_f32(&self, src: &cudarc::driver::CudaSlice<f32>, dst: &mut [f32]) -> crate::error::Result<()> {
+        #[cfg(feature = "cuda")]
+        {
+            self.stream.memcpy_dtoh(src, dst).map_err(|e| {
+                crate::error::RunnerError::Kernel(format!("cudaMemcpy D2H f32 failed: {:?}", e))
+            })?;
+            Ok(())
+        }
+
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = (src, dst);
+            Err(crate::error::RunnerError::Kernel(
+                "CUDA feature not enabled".to_string(),
+            ))
+        }
+    }
+
+    /// Copy f16 data from device to host.
+    pub fn d2h_f16(&self, src: &cudarc::driver::CudaSlice<f16>, dst: &mut [f16]) -> crate::error::Result<()> {
+        #[cfg(feature = "cuda")]
+        {
+            self.stream.memcpy_dtoh(src, dst).map_err(|e| {
+                crate::error::RunnerError::Kernel(format!("cudaMemcpy D2H f16 failed: {:?}", e))
+            })?;
+            Ok(())
+        }
+
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = (src, dst);
+            Err(crate::error::RunnerError::Kernel(
+                "CUDA feature not enabled".to_string(),
+            ))
+        }
+    }
+
+    /// Synchronize the CUDA stream (wait for all pending operations).
+    pub fn sync(&self) -> crate::error::Result<()> {
+        #[cfg(feature = "cuda")]
+        {
+            self.stream.synchronize().map_err(|e| {
+                crate::error::RunnerError::Kernel(format!("cudaStreamSynchronize failed: {:?}", e))
+            })?;
+            Ok(())
         }
 
         #[cfg(not(feature = "cuda"))]
