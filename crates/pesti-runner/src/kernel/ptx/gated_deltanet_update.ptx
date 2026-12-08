@@ -1,0 +1,53 @@
+// Gated DeltaNet update kernel for f16.
+.version 9.3
+.target sm_86
+.address_size 64
+
+.visible .entry gated_deltanet_update(
+    .param .u64 gated_deltanet_update_param_0,  // out_ptr (f16*)
+    .param .u64 gated_deltanet_update_param_1,  // a_ptr (f16*)
+    .param .u64 gated_deltanet_update_param_2,  // b_ptr (f16*)
+    .param .u32 gated_deltanet_update_param_3   // n_elements
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<10>;
+    .reg .b64 %rd<10>;
+    .reg .f32 %f<10>;
+    .reg .b16 %rs<10>;
+
+    ld.param.u64 %rd1, [gated_deltanet_update_param_0];
+    ld.param.u64 %rd2, [gated_deltanet_update_param_1];
+    ld.param.u64 %rd3, [gated_deltanet_update_param_2];
+    ld.param.u32 %r1, [gated_deltanet_update_param_3];
+
+    mov.u32 %r2, %tid.x;
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+
+    mad.lo.s32 %r5, %r3, %r4, %r2;
+
+    setp.ge.s32 %p1, %r5, %r1;
+    @%p1 ret;
+
+    cvt.u64.u32 %rd5, %r5;
+    shl.b64 %rd6, %rd5, 1;
+    add.s64 %rd7, %rd2, %rd6;
+    ld.global.b16 %rs1, [%rd7];
+
+    add.s64 %rd8, %rd3, %rd6;
+    ld.global.b16 %rs2, [%rd8];
+
+    // Convert f16 to f32 for addition
+    cvt.f32.f16 %f1, %rs1;
+    cvt.f32.f16 %f2, %rs2;
+    add.f32 %f3, %f1, %f2;
+
+    // Convert back to f16
+    cvt.rn.f16.f32 %rs3, %f3;
+
+    add.s64 %rd9, %rd1, %rd6;
+    st.global.b16 [%rd9], %rs3;
+
+    ret;
+}

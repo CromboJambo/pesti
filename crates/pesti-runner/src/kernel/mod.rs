@@ -88,6 +88,8 @@ pub mod fused_decode_attention; // Fused softmax+weighted-sum for autoregressive
 #[cfg(feature = "cuda")]
 pub mod fused_decode_attention_delta; // Route C: delta-encoded KV attention kernel
 #[cfg(feature = "cuda")]
+pub mod gated_deltanet_cuda; // Gated DeltaNet delta rule state update kernel (Phase 2)
+#[cfg(feature = "cuda")]
 pub mod gemm;
 #[cfg(not(feature = "cuda"))]
 pub mod gemm_stub;
