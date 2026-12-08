@@ -1,18 +1,22 @@
-// Gated DeltaNet delta rule state update kernel (f32, single head)
+// Gated DeltaNet delta rule state update kernel (f32, multi-head)
 //
-// Math: S[i][j] = alpha[i] * S[i][j] + beta[i] * k[i] * v[j]
-//       for all i in [0, d_state), j in [0, d_head)
+// Math: S[h][i][j] = alpha[h][i] * S[h][i][j] + beta[h][i] * k[h][i] * v[h][j]
+//       for all h in [0, n_heads), i in [0, d_state), j in [0, d_head)
 //
-// Layout: state is row-major [d_state x d_head], flattened to 1D.
-// Thread mapping: Block (d_head, d_state) — thread (tx=j, ty=i) handles element [i][j].
-// Grid: (1, 1, 1) for single head. Extend to (n_heads, 1, 1) for multi-head.
+// Layout (all row-major, flattened):
+//   state: [n_heads * d_state * d_head]  — head h starts at h*d_state*d_head
+//   alpha/beta/k: [n_heads * d_state]     — head h starts at h*d_state
+//   v: [n_heads * d_head]                 — head h starts at h*d_head
+//
+// Thread mapping: Block(d_head, d_state) per head. Grid(n_heads, 1, 1).
+// Thread (tx=j, ty=i) in block bx=h handles element S[h][i][j].
 //
 // Parameters (all f32 pointers unless noted):
-//   state_ptr — recurrent state [d_state * d_head], read/write in-place
-//   alpha_ptr — decay gate [d_state]
-//   beta_ptr  — write gate [d_state]
-//   k_ptr     — normalized key [d_state]
-//   v_ptr     — value [d_head]
+//   state_ptr — recurrent state [n_heads * d_state * d_head], read/write in-place
+//   alpha_ptr — decay gate [n_heads * d_state]
+//   beta_ptr  — write gate [n_heads * d_state]
+//   k_ptr     — normalized key [n_heads * d_state]
+//   v_ptr     — value [n_heads * d_head]
 //   d_state   — state dimension (u32)
 //   d_head    — head dimension (u32)
 
@@ -21,18 +25,18 @@
 .address_size 64
 
 .visible .entry gated_deltanet_update(
-    .param .u64 p_state,      // f32* state [d_state * d_head]
-    .param .u64 p_alpha,      // f32* alpha [d_state]
-    .param .u64 p_beta,       // f32* beta [d_state]
-    .param .u64 p_k,          // f32* k [d_state]
-    .param .u64 p_v,          // f32* v [d_head]
+    .param .u64 p_state,      // f32* state [n_heads * d_state * d_head]
+    .param .u64 p_alpha,      // f32* alpha [n_heads * d_state]
+    .param .u64 p_beta,       // f32* beta [n_heads * d_state]
+    .param .u64 p_k,          // f32* k [n_heads * d_state]
+    .param .u64 p_v,          // f32* v [n_heads * d_head]
     .param .u32 p_d_state,    // u32 d_state
     .param .u32 p_d_head      // u32 d_head
 )
 {
     .reg .pred %p<4>;
-    .reg .b32 %r<16>;
-    .reg .b64 %rd<8>;
+    .reg .b32 %r<20>;
+    .reg .b64 %rd<10>;
     .reg .f32 %f<8>;
 
     // Load parameters
@@ -44,9 +48,12 @@
     ld.param.u32 %r1, [p_d_state];
     ld.param.u32 %r2, [p_d_head];
 
-    // Thread position: tx = column (j), ty = row (i)
-    mov.u32 %r3, %tid.x;   // j (column index in d_head)
-    mov.u32 %r4, %tid.y;   // i (row index in d_state)
+    // Head index from grid
+    mov.u32 %r0, %ctaid.x;    // h (head index)
+
+    // Thread position within block: tx = column (j), ty = row (i)
+    mov.u32 %r3, %tid.x;      // j (column index in d_head)
+    mov.u32 %r4, %tid.y;      // i (row index in d_state)
 
     // Bounds check
     setp.ge.u32 %p1, %r4, %r1;
@@ -54,41 +61,50 @@
     setp.ge.u32 %p2, %r3, %r2;
     @%p2 ret;
 
-    // Compute flat index: idx = i * d_state + j  ->  idx = r4 * r2 + r3
-    mul.lo.u32 %r5, %r4, %r2;   // i * d_head
-    add.u32    %r5, %r5, %r3;   // + j
+    // Compute head offsets (in elements)
+    mul.lo.u32 %r6, %r1, %r2;           // d_state * d_head
+    mul.lo.u32 %r7, %r0, %r6;           // h * d_state * d_head (state offset)
+    mul.lo.u32 %r8, %r0, %r1;           // h * d_state (alpha/beta/k offset)
 
-    // Load state[i][j]
+    // Compute flat index for state: idx = h*d_state*d_head + i*d_head + j
+    mul.lo.u32 %r5, %r4, %r2;           // i * d_head
+    add.u32    %r5, %r5, %r3;           // + j
+    add.u32    %r5, %r5, %r7;           // + head offset
+
+    // Load state[h][i][j]
     cvt.u64.u32 %rd6, %r5;
-    shl.b64     %rd7, %rd6, 2;  // * sizeof(f32) = 4 bytes
+    shl.b64     %rd7, %rd6, 2;          // * sizeof(f32) = 4 bytes
     add.s64     %rd6, %rd1, %rd7;
     ld.global.f32 %f1, [%rd6];
 
-    // Load alpha[i], beta[i], k[i]
-    cvt.u64.u32 %rd6, %r4;
+    // Load alpha[h][i], beta[h][i], k[h][i]
+    add.u32     %r9, %r8, %r4;          // h*d_state + i
+    cvt.u64.u32 %rd6, %r9;
     shl.b64     %rd7, %rd6, 2;
     add.s64     %rd6, %rd2, %rd7;
-    ld.global.f32 %f2, [%rd6];       // alpha[i]
+    ld.global.f32 %f2, [%rd6];          // alpha[h][i]
 
     add.s64     %rd6, %rd3, %rd7;
-    ld.global.f32 %f3, [%rd6];       // beta[i]
+    ld.global.f32 %f3, [%rd6];          // beta[h][i]
 
     add.s64     %rd6, %rd4, %rd7;
-    ld.global.f32 %f4, [%rd6];       // k[i]
+    ld.global.f32 %f4, [%rd6];          // k[h][i]
 
-    // Load v[j]
-    cvt.u64.u32 %rd6, %r3;
+    // Load v[h][j]
+    mul.lo.u32 %r9, %r0, %r2;           // h * d_head (v offset)
+    add.u32     %r9, %r9, %r3;          // + j
+    cvt.u64.u32 %rd6, %r9;
     shl.b64     %rd7, %rd6, 2;
     add.s64     %rd6, %rd5, %rd7;
-    ld.global.f32 %f5, [%rd6];       // v[j]
+    ld.global.f32 %f5, [%rd6];          // v[h][j]
 
     // Compute: S_new = alpha * S + beta * k[i] * v[j]
-    mul.f32 %f6, %f3, %f4;           // beta[i] * k[i]
-    mul.f32 %f7, %f6, %f5;           // (beta[i] * k[i]) * v[j]
-    mul.f32 %f6, %f2, %f1;           // alpha[i] * S[i][j]
-    add.f32 %f1, %f6, %f7;           // alpha*S + beta*k*v
+    mul.f32 %f6, %f3, %f4;              // beta[h][i] * k[h][i]
+    mul.f32 %f7, %f6, %f5;              // (beta*h*k) * v[h][j]
+    mul.f32 %f6, %f2, %f1;              // alpha[h][i] * S[h][i][j]
+    add.f32 %f1, %f6, %f7;              // alpha*S + beta*k*v
 
-    // Store result back to state[i][j]
+    // Store result back to state[h][i][j]
     cvt.u64.u32 %rd6, %r5;
     shl.b64     %rd7, %rd6, 2;
     add.s64     %rd6, %rd1, %rd7;
