@@ -1,53 +1,98 @@
-// Gated DeltaNet update kernel for f16.
-.version 9.3
+// Gated DeltaNet delta rule state update kernel (f32, single head)
+//
+// Math: S[i][j] = alpha[i] * S[i][j] + beta[i] * k[i] * v[j]
+//       for all i in [0, d_state), j in [0, d_head)
+//
+// Layout: state is row-major [d_state x d_head], flattened to 1D.
+// Thread mapping: Block (d_head, d_state) — thread (tx=j, ty=i) handles element [i][j].
+// Grid: (1, 1, 1) for single head. Extend to (n_heads, 1, 1) for multi-head.
+//
+// Parameters (all f32 pointers unless noted):
+//   state_ptr — recurrent state [d_state * d_head], read/write in-place
+//   alpha_ptr — decay gate [d_state]
+//   beta_ptr  — write gate [d_state]
+//   k_ptr     — normalized key [d_state]
+//   v_ptr     — value [d_head]
+//   d_state   — state dimension (u32)
+//   d_head    — head dimension (u32)
+
+.version 8.7
 .target sm_86
 .address_size 64
 
 .visible .entry gated_deltanet_update(
-    .param .u64 gated_deltanet_update_param_0,  // out_ptr (f16*)
-    .param .u64 gated_deltanet_update_param_1,  // a_ptr (f16*)
-    .param .u64 gated_deltanet_update_param_2,  // b_ptr (f16*)
-    .param .u32 gated_deltanet_update_param_3   // n_elements
+    .param .u64 p_state,      // f32* state [d_state * d_head]
+    .param .u64 p_alpha,      // f32* alpha [d_state]
+    .param .u64 p_beta,       // f32* beta [d_state]
+    .param .u64 p_k,          // f32* k [d_state]
+    .param .u64 p_v,          // f32* v [d_head]
+    .param .u32 p_d_state,    // u32 d_state
+    .param .u32 p_d_head      // u32 d_head
 )
 {
     .reg .pred %p<4>;
-    .reg .b32 %r<10>;
-    .reg .b64 %rd<10>;
-    .reg .f32 %f<10>;
-    .reg .b16 %rs<10>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<8>;
 
-    ld.param.u64 %rd1, [gated_deltanet_update_param_0];
-    ld.param.u64 %rd2, [gated_deltanet_update_param_1];
-    ld.param.u64 %rd3, [gated_deltanet_update_param_2];
-    ld.param.u32 %r1, [gated_deltanet_update_param_3];
+    // Load parameters
+    ld.param.u64 %rd1, [p_state];
+    ld.param.u64 %rd2, [p_alpha];
+    ld.param.u64 %rd3, [p_beta];
+    ld.param.u64 %rd4, [p_k];
+    ld.param.u64 %rd5, [p_v];
+    ld.param.u32 %r1, [p_d_state];
+    ld.param.u32 %r2, [p_d_head];
 
-    mov.u32 %r2, %tid.x;
-    mov.u32 %r3, %ctaid.x;
-    mov.u32 %r4, %ntid.x;
+    // Thread position: tx = column (j), ty = row (i)
+    mov.u32 %r3, %tid.x;   // j (column index in d_head)
+    mov.u32 %r4, %tid.y;   // i (row index in d_state)
 
-    mad.lo.s32 %r5, %r3, %r4, %r2;
-
-    setp.ge.s32 %p1, %r5, %r1;
+    // Bounds check
+    setp.ge.u32 %p1, %r4, %r1;
     @%p1 ret;
+    setp.ge.u32 %p2, %r3, %r2;
+    @%p2 ret;
 
-    cvt.u64.u32 %rd5, %r5;
-    shl.b64 %rd6, %rd5, 1;
-    add.s64 %rd7, %rd2, %rd6;
-    ld.global.b16 %rs1, [%rd7];
+    // Compute flat index: idx = i * d_state + j  ->  idx = r4 * r2 + r3
+    mul.lo.u32 %r5, %r4, %r2;   // i * d_head
+    add.u32    %r5, %r5, %r3;   // + j
 
-    add.s64 %rd8, %rd3, %rd6;
-    ld.global.b16 %rs2, [%rd8];
+    // Load state[i][j]
+    cvt.u64.u32 %rd6, %r5;
+    shl.b64     %rd7, %rd6, 2;  // * sizeof(f32) = 4 bytes
+    add.s64     %rd6, %rd1, %rd7;
+    ld.global.f32 %f1, [%rd6];
 
-    // Convert f16 to f32 for addition
-    cvt.f32.f16 %f1, %rs1;
-    cvt.f32.f16 %f2, %rs2;
-    add.f32 %f3, %f1, %f2;
+    // Load alpha[i], beta[i], k[i]
+    cvt.u64.u32 %rd6, %r4;
+    shl.b64     %rd7, %rd6, 2;
+    add.s64     %rd6, %rd2, %rd7;
+    ld.global.f32 %f2, [%rd6];       // alpha[i]
 
-    // Convert back to f16
-    cvt.rn.f16.f32 %rs3, %f3;
+    add.s64     %rd6, %rd3, %rd7;
+    ld.global.f32 %f3, [%rd6];       // beta[i]
 
-    add.s64 %rd9, %rd1, %rd6;
-    st.global.b16 [%rd9], %rs3;
+    add.s64     %rd6, %rd4, %rd7;
+    ld.global.f32 %f4, [%rd6];       // k[i]
+
+    // Load v[j]
+    cvt.u64.u32 %rd6, %r3;
+    shl.b64     %rd7, %rd6, 2;
+    add.s64     %rd6, %rd5, %rd7;
+    ld.global.f32 %f5, [%rd6];       // v[j]
+
+    // Compute: S_new = alpha * S + beta * k[i] * v[j]
+    mul.f32 %f6, %f3, %f4;           // beta[i] * k[i]
+    mul.f32 %f7, %f6, %f5;           // (beta[i] * k[i]) * v[j]
+    mul.f32 %f6, %f2, %f1;           // alpha[i] * S[i][j]
+    add.f32 %f1, %f6, %f7;           // alpha*S + beta*k*v
+
+    // Store result back to state[i][j]
+    cvt.u64.u32 %rd6, %r5;
+    shl.b64     %rd7, %rd6, 2;
+    add.s64     %rd6, %rd1, %rd7;
+    st.global.f32 [%rd6], %f1;
 
     ret;
 }
