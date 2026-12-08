@@ -28,7 +28,7 @@
 use crate::cuda_shim::{self, launch_kernel};
 use cudarc::driver::result::DriverError;
 use cudarc::driver::sys;
-use cudarc::driver::safe::{CudaContext, CudaStream};
+use cudarc::driver::{DevicePtr, safe::{CudaContext, CudaStream}};
 use std::sync::Arc;
 
 /// Gated DeltaNet CUDA kernel wrapper.
@@ -169,5 +169,192 @@ impl GatedDeltaNetKernel {
 impl Drop for GatedDeltaNetKernel {
     fn drop(&mut self) {
         // Module is dropped automatically (Arc), which unloads it.
+    }
+}
+
+/// Persistent VRAM state manager for Gated DeltaNet autoregressive decoding.
+///
+/// Allocates the recurrent state buffer on GPU once and updates it in-place
+/// across decode steps. This is the "VRAM state management" deliverable from
+/// Phase 2 of the integration spec.
+///
+/// Memory layout (all f32, row-major, head-outermost):
+///   - state: [n_heads × d_state × d_head] — persistent, updated in-place
+///   - alpha/beta/k: [n_heads × d_state] — per-step temporary
+///   - v: [n_heads × d_head] — per-step temporary
+pub struct GatedDeltaNetCudaState {
+    kernel: GatedDeltaNetKernel,
+    stream: Arc<CudaStream>,
+
+    /// Persistent recurrent state on GPU: [n_heads × d_state × d_head] f32.
+    state_dev: cudarc::driver::CudaSlice<f32>,
+
+    /// Per-step temporary buffers (reused across decode steps).
+    alpha_dev: cudarc::driver::CudaSlice<f32>,
+    beta_dev: cudarc::driver::CudaSlice<f32>,
+    k_dev: cudarc::driver::CudaSlice<f32>,
+    v_dev: cudarc::driver::CudaSlice<f32>,
+
+    /// Configuration.
+    pub n_heads: usize,
+    pub d_state: usize,
+    pub d_head: usize,
+}
+
+impl GatedDeltaNetCudaState {
+    /// Create a new persistent state manager with zero-initialized state.
+    ///
+    /// # Arguments
+    /// * `stream` — CUDA stream for kernel launches and memory operations
+    /// * `n_heads` — Number of heads (qk heads in GDN terminology)
+    /// * `d_state` — State dimension (key/query space size)
+    /// * `d_head`  — Head dimension (value space size)
+    pub fn new(
+        stream: &Arc<CudaStream>,
+        n_heads: usize,
+        d_state: usize,
+        d_head: usize,
+    ) -> Result<Self, DriverError> {
+        // Get context from the stream's parent (needed for kernel module loading)
+        let ctx = super::cuda_bridge::get_bridge().context().clone();
+        let kernel = GatedDeltaNetKernel::new(&ctx, stream)?;
+
+        let state_size = n_heads * d_state * d_head;
+        let gate_size = n_heads * d_state;
+        let v_size = n_heads * d_head;
+
+        // Allocate persistent buffers on GPU (zero-initialized)
+        let zeros_state = vec![0.0f32; state_size];
+        let zeros_gate = vec![0.0f32; gate_size];
+        let zeros_v = vec![0.0f32; v_size];
+
+        let mut state_dev = unsafe { stream.alloc(state_size) }
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        let mut alpha_dev = unsafe { stream.alloc(gate_size) }
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        let mut beta_dev = unsafe { stream.alloc(gate_size) }
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        let mut k_dev = unsafe { stream.alloc(gate_size) }
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        let mut v_dev = unsafe { stream.alloc(v_size) }
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+
+        // Zero-initialize all buffers
+        stream.memcpy_htod(&zeros_state, &mut state_dev)
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        stream.memcpy_htod(&zeros_gate, &mut alpha_dev)
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        stream.memcpy_htod(&zeros_gate, &mut beta_dev)
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        stream.memcpy_htod(&zeros_gate, &mut k_dev)
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        stream.memcpy_htod(&zeros_v, &mut v_dev)
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        stream.synchronize()
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+
+        Ok(Self {
+            kernel,
+            stream: stream.clone(),
+            state_dev,
+            alpha_dev,
+            beta_dev,
+            k_dev,
+            v_dev,
+            n_heads,
+            d_state,
+            d_head,
+        })
+    }
+
+    /// Perform one decode step: update recurrent state in-place.
+    ///
+    /// Uploads per-step parameters (alpha, beta, k, v) to GPU and launches
+    /// the multi-head delta rule kernel. The persistent state buffer is
+    /// updated in-place on GPU.
+    ///
+    /// # Arguments
+    /// * `alpha` — Decay gates [n_heads × d_state] (host memory)
+    /// * `beta`  — Write gates [n_heads × d_state] (host memory)
+    /// * `k`     — Normalized keys [n_heads × d_state] (host memory)
+    /// * `v`     — Values [n_heads × d_head] (host memory)
+    pub fn decode_step(
+        &mut self,
+        alpha: &[f32],
+        beta: &[f32],
+        k: &[f32],
+        v: &[f32],
+    ) -> Result<(), DriverError> {
+        let gate_size = self.n_heads * self.d_state;
+        let v_size = self.n_heads * self.d_head;
+
+        assert_eq!(alpha.len(), gate_size, "alpha size mismatch");
+        assert_eq!(beta.len(), gate_size, "beta size mismatch");
+        assert_eq!(k.len(), gate_size, "k size mismatch");
+        assert_eq!(v.len(), v_size, "v size mismatch");
+
+        // Upload per-step parameters to persistent temporary buffers
+        self.stream.memcpy_htod(alpha, &mut self.alpha_dev)
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        self.stream.memcpy_htod(beta, &mut self.beta_dev)
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        self.stream.memcpy_htod(k, &mut self.k_dev)
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        self.stream.memcpy_htod(v, &mut self.v_dev)
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+
+        // Get device pointers
+        let (state_ptr, _) = (&self.state_dev).device_ptr(&self.stream);
+        let (alpha_ptr, _) = (&self.alpha_dev).device_ptr(&self.stream);
+        let (beta_ptr, _) = (&self.beta_dev).device_ptr(&self.stream);
+        let (k_ptr, _) = (&self.k_dev).device_ptr(&self.stream);
+        let (v_ptr, _) = (&self.v_dev).device_ptr(&self.stream);
+
+        // Launch multi-head kernel (updates state in-place on GPU)
+        self.kernel.launch_multi(
+            state_ptr as u64,
+            alpha_ptr as u64,
+            beta_ptr as u64,
+            k_ptr as u64,
+            v_ptr as u64,
+            self.d_state as u32,
+            self.d_head as u32,
+            self.n_heads as u32,
+        )?;
+
+        // Sync to ensure update completes before next step
+        self.stream.synchronize()
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        Ok(())
+    }
+
+    /// Reset the recurrent state to zero (e.g., between generations).
+    pub fn reset_state(&mut self) -> Result<(), DriverError> {
+        let zeros = vec![0.0f32; self.n_heads * self.d_state * self.d_head];
+        self.stream.memcpy_htod(&zeros, &mut self.state_dev)
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        self.stream.synchronize()
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        Ok(())
+    }
+
+    /// Read the current state back to host memory (for validation/debugging).
+    pub fn read_state(&self) -> Result<Vec<f32>, DriverError> {
+        let size = self.n_heads * self.d_state * self.d_head;
+        let mut result = vec![0.0f32; size];
+        self.stream.memcpy_dtoh(&self.state_dev, &mut result)
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        self.stream.synchronize()
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        Ok(result)
+    }
+
+    /// Get the total VRAM usage in bytes for this state manager.
+    pub fn vram_usage_bytes(&self) -> usize {
+        let f32_size = std::mem::size_of::<f32>();
+        (self.n_heads * self.d_state * self.d_head
+            + 2 * self.n_heads * self.d_state
+            + self.n_heads * self.d_head)
+            * f32_size
     }
 }

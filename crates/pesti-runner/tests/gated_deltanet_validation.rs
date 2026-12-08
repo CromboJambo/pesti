@@ -7,7 +7,7 @@
 mod tests {
     use cudarc::driver::DevicePtr;
     use pesti_runner::kernel::cuda_bridge::get_bridge;
-    use pesti_runner::kernel::gated_deltanet_cuda::GatedDeltaNetKernel;
+    use pesti_runner::kernel::gated_deltanet_cuda::{GatedDeltaNetKernel, GatedDeltaNetCudaState};
 
     /// Simple deterministic PRNG for reproducible test data (xorshift32).
     struct XorShift(u32);
@@ -255,6 +255,108 @@ mod tests {
         println!(
             "SUCCESS: Multi-head GPU delta rule matches CPU reference (max diff = {})",
             max_diff
+        );
+    }
+
+    /// Validate multi-step autoregressive decoding with persistent VRAM state.
+    ///
+    /// This is the key stability test for Phase 2: verifies that
+    /// GatedDeltaNetCudaState correctly maintains recurrent state across
+    /// multiple decode steps without re-allocation, matching a CPU reference
+    /// that applies the same updates sequentially.
+    #[test]
+    fn test_autoregressive_decode_persistent_state() {
+        let bridge = get_bridge();
+
+        // Small dimensions for fast validation
+        let n_heads = 2usize;
+        let d_state = 4usize;
+        let d_head = 4usize;
+        let steps = 5usize;
+
+        // Create persistent state manager (zero-initialized)
+        let mut state_mgr = GatedDeltaNetCudaState::new(bridge.stream(), n_heads, d_state, d_head)
+            .expect("Failed to create GatedDeltaNetCudaState");
+
+        println!(
+            "VRAM usage: {} bytes for {} heads × {} state × {} head_dim",
+            state_mgr.vram_usage_bytes(),
+            n_heads,
+            d_state,
+            d_head
+        );
+
+        // Generate deterministic per-step data and track CPU reference
+        let mut rng = XorShift::new(777);
+        let gate_size = n_heads * d_state;
+        let v_size = n_heads * d_head;
+        let state_size = n_heads * d_state * d_head;
+
+        // CPU reference state (starts at zero, same as GPU)
+        let mut cpu_state = vec![0.0f32; state_size];
+
+        for step in 0..steps {
+            // Generate deterministic per-step parameters
+            let alpha: Vec<f32> = (0..gate_size).map(|_| 0.8 + rng.next_f32() * 0.2).collect();
+            let beta: Vec<f32> = (0..gate_size).map(|_| 0.3 + rng.next_f32() * 0.7).collect();
+            let k: Vec<f32> = (0..gate_size).map(|_| rng.next_f32()).collect();
+            let v: Vec<f32> = (0..v_size).map(|_| rng.next_f32()).collect();
+
+            // CPU reference: apply delta rule sequentially
+            for h in 0..n_heads {
+                for i in 0..d_state {
+                    for j in 0..d_head {
+                        let s_idx = h * d_state * d_head + i * d_head + j;
+                        let g_idx = h * d_state + i;
+                        let v_idx = h * d_head + j;
+                        cpu_state[s_idx] =
+                            alpha[g_idx] * cpu_state[s_idx] + beta[g_idx] * k[g_idx] * v[v_idx];
+                    }
+                }
+            }
+
+            // GPU: decode step (updates persistent state in-place)
+            state_mgr
+                .decode_step(&alpha, &beta, &k, &v)
+                .unwrap_or_else(|e| panic!("decode_step {} failed: {:?}", step, e));
+
+            // Verify after each step
+            let gpu_state = state_mgr.read_state().expect("read_state failed");
+            let max_diff = cpu_state
+                .iter()
+                .zip(gpu_state.iter())
+                .map(|(c, g)| (c - g).abs())
+                .fold(0.0f32, f32::max);
+
+            assert!(
+                max_diff < 1e-5 * (step as f32 + 1.0),
+                "Step {}: GPU/CPU mismatch after {} steps: max diff = {} (tolerance scaled)",
+                step,
+                step + 1,
+                max_diff
+            );
+
+            println!(
+                "Step {}: max diff = {:.8e} (accumulated over {} steps)",
+                step,
+                max_diff,
+                step + 1
+            );
+        }
+
+        // Test state reset
+        state_mgr.reset_state().expect("reset_state failed");
+        let reset_state = state_mgr.read_state().expect("read_state after reset failed");
+        let max_abs = reset_state.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
+        assert!(
+            max_abs < 1e-7,
+            "State not zero after reset: max abs = {}",
+            max_abs
+        );
+
+        println!(
+            "SUCCESS: {}-step autoregressive decode with persistent VRAM state (final max diff < tolerance)",
+            steps
         );
     }
 }
