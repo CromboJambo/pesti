@@ -46,9 +46,9 @@ use super::delta_kvcache::DeltaKvCache;
 use crate::kernel::cuda_bridge::CudaBridge;
 use crate::kernel::device_buf::DeviceBuffer;
 #[cfg(feature = "cuda")]
-use crate::kernel::gemm::GemmArch;
+use crate::kernel::gemm::{CpuGemmKernel, GemmArch};
 #[cfg(not(feature = "cuda"))]
-use crate::kernel::gemm_stub::GemmArch;
+use crate::kernel::gemm_stub::{CpuGemmKernel, GemmArch};
 #[cfg(feature = "cuda")]
 use crate::kernel::kvcache::Kvcache;
 #[cfg(not(feature = "cuda"))]
@@ -1321,7 +1321,7 @@ impl AttentionDispatch {
         // Flash attention optimization: use blocked GEMM for score computation
         // instead of scalar dot products. Extract K/V matrices per KV head once,
         // then compute scores via Q @ K^T and output via scores @ V.
-        let gemm = crate::kernel::gemm::CpuGemmKernel::new();
+        let gemm = CpuGemmKernel::new();
 
         for b in 0..batch_size {
             // For each KV head group, extract the full K and V matrices from cache.

@@ -3059,10 +3059,13 @@ impl LlamaModel {
             self.kv_caches = Some((key_caches, value_caches));
 
             // Initialize delta caches if available
+            #[cfg(feature = "cuda")]
             let has_delta_kernel = self.dispatch_layers.as_ref()
                 .and_then(|layers| layers.first())
                 .map(|layer| layer.attention.has_delta_decode_kernel())
                 .unwrap_or(false);
+            #[cfg(not(feature = "cuda"))]
+            let has_delta_kernel = false;
             if has_delta_kernel {
                 if self.delta_steps.is_empty() {
                     self.delta_steps = vec![[0.05, 0.05]; self.config.num_layers];
@@ -3112,6 +3115,7 @@ impl LlamaModel {
 
         // Process through all layers as a batch
         for (layer_idx, layer) in self.layers.iter().enumerate() {
+            #[cfg(feature = "cuda")]
             let layer_dispatch: Cow<'_, crate::kernel::dispatch::LayerDispatch> =
                 if let Some(cached) = self
                     .dispatch_layers
@@ -3126,6 +3130,9 @@ impl LlamaModel {
                     }
                     Cow::Owned(built)
                 };
+            #[cfg(not(feature = "cuda"))]
+            let layer_dispatch: Cow<'_, crate::kernel::dispatch::LayerDispatch> =
+                Cow::Owned(Self::build_layer_dispatch(layer));
 
             // Delta-KV is not supported for chunked prefill (seq_len > 1)
             // Use full precision KV caches during prefill
