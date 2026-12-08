@@ -33,6 +33,7 @@ pub mod model_loader;
 pub mod model_manager;
 pub mod model_router; // JEV-powered model routing
 pub mod peft; // Parameter-efficient fine-tuning adapters (LoRA, QLoRA)
+pub mod plan; // ExecutionPlan abstraction: capture-once, replay-many inference
 pub mod plug_in;
 pub mod profiler;
 pub mod quantized_linear; // Quantized linear layer using tile dequantization
@@ -121,6 +122,12 @@ pub use llama::{
     SessionManager, StreamingResult, TokenCallback, TokenInfo,
 };
 pub use runtime::{ModelState, RunnerBackend, Runtime, RuntimeConfig};
+
+// ── ExecutionPlan (Phase 1: Strata-derived capture/replay abstraction) ──
+pub use plan::{
+    BindingUpdates, BufferSlot, CapturedPlan, CpuExecutionPlan, DTypeTag, ElementWiseOp,
+    ExecutionOutput, ExecutionPlan, PointerBindings, RecordedOperation,
+};
 
 // ── Speculative decoding (temporarily disabled - API drift, Week 23) ──
 

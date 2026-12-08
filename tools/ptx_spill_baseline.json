@@ -1,0 +1,194 @@
+{
+  "attention_concentration::attention_concentration_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "attention_rope::attention_rope_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "attention_rope_softmax::_Z22fused_attention_kernelfPK6__halfS1_S1_Pfiiiifi": {
+    "local": 0,
+    "stack": 0
+  },
+  "attention_rope_softmax::_Z31apply_softmax_and_output_kernelPfPK6__halfiiii": {
+    "local": 0,
+    "stack": 0
+  },
+  "attention_rope_softmax_tiled::_Z20apply_softmax_kernelPfiii": {
+    "local": 0,
+    "stack": 0
+  },
+  "attention_rope_softmax_tiled::_Z28fused_attention_kernel_tiledfPK6__halfS1_S1_Pfiiiifi": {
+    "local": 0,
+    "stack": 0
+  },
+  "attention_rope_softmax_vectorized::_Z30fused_attention_kernel_softmaxPfii": {
+    "local": 0,
+    "stack": 0
+  },
+  "attention_rope_softmax_vectorized::_Z33fused_attention_kernel_vectorizedfPK6__halfS1_S1_Pfiiiifi": {
+    "local": 0,
+    "stack": 0
+  },
+  "attention_tcgen05::attention_tcgen05_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "attention_wgmma::attention_wgmma_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "attention_wgmma_sm120::attention_wgmma_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "attention_wgmma_sm89::attention_wgmma_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "copy_kernel::_Z11copy_kernelPKtPti": {
+    "local": 0,
+    "stack": 0
+  },
+  "debug_attention::_Z12debug_kernelPK6__halfPfiii": {
+    "local": 0,
+    "stack": 0
+  },
+  "debug_attention::_Z22fused_attention_kernelfPK6__halfS1_S1_Pfiiiifi": {
+    "local": 0,
+    "stack": 0
+  },
+  "debug_attention::_Z31apply_softmax_and_output_kernelPfPK6__halfiiii": {
+    "local": 0,
+    "stack": 0
+  },
+  "flash_attention::_Z23flash_attention_kernelfPK6__halfS1_S1_S1_Pfiiii": {
+    "local": 0,
+    "stack": 0
+  },
+  "flash_attention_full::_Z23flash_attention_kernelfPK6__halfS1_S1_S1_Pfiiii": {
+    "local": 0,
+    "stack": 0
+  },
+  "flash_attention_kernel::_Z22flash_attention_kernelfPK6__halfS1_S1_PS_iiii": {
+    "local": 0,
+    "stack": 0
+  },
+  "fused_attention_exact_pattern::_Z36fused_attention_exact_pattern_kernelPK6__halfS1_S1_PfS2_fiiii": {
+    "local": 0,
+    "stack": 0
+  },
+  "fused_attention_full_kernel::_Z22fused_attention_kernelPK6__halfS1_S1_Pfiiii": {
+    "local": 0,
+    "stack": 0
+  },
+  "fused_attention_full_kernel::_Z27fused_attention_full_kernelPK6__halfS1_S1_Pfiiii": {
+    "local": 0,
+    "stack": 0
+  },
+  "fused_attention_full_kernel::_Z29fused_attention_simple_kernelPK6__halfS1_S1_Pfiiii": {
+    "local": 0,
+    "stack": 0
+  },
+  "fused_attention_simple_kernel::_Z29fused_attention_simple_kernelPK6__halfS1_S1_Pfiiiif": {
+    "local": 0,
+    "stack": 0
+  },
+  "fused_attention_single_kernel::_Z29fused_attention_single_kernelPK6__halfS1_S1_PS_PfS3_fiiiif": {
+    "local": 0,
+    "stack": 0
+  },
+  "fused_decode_attention::fused_attention_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "fused_decode_attention_delta::fused_attention_delta": {
+    "local": 0,
+    "stack": 0
+  },
+  "fused_decode_attention_q4k::fused_attention_q4k": {
+    "local": 0,
+    "stack": 0
+  },
+  "fused_rmsnorm_gemm::fused_rmsnorm_gemm_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "gemm_mma_sync::gemm_mma_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "gemm_sm89::gemm_sm89_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "gemm_tcgen05::gemm_tcgen05_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "gemm_tcgen05_real::gemm_tcgen05_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "gemm_tcgen05_sm89::gemm_tcgen05_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "gemm_wgmma::gemm_wgmma_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "gemm_wgmma_f16::gemm_wgmma_f16": {
+    "local": 0,
+    "stack": 0
+  },
+  "gemm_wgmma_real::gemm_wgmma_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "gemm_wgmma_sm89::gemm_wgmma_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "gemm_wgmma_sm90::gemm_wgmma_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "prefill_attention::_Z24prefill_attention_kernelfPK6__halfS1_S1_PS_iiiiii": {
+    "local": 0,
+    "stack": 0
+  },
+  "rmsnorm::rmsnorm_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "rope::rope_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "scale::scale_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "softmax_and_output_kernel::_Z22fused_attention_kernelfPK6__halfS1_S1_Pfiiiifi": {
+    "local": 0,
+    "stack": 0
+  },
+  "softmax_and_output_kernel::_Z31apply_softmax_and_output_kernelPfPK6__halfiiii": {
+    "local": 0,
+    "stack": 0
+  },
+  "swiglu::swiglu_kernel": {
+    "local": 0,
+    "stack": 0
+  },
+  "swiglu_f16::swiglu_f16": {
+    "local": 0,
+    "stack": 0
+  },
+  "vec_add_f16::vec_add_f16": {
+    "local": 0,
+    "stack": 0
+  }
+}
