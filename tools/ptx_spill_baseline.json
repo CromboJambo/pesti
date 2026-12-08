@@ -115,6 +115,10 @@
     "local": 0,
     "stack": 0
   },
+  "gated_deltanet_update::gated_deltanet_update": {
+    "local": 0,
+    "stack": 0
+  },
   "gemm_mma_sync::gemm_mma_kernel": {
     "local": 0,
     "stack": 0
