@@ -32,8 +32,44 @@ impl CudaModule {
         ctx.bind_to_thread()?;
         let cstring = std::ffi::CString::new(ptx)
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
-        let cu_module =
-            unsafe { result::module::load_data(cstring.as_ptr() as *const std::ffi::c_void) }?;
+        
+        eprintln!("cuda_shim: Loading PTX module ({} bytes)", ptx.len());
+        let cu_module = match unsafe { result::module::load_data(cstring.as_ptr() as *const std::ffi::c_void) } {
+            Ok(m) => {
+                eprintln!("cuda_shim: PTX module loaded successfully");
+                m
+            }
+            Err(e) => {
+                eprintln!("cuda_shim: PTX load FAILED: {:?}", e);
+                return Err(e);
+            }
+        };
+        
+        Ok(Arc::new(Self {
+            cu_module,
+            ctx: ctx.clone(),
+        }))
+    }
+
+    /// Load a module from a pre-compiled CUBIN file path.
+    pub fn load_from_cubin(ctx: &Arc<CudaContext>, cubin_path: &std::path::Path) -> Result<Arc<Self>, DriverError> {
+        ctx.bind_to_thread()?;
+        let path_str = cubin_path.to_string_lossy().to_string();
+        let cstring = std::ffi::CString::new(path_str.as_bytes())
+            .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
+        
+        eprintln!("cuda_shim: Loading CUBIN module from {}", cubin_path.display());
+        let cu_module = match unsafe { result::module::load(cstring) } {
+            Ok(m) => {
+                eprintln!("cuda_shim: CUBIN module loaded successfully");
+                m
+            }
+            Err(e) => {
+                eprintln!("cuda_shim: CUBIN load FAILED: {:?}", e);
+                return Err(e);
+            }
+        };
+        
         Ok(Arc::new(Self {
             cu_module,
             ctx: ctx.clone(),
