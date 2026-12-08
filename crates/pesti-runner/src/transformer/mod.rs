@@ -25,6 +25,7 @@ pub mod rms_norm;
 pub mod rope;
 pub mod sampling;
 pub mod tokenizer;
+pub mod gated_deltanet;
 
 pub use kv_cache::LayerKvCache;
 pub use model::{LlamaConfig, LlamaModel, ModelArch};

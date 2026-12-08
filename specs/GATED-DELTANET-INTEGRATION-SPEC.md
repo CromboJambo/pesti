@@ -1,0 +1,361 @@
+# Gated DeltaNet + DeltaKvCache Integration Spec
+
+**Date**: 2026-12-08
+**Status**: Proposed
+**Target Model**: Qwen3.8-27B (hybrid Gated DeltaNet + Gated Attention)
+**Related Specs**: STRATA-TECHNIQUES-SPEC.md, KV-CACHE-COMPRESSION.md
+
+## 1. Executive Summary
+
+Qwen3.8-27B uses a hybrid attention backbone: 64 layers total, where 48 are Gated DeltaNet (linear attention with fixed-size recurrent state) and 16 are Gated Attention (standard attention with KV cache), arranged in a 3:1 ratio per group. This spec defines how PESTI implements native Gated DeltaNet support and how our existing DeltaKvCache system synergizes with the hybrid architecture.
+
+**Key insight**: DeltaKvCache only applies to the 16 Gated Attention layers (75% of layers need no KV cache at all). The DeltaNet layers' recurrent state is constant-size regardless of context length (~48 MB total for Qwen3.8-27B in bf16), making long-context inference on 8 GB VRAM hardware feasible through a fundamentally different mechanism than KV compression.
+
+## 2. Architecture Reference
+
+### 2.1 Qwen3.8-27B Layer Structure
+
+```
+64 layers = 16 groups × [DeltaNet → FFN]×3 + [Gated Attention → FFN]
+
+Per group (4 layers):
+  Layer 0: Gated DeltaNet (linear attention)
+  Layer 1: SwiGLU FFN
+  Layer 2: Gated DeltaNet
+  Layer 3: SwiGLU FFN
+  Layer 4: Gated DeltaNet
+  Layer 5: SwiGLU FFN
+  Layer 6: Gated Attention (standard attention + σ-gate)
+  Layer 7: SwiGLU FFN
+```
+
+### 2.2 Gated DeltaNet Parameters (Qwen3.8-27B)
+
+| Parameter | Value | Description |
+|-----------|-------|-------------|
+| n_qk_heads | 16 | Query/key heads (address channels) |
+| n_v_heads | 48 | Value heads (content channels) |
+| d_head | 128 | Head dimension per value head |
+| d_state | 128 | Recurrent state dimension |
+| State per layer | 16 × 128 × 128 = 262,144 floats | ~1 MB in bf16 |
+| Total recurrent state (48 layers) | ~48 MB in bf16 | Constant regardless of context |
+
+### 2.3 Gated Attention Parameters (Qwen3.8-27B)
+
+| Parameter | Value | Description |
+|-----------|-------|-------------|
+| n_q_heads | 24 | Query heads |
+| n_kv_heads | 4 | KV heads (6:1 GQA ratio) |
+| d_head | 256 | Head dimension |
+| σ-gate | Yes | Output gating before residual write |
+
+### 2.4 Delta Rule Mathematics
+
+The core recurrence for each head h at time step t:
+
+```
+# State update (delta rule with gates)
+S_t[h] = α_t[h] ⊙ S_{t-1}[h] + β_t[h] · v_t[h] k_t[h]^T
+
+# Output projection
+o_t[h] = S_t[h] · q_t[h]
+
+Where:
+  S ∈ R^{d_state × d_head}    — recurrent state matrix per head
+  α_t ∈ R^{d_state}           — decay gate (per-channel, learned from input)
+  β_t ∈ R^{d_state}           — write gate (per-channel, learned from input)
+  k_t ∈ R^{d_head}            — key vector (L2-normalized to unit norm)
+  v_t ∈ R^{d_head}            — value vector
+  q_t ∈ R^{d_head}            — query vector (L2-normalized to unit norm)
+  ⊙ = element-wise multiplication
+```
+
+**Critical invariants**:
+1. k_t and q_t are L2-normalized before touching the state (prevents spectral expansion)
+2. α_t < 1 ensures bounded state growth (learned decay, not fixed)
+3. The 48/16 = 3:1 value-to-key head ratio means each address coordinates 3 content heads
+
+### 2.5 Memory Comparison (Qwen3.8-27B at 2048 tokens)
+
+| Component | Dense 64-layer model | Qwen3.8-27B hybrid |
+|-----------|---------------------|-------------------|
+| Layers needing KV cache | 64 | 16 |
+| Recurrent state (constant) | 0 | ~48 MB (bf16) |
+| KV cache @ 2048 tokens (f32) | ~2.1 GB | ~67 MB (with DeltaKvCache) |
+| **Total context memory** | **~2.1 GB** | **~115 MB** |
+
+The hybrid architecture reduces context memory by **~95%** compared to a dense model of the same depth. This is the primary enabler for running 27B models on 8 GB VRAM hardware.
+
+## 3. DeltaKvCache × Gated DeltaNet Interaction
+
+### 3.1 Direct Application Scope
+
+DeltaKvCache applies **only** to the 16 Gated Attention layers:
+- 4 KV heads × 256 head_dim = 1024 channels per attention layer
+- 16 layers × 1024 channels × 2 (K+V) = 32,768 total cached channels
+- At 2048 tokens: 32,768 × 2048 × 4 bytes = 268 MB raw f32
+- With DeltaKvCache (i8): ~67 MB (75% reduction)
+
+The 48 Gated DeltaNet layers need **no** KV cache management — their recurrent state is fixed-size and updated in-place at each step.
+
+### 3.2 Synergy: Smoother K Trajectories
+
+In a dense model, every layer sees raw token flow, causing K vectors to change rapidly between positions. In Qwen3.8-27B, the Gated Attention layers are conditioned on output from 3 preceding DeltaNet layers that compress long-range context into their recurrent state. This means:
+
+1. **K vectors change more smoothly** across positions (DeltaNet acts as a low-pass filter)
+2. **Smaller deltas** between consecutive K positions
+3. **Coarser quantization possible** while maintaining the same error bound:
+
+```
+|x_n - x̂_n| ≤ dist_to_anchor(n) · δ/2
+```
+
+If actual deltas are 3× smaller than in a dense model (empirically measurable), we can use 3× larger δ and achieve the same accuracy at 3× better compression. This means DeltaKvCache is **more effective** on Qwen3.8-27B's attention layers than on any dense model.
+
+### 3.3 Strategic Implication
+
+For ftw3 (8 GB VRAM), the memory budget for Qwen3.8-27B at 2048 tokens:
+- Weights (Q4_K_M): ~16 GB → needs CPU offloading (~2-3 GB in VRAM)
+- Recurrent state (48 DeltaNet layers): ~48 MB (VRAM, constant)
+- KV cache (16 attention layers, DeltaKvCache): ~67 MB (VRAM)
+- Activations: ~500 MB (VRAM, batch-dependent)
+- **Total VRAM needed**: ~2.6 GB + weights that fit
+
+This is dramatically better than the ~4+ GB needed for a dense 27B model at the same context length. The hybrid architecture makes ftw3 a viable target for Qwen3.8-27B inference with reasonable quality settings.
+
+## 4. Implementation Plan
+
+### Phase 1: Reference CPU Implementation (Week 1)
+
+**Goal**: Working Gated DeltaNet layer in pure Rust, validated against PyTorch reference.
+
+**Deliverables**:
+- `crates/pesti-runner/src/transformer/gated_deltanet.rs` — new module
+  - `GatedDeltaNetLayer` struct with all projection weights
+  - `forward()` method implementing the delta rule recurrence
+  - Recurrent state storage and update logic
+  - L2 normalization for k, q vectors
+  - Gate computation (α, β from input)
+- Unit tests comparing against NVlabs PyTorch reference implementation
+- Integration test: single Gated DeltaNet layer on a synthetic sequence
+
+**Technical details**:
+```rust
+pub struct GatedDeltaNetLayer {
+    // Projections
+    pub q_proj: Linear,      // d_model → n_qk_heads × d_head
+    pub k_proj: Linear,      // d_model → n_qk_heads × d_head
+    pub v_proj: Linear,      // d_model → n_v_heads × d_head
+    pub o_proj: Linear,      // n_v_heads × d_head → d_model
+    
+    // Gate projections
+    pub alpha_proj: Linear,  // d_model → n_qk_heads × d_state (decay gate)
+    pub beta_proj: Linear,   // d_model → n_qk_heads × d_state (write gate)
+    
+    // Recurrent state (persistent across forward calls)
+    pub state: Vec<f32>,     // [n_qk_heads × d_state × d_head]
+    
+    // Config
+    pub n_qk_heads: usize,
+    pub n_v_heads: usize,
+    pub d_head: usize,
+    pub d_state: usize,
+}
+
+impl GatedDeltaNetLayer {
+    pub fn forward(&mut self, x: &Tensor) -> Tensor {
+        // 1. Project to q, k, v
+        // 2. Compute gates α, β from input
+        // 3. L2-normalize k and q
+        // 4. Expand k, q to match n_v_heads (repeat_interleave)
+        // 5. Update state: S = α ⊙ S + β · v k^T
+        // 6. Output: o = S · q
+        // 7. Project back to d_model
+    }
+}
+```
+
+**Validation**:
+- Compare against NVlabs/GatedDeltaNet PyTorch implementation on random inputs
+- Verify state invariants (bounded norm, decay behavior)
+- Test with n_tokens > 1 (autoregressive mode)
+
+### Phase 2: CUDA Kernel Implementation (Week 2)
+
+**Goal**: GPU-accelerated Gated DeltaNet with proper memory layout for sm_86.
+
+**Deliverables**:
+- `crates/pesti-runner/src/kernel/gated_deltanet.rs` — CUDA kernel module
+- PTX/SASS assembly for the delta rule update
+- State management in VRAM (pinned, constant-size allocation)
+- Zero-spill verification via `tools/check_ptx_spills.py`
+
+**Kernel design**:
+```
+// One block per head, threads handle state matrix elements
+__global__ void gated_delta_net_update(
+    const float* state,      // [n_heads × d_state × d_head]
+    const float* k_vec,      // [n_heads × d_head] (normalized)
+    const float* v_vec,      // [n_heads × d_head]
+    const float* alpha,      // [n_heads × d_state] (decay gate)
+    const float* beta,       // [n_heads × d_state] (write gate)
+    float* state_out         // in-place update
+) {
+    // Each thread handles one element of the state matrix
+    // S[i,j] = alpha[i] * S[i,j] + beta[i] * v[j] * k[i]
+    // Vectorized with 4-element loads/stores for coalescing
+}
+```
+
+**Memory layout**:
+- State stored as `[n_heads][d_state][d_head]` (row-major per head)
+- For Qwen3.8-27B: 16 heads × 128 × 128 = 256 KB per layer in f32
+- 48 layers total: 12 MB in f32 (or 6 MB in bf16)
+- Allocated once at model load, updated in-place during inference
+
+**Validation**:
+- Compare CUDA output against CPU reference (bit-exact or < 1e-5 tolerance)
+- Register spill check (must be zero)
+- Performance: target > 10× speedup over CPU for single token decode
+
+### Phase 3: Hybrid Model Integration (Week 3)
+
+**Goal**: Full Qwen3.8-27B model loading and inference through PESTI.
+
+**Deliverables**:
+- `crates/pesti-runner/src/transformer/hybrid_block.rs` — hybrid layer scheduling
+  - `HybridBlock` struct representing one group of [3×DeltaNet + 1×Attention]
+  - Forward pass routing between DeltaNet and Attention layers
+  - Shared residual stream management
+- GGUF weight loading for Gated DeltaNet tensors
+  - Update `crates/pesti-gguf/src/format_inference.rs` to recognize `qwen3_5` architecture tag
+  - Tensor name mapping for Gated DeltaNet projections
+- Model config parsing for hybrid architectures
+  - New `AttentionType` enum: `Standard`, `GatedDeltaNet`, `Hybrid`
+  - Layer type specification in model config
+
+**GGUF tensor mapping** (expected names from llama.cpp):
+```
+blk.{layer}.attn_qkv.weight      → Gated Attention QKV projection
+blk.{layer}.attn_output.weight   → Gated Attention output projection
+blk.{layer}.mlp_gate.weight      → FFN gate
+blk.{layer}.mlp_down.weight      → FFN down projection
+blk.{layer}.mlp_up.weight        → FFN up projection
+
+# Gated DeltaNet specific (for DeltaNet layers):
+blk.{layer}.dt_proj.weight       → Time step projection
+blk.{layer}.in_proj_qkvz.weight  → Fused QKVZ projection
+blk.{layer}.out_proj.weight      → Output projection
+blk.{layer}.conv1d.weight        → Convolution (if present)
+```
+
+**Validation**:
+- Load unsloth/Qwen3.8-27B-GGUF and verify all tensors mapped
+- Forward pass on a short prompt, compare logits against llama.cpp output
+- Verify recurrent state persists correctly across tokens
+
+### Phase 4: DeltaKvCache Optimization for Attention Layers (Week 4)
+
+**Goal**: Wire existing DeltaKvCache to the 16 Gated Attention layers with hybrid-aware tuning.
+
+**Deliverables**:
+- Integration of `DeltaKvCache` with Gated Attention layers
+  - 4 KV heads × 256 head_dim configuration
+  - Adaptive quantization step based on measured delta magnitude
+- Hybrid-aware feedback loop:
+  - Monitor K-vector smoothness (delta magnitude between positions)
+  - Dynamically adjust ΔKvCache compression ratio per layer
+  - Log compression effectiveness for each attention layer
+- Performance targets:
+  - KV cache memory: < 100 MB at 2048 tokens (vs 268 MB raw f32)
+  - Compression overhead: < 5% of total inference time
+
+**Implementation**:
+```rust
+// In GatedAttentionLayer, use DeltaKvCache for K/V storage
+pub struct GatedAttentionLayer {
+    // ... existing fields ...
+    pub kv_cache: Option<DeltaKvCache>,  // Only for attention layers
+}
+
+impl GatedAttentionLayer {
+    pub fn forward_with_cache(&mut self, q: &Tensor, k: &Tensor, v: &Tensor) -> Tensor {
+        if let Some(cache) = &mut self.kv_cache {
+            // Append new K/V with delta compression
+            cache.append(k, v);
+            // Retrieve compressed K/V for attention computation
+            let (k_full, v_full) = cache.retrieve();
+            // Standard attention with σ-gate on output
+        }
+    }
+}
+```
+
+**Validation**:
+- Compare output quality with/without DeltaKvCache (perplexity delta < 0.1%)
+- Measure actual compression ratio achieved
+- Verify error bounds hold for the smoother K trajectories
+
+### Phase 5: Performance Validation and ftw3 Deployment (Week 5)
+
+**Goal**: Run Qwen3.8-27B on ftw3 with measurable performance targets.
+
+**Deliverables**:
+- Performance benchmarks on ftw3 (RTX 3070 Ti, 8 GB VRAM):
+  - Token generation speed at 1024/2048/4096 context lengths
+  - Memory usage breakdown (weights, state, KV cache, activations)
+  - Comparison against llama.cpp baseline
+- Quality validation:
+  - Perplexity on standard benchmarks (C4, WikiText)
+  - Generation quality comparison with full-precision reference
+- Deployment guide for running Qwen3.8-27B on 8 GB VRAM hardware
+
+**Performance targets**:
+| Metric | Target | Rationale |
+|--------|--------|-----------|
+| Decode speed (1024 ctx) | ≥ 5 tokens/sec | Usable for interactive use |
+| Decode speed (2048 ctx) | ≥ 3 tokens/sec | Acceptable for document processing |
+| VRAM usage (Q4_K_M, 2048 ctx) | ≤ 7.5 GB | Fits in 8 GB with margin |
+| Recurrent state memory | ≤ 50 MB | Constant, negligible |
+| KV cache memory (DeltaKvCache) | ≤ 100 MB | 75% reduction from f32 |
+
+## 5. Relationship to STRATA Phases
+
+This spec is **complementary** to STRATA-TECHNIQUES-SPEC.md:
+
+| STRATA Phase | Relationship |
+|--------------|-------------|
+| Phase 1 (ExecutionPlan) | Hybrid model scheduling uses ExecutionPlan trait for layer routing |
+| Phase 2 (Expert Cache) | Not directly applicable (Qwen3.8 is dense, not MoE) |
+| Phase 3 (KV Cache Streaming) | DeltaKvCache for attention layers aligns with streaming goals |
+| Phase 4 (Speculative Decoding) | Recurrent state makes spec decoding more complex — defer |
+| Phase 5 (PTX Spill Checks) | Gated DeltaNet kernels must pass zero-spill verification |
+
+## 6. Risks and Mitigations
+
+| Risk | Impact | Mitigation |
+|------|--------|------------|
+| Gated DeltaNet math implementation errors | Incorrect outputs, hard to debug | Validate against NVlabs PyTorch reference at every phase |
+| CUDA kernel performance below target | Slow inference on ftw3 | Profile early, optimize state layout for coalesced access |
+| GGUF tensor naming differs from expected | Model loading fails | Inspect actual unsloth/Qwen3.8-27B-GGUF file when available |
+| Recurrent state accumulation errors over long sequences | Quality degradation at long context | Test with 4K/8K token sequences, compare against reference |
+| 8 GB VRAM still insufficient for full model | Can't run on ftw3 | Use Q4_K_M with aggressive CPU offloading; target 2-3 GB in VRAM |
+
+## 7. Success Criteria
+
+**Phase complete when**:
+1. ✅ Gated DeltaNet layer produces bit-exact (or < 1e-5) output vs PyTorch reference
+2. ✅ CUDA kernel passes zero-spill verification
+3. ✅ Full Qwen3.8-27B model loads from GGUF and generates coherent text
+4. ✅ Output quality matches llama.cpp within acceptable tolerance
+5. ✅ DeltaKvCache achieves ≥ 70% memory reduction on attention layers
+6. ✅ Decodes at ≥ 3 tokens/sec on ftw3 with 2048 context
+
+## 8. References
+
+- NVlabs/GatedDeltaNet (ICLR 2025): https://github.com/NVlabs/GatedDeltaNet
+- Qwen3 Technical Report: arXiv:2505.09388
+- Qwen3.8 Architecture Guide: https://atandra2000.github.io/qwen3.8-guide/
+- llama.cpp GATED_DELTA_NET PR: https://github.com/ggml-org/llama.cpp/pull/19504
+- PESTI DeltaKvCache: `crates/pesti-runner/src/kernel/delta_kvcache.rs`
+- STRATA Techniques Spec: `specs/STRATA-TECHNIQUES-SPEC.md`
