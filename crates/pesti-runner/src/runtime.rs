@@ -300,8 +300,8 @@ impl Runtime {
                                         info!("Attaching CUDA fused decode attention kernel");
                                         // Set on each layer's dispatch attention via the model's dispatch layers
                                         if let Some(ref mut dispatch_layers) = llama_model.dispatch_layers {
-                                            for layer_dispatch in dispatch_layers.iter_mut() {
-                                                layer_dispatch.attention.fused_decode_kernel = Some(fused_kernel.clone());
+                                            for layer_dispatch_opt in dispatch_layers.iter_mut().flatten() {
+                                                layer_dispatch_opt.attention.fused_decode_kernel = Some(fused_kernel.clone());
                                             }
                                         }
                                     }
@@ -317,8 +317,8 @@ impl Runtime {
                                     Ok(delta_kernel) => {
                                         info!("Attaching CUDA delta-aware decode attention kernel (Route C)");
                                         if let Some(ref mut dispatch_layers) = llama_model.dispatch_layers {
-                                            for layer_dispatch in dispatch_layers.iter_mut() {
-                                                layer_dispatch.attention.delta_decode_kernel = Some(delta_kernel.clone());
+                                            for layer_dispatch_opt in dispatch_layers.iter_mut().flatten() {
+                                                layer_dispatch_opt.attention.delta_decode_kernel = Some(delta_kernel.clone());
                                             }
                                         }
                                     }

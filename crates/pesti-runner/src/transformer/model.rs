@@ -618,7 +618,7 @@ pub struct LlamaModel {
     /// rebuilds the 24 `LayerDispatch`es (f32→f16 + clone) or re-uploads the
     /// full weight matrices on every forward call.
     #[cfg(feature = "cuda")]
-    pub dispatch_layers: Option<Vec<crate::kernel::dispatch::LayerDispatch>>,
+    pub dispatch_layers: Option<Vec<Option<crate::kernel::dispatch::LayerDispatch>>>,
     /// Cached transposed f16 tensor of the output-head (LM head) weight
     /// [hidden, vocab], built once at construction. The output head is the
     /// single largest weight in the model; transposing + re-uploading it
@@ -943,7 +943,11 @@ impl LlamaModel {
 
         // Build fused kernel for each layer.
         if let Some(layers) = &mut self.dispatch_layers {
-            for (i, layer_dispatch) in layers.iter_mut().enumerate() {
+            for (i, layer_dispatch_opt) in layers.iter_mut().enumerate() {
+                let layer_dispatch = match layer_dispatch_opt {
+                    Some(ld) => ld,
+                    None => continue, // DeltaNet/MoE layer — no standard attention dispatch
+                };
                 let result = FusedAttentionKernelBuilder::new(
                     FusedAttentionArch::MmaSync,
                     rt.context().clone(),
@@ -1036,9 +1040,12 @@ impl LlamaModel {
     /// no longer rebuilds the 24 `LayerDispatch`es (f32→f16 + clone) or
     /// re-uploads the full weight matrices on every forward call.
     fn build_dispatch_layers(
-        layers: &[TransformerLayer],
-    ) -> Vec<crate::kernel::dispatch::LayerDispatch> {
-        layers.iter().map(Self::build_layer_dispatch).collect()
+        layers: &[HybridBlock],
+    ) -> Vec<Option<crate::kernel::dispatch::LayerDispatch>> {
+        layers.iter().map(|l| match l {
+            HybridBlock::Attention(attn_layer) => Some(Self::build_layer_dispatch(attn_layer)),
+            HybridBlock::DeltaNet(_) | HybridBlock::Qwen35DeltaNet(_) => None,
+        }).collect()
     }
 
     /// Build a single `LayerDispatch` from a `TransformerLayer`.
@@ -3208,7 +3215,7 @@ impl LlamaModel {
             
             // Initialize delta-encoded KV caches (Route C) when delta kernel is available.
             let has_delta_kernel = self.dispatch_layers.as_ref()
-                .and_then(|layers| layers.first())
+                .and_then(|layers| layers.iter().find_map(|l| l.as_ref()))
                 .map(|layer| layer.attention.has_delta_decode_kernel())
                 .unwrap_or(false);
             if has_delta_kernel {
@@ -3269,7 +3276,7 @@ impl LlamaModel {
             // weight re-upload. Falls back to building on demand when the cache
             // is absent (e.g. the empty wrapper model).
             let layer_dispatch: Cow<'_, crate::kernel::dispatch::LayerDispatch> =
-                if let Some(cached) = self
+                if let Some(Some(cached)) = self
                     .dispatch_layers
                     .as_ref()
                     .and_then(|layers| layers.get(layer_idx))
@@ -3280,9 +3287,12 @@ impl LlamaModel {
                     // same path as construction (LinearDispatch::new with f16
                     // conversion). No per-call rebuild expected — cache should
                     // be populated by build_dispatch_layers().
-                    let built = Self::build_layer_dispatch(layer);
+                    let built = match layer {
+                        HybridBlock::Attention(attn_layer) => Self::build_layer_dispatch(attn_layer),
+                        _ => continue, // DeltaNet/MoE layers don't have standard dispatch
+                    };
                     if let Some(cache) = self.dispatch_layers.as_mut() {
-                        cache.push(built.clone());
+                        cache.push(Some(built.clone()));
                     }
                     Cow::Owned(built)
                 };
@@ -3573,7 +3583,7 @@ impl LlamaModel {
             // Initialize delta caches if available
             #[cfg(feature = "cuda")]
             let has_delta_kernel = self.dispatch_layers.as_ref()
-                .and_then(|layers| layers.first())
+                .and_then(|layers| layers.iter().find_map(|l| l.as_ref()))
                 .map(|layer| layer.attention.has_delta_decode_kernel())
                 .unwrap_or(false);
             #[cfg(not(feature = "cuda"))]
@@ -3629,7 +3639,7 @@ impl LlamaModel {
         for (layer_idx, layer) in self.layers.iter().enumerate() {
             #[cfg(feature = "cuda")]
             let layer_dispatch: Cow<'_, crate::kernel::dispatch::LayerDispatch> =
-                if let Some(cached) = self
+                if let Some(Some(cached)) = self
                     .dispatch_layers
                     .as_ref()
                     .and_then(|layers| layers.get(layer_idx))
@@ -3638,7 +3648,7 @@ impl LlamaModel {
                 } else {
                     let built = Self::build_layer_dispatch(layer.as_attention().unwrap());
                     if let Some(cache) = self.dispatch_layers.as_mut() {
-                        cache.push(built.clone());
+                        cache.push(Some(built.clone()));
                     }
                     Cow::Owned(built)
                 };
@@ -3717,15 +3727,22 @@ impl LlamaModel {
     #[cfg(feature = "cuda")]
     pub fn set_gemm_kernel(&mut self, kernel: Arc<dyn GemmKernel + Send + Sync>) {
         for layer in &mut self.layers {
-            // Attention projections
-            layer.attention.wq.set_gemm_kernel(kernel.clone());
-            layer.attention.wk.set_gemm_kernel(kernel.clone());
-            layer.attention.wv.set_gemm_kernel(kernel.clone());
-            layer.attention.wo.set_gemm_kernel(kernel.clone());
-            // FFN layers
-            layer.feed_forward.w1.set_gemm_kernel(kernel.clone());
-            layer.feed_forward.w2.set_gemm_kernel(kernel.clone());
-            layer.feed_forward.w3.set_gemm_kernel(kernel.clone());
+            match layer {
+                HybridBlock::Attention(attn_layer) => {
+                    // Attention projections
+                    attn_layer.attention.wq.set_gemm_kernel(kernel.clone());
+                    attn_layer.attention.wk.set_gemm_kernel(kernel.clone());
+                    attn_layer.attention.wv.set_gemm_kernel(kernel.clone());
+                    attn_layer.attention.wo.set_gemm_kernel(kernel.clone());
+                    // FFN layers
+                    attn_layer.feed_forward.w1.set_gemm_kernel(kernel.clone());
+                    attn_layer.feed_forward.w2.set_gemm_kernel(kernel.clone());
+                    attn_layer.feed_forward.w3.set_gemm_kernel(kernel.clone());
+                }
+                HybridBlock::DeltaNet(_) | HybridBlock::Qwen35DeltaNet(_) => {
+                    // DeltaNet/MoE layers don't have standard attention/FFN projections
+                }
+            }
         }
     }
 
@@ -3747,8 +3764,8 @@ impl LlamaModel {
     #[cfg(feature = "cuda")]
     pub fn set_rope_kernel(&mut self, kernel: std::sync::Arc<CudaRopeKernel>) {
         if let Some(dispatch_layers) = &mut self.dispatch_layers {
-            for layer_dispatch in dispatch_layers {
-                layer_dispatch.attention.set_rope_kernel(kernel.clone());
+            for layer_dispatch_opt in dispatch_layers.iter_mut().flatten() {
+                layer_dispatch_opt.attention.set_rope_kernel(kernel.clone());
             }
         }
     }
@@ -3761,8 +3778,8 @@ impl LlamaModel {
         kernel: crate::kernel::fused_decode_attention::FusedDecodeAttentionKernel,
     ) {
         if let Some(dispatch_layers) = &mut self.dispatch_layers {
-            for layer_dispatch in dispatch_layers {
-                layer_dispatch.attention.fused_decode_kernel = Some(kernel.clone());
+            for layer_dispatch_opt in dispatch_layers.iter_mut().flatten() {
+                layer_dispatch_opt.attention.fused_decode_kernel = Some(kernel.clone());
             }
         }
     }
@@ -3774,8 +3791,8 @@ impl LlamaModel {
         kernel: crate::kernel::fused_decode_attention_delta::DeltaFusedDecodeAttentionKernel,
     ) {
         if let Some(dispatch_layers) = &mut self.dispatch_layers {
-            for layer_dispatch in dispatch_layers {
-                layer_dispatch.attention.delta_decode_kernel = Some(kernel.clone());
+            for layer_dispatch_opt in dispatch_layers.iter_mut().flatten() {
+                layer_dispatch_opt.attention.delta_decode_kernel = Some(kernel.clone());
             }
         }
     }
