@@ -2711,57 +2711,173 @@ impl LlamaModel {
             norm_weight.len()
         );
 
-        let (w1_data, w2_data, w3_data) = match config.arch {
-            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35 | ModelArch::Llama => {
-                let w1 = weights.tensors.get(&format!("{prefix}ffn_gate.weight"))
-                    .ok_or_else(|| RunnerError::ModelLoad("missing ffn_gate.weight".to_string()))?;
-                let w2 = weights.tensors.get(&format!("{prefix}ffn_down.weight"))
-                    .ok_or_else(|| RunnerError::ModelLoad("missing ffn_down.weight".to_string()))?;
-                let w3 = weights.tensors.get(&format!("{prefix}ffn_up.weight"))
-                    .ok_or_else(|| RunnerError::ModelLoad("missing ffn_up.weight".to_string()))?;
-                (w1, w2, w3)
+        // Detect FFN type: MoE or dense
+        let has_moe = weights.tensors.contains_key(&format!("{prefix}ffn_gate_exps.weight"));
+
+        if has_moe {
+            // Load MoE expert tensors (3D: [out, in, n_experts])
+            let gate_exps_data = weights.tensors.get(&format!("{prefix}ffn_gate_exps.weight"))
+                .ok_or_else(|| RunnerError::ModelLoad(format!(
+                    "missing {prefix}ffn_gate_exps.weight for MoE layer {}", layer_idx
+                )))?;
+            let up_exps_data = weights.tensors.get(&format!("{prefix}ffn_up_exps.weight"))
+                .ok_or_else(|| RunnerError::ModelLoad(format!(
+                    "missing {prefix}ffn_up_exps.weight for MoE layer {}", layer_idx
+                )))?;
+            let down_exps_data = weights.tensors.get(&format!("{prefix}ffn_down_exps.weight"))
+                .ok_or_else(|| RunnerError::ModelLoad(format!(
+                    "missing {prefix}ffn_down_exps.weight for MoE layer {}", layer_idx
+                )))?;
+
+            // Parse 3D tensors as flat f32 slices
+            let gate_exps = parse_f32_vec(gate_exps_data);
+            let up_exps = parse_f32_vec(up_exps_data);
+            let down_exps = parse_f32_vec(down_exps_data);
+
+            // Load shared expert weights
+            let shared_gate_data = weights.tensors.get(&format!("{prefix}ffn_gate_shexp.weight"))
+                .ok_or_else(|| RunnerError::ModelLoad(format!(
+                    "missing {prefix}ffn_gate_shexp.weight for MoE layer {}", layer_idx
+                )))?;
+            let shared_up_data = weights.tensors.get(&format!("{prefix}ffn_up_shexp.weight"))
+                .ok_or_else(|| RunnerError::ModelLoad(format!(
+                    "missing {prefix}ffn_up_shexp.weight for MoE layer {}", layer_idx
+                )))?;
+            let shared_down_data = weights.tensors.get(&format!("{prefix}ffn_down_shexp.weight"))
+                .ok_or_else(|| RunnerError::ModelLoad(format!(
+                    "missing {prefix}ffn_down_shexp.weight for MoE layer {}", layer_idx
+                )))?;
+
+            // Load router gate (maps n_embd -> n_expert scores)
+            let router_gate_data = weights.tensors.get(&format!("{prefix}ffn_gate_inp.weight"))
+                .ok_or_else(|| RunnerError::ModelLoad(format!(
+                    "missing {prefix}ffn_gate_inp.weight (router) for MoE layer {}", layer_idx
+                )))?;
+
+            // Load shared expert gate scale (1D, maps n_embd -> 1 sigmoid gate per token)
+            let shexp_gate_scale_data = weights.tensors.get(&format!("{prefix}ffn_gate_inp_shexp.weight"))
+                .ok_or_else(|| RunnerError::ModelLoad(format!(
+                    "missing {prefix}ffn_gate_inp_shexp.weight for MoE layer {}", layer_idx
+                )))?;
+
+            let shared_gate = parse_f32_vec(shared_gate_data);
+            let shared_up = parse_f32_vec(shared_up_data);
+            let shared_down = parse_f32_vec(shared_down_data);
+            let router_gate = parse_f32_vec(router_gate_data);
+            let shexp_gate_scale = parse_f32_vec(shexp_gate_scale_data);
+
+            // Infer dimensions from tensor shapes in GGUF header
+            // gate_exps shape: [n_ff_exp, n_embd, n_experts]
+            let gate_shape = weights.tensor_full_shape(&format!("{prefix}ffn_gate_exps.weight"));
+            if gate_shape.len() != 3 {
+                return Err(RunnerError::ModelLoad(format!(
+                    "Expected 3D shape for ffn_gate_exps in layer {}, got {:?}",
+                    layer_idx, gate_shape
+                )));
             }
-            _ => {
-                let w1 = weights.tensors.get(&format!("{prefix}feed_forward.w1.weight"))
-                    .ok_or_else(|| RunnerError::ModelLoad(format!("missing {prefix}feed_forward.w1.weight")))?;
-                let w2 = weights.tensors.get(&format!("{prefix}feed_forward.w2.weight"))
-                    .ok_or_else(|| RunnerError::ModelLoad(format!("missing {prefix}feed_forward.w2.weight")))?;
-                let w3 = weights.tensors.get(&format!("{prefix}feed_forward.w3.weight"))
-                    .ok_or_else(|| RunnerError::ModelLoad(format!("missing {prefix}feed_forward.w3.weight")))?;
-                (w1, w2, w3)
-            }
-        };
+            let n_ff_exp = gate_shape[0] as usize;
+            let n_embd = gate_shape[1] as usize;
+            let n_experts = gate_shape[2] as usize;
+            let n_expert_used = 10; // Default top-k (should come from config)
 
-        // Build the DeltaNet layer using from_gguf_weights
-        let hybrid_config = HybridDeltaNetConfig {
-            d_model: config.embed_dim,
-            n_qk_heads: delta_config.n_qk_heads,
-            n_v_heads: delta_config.n_v_heads,
-            d_head: delta_config.d_head,
-            d_state: delta_config.d_state,
-            eps: config.rms_norm_eps,
-        };
+            eprintln!(
+                "DEBUG MoE layer {}: n_experts={}, n_ff_exp={}, n_embd={}, \
+                 gate_exps.len={}, up_exps.len={}, down_exps.len={}",
+                layer_idx, n_experts, n_ff_exp, n_embd,
+                gate_exps.len(), up_exps.len(), down_exps.len()
+            );
 
-        let delta_layer = DeltaNetLayer::from_gguf_weights(
-            layer_idx,
-            hybrid_config,
-            in_proj_qkv_data,
-            in_proj_z_data,
-            &in_proj_ba_data,
-            &dt_bias,
-            &a_log,
-            &norm_weight,
-            out_proj_data,
-            attention_norm.weight.as_slice(),
-            ffn_norm.weight.as_slice(),
-            w1_data,
-            w2_data,
-            w3_data,
-            config.intermediate_dim,
-            config.rms_norm_eps,
-        )?;
+            let hybrid_config = HybridDeltaNetConfig {
+                d_model: config.embed_dim,
+                n_qk_heads: delta_config.n_qk_heads,
+                n_v_heads: delta_config.n_v_heads,
+                d_head: delta_config.d_head,
+                d_state: delta_config.d_state,
+                eps: config.rms_norm_eps,
+            };
 
-        Ok(HybridBlock::DeltaNet(delta_layer))
+            let delta_layer = DeltaNetLayer::from_gguf_weights_moe(
+                layer_idx,
+                hybrid_config,
+                in_proj_qkv_data,
+                in_proj_z_data,
+                &in_proj_ba_data,
+                &dt_bias,
+                &a_log,
+                &norm_weight,
+                out_proj_data,
+                attention_norm.weight.as_slice(),
+                ffn_norm.weight.as_slice(),
+                &gate_exps,
+                &up_exps,
+                &down_exps,
+                &shared_gate,
+                &shared_up,
+                &shared_down,
+                &router_gate,
+                &shexp_gate_scale,
+                n_experts,
+                n_expert_used,
+                n_ff_exp,
+                n_embd,
+                config.rms_norm_eps,
+            )?;
+
+            Ok(HybridBlock::DeltaNet(delta_layer))
+        } else {
+            // Dense FFN path (existing code)
+            let (w1_data, w2_data, w3_data) = match config.arch {
+                ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35 | ModelArch::Llama => {
+                    let w1 = weights.tensors.get(&format!("{prefix}ffn_gate.weight"))
+                        .ok_or_else(|| RunnerError::ModelLoad("missing ffn_gate.weight".to_string()))?;
+                    let w2 = weights.tensors.get(&format!("{prefix}ffn_down.weight"))
+                        .ok_or_else(|| RunnerError::ModelLoad("missing ffn_down.weight".to_string()))?;
+                    let w3 = weights.tensors.get(&format!("{prefix}ffn_up.weight"))
+                        .ok_or_else(|| RunnerError::ModelLoad("missing ffn_up.weight".to_string()))?;
+                    (w1, w2, w3)
+                }
+                _ => {
+                    let w1 = weights.tensors.get(&format!("{prefix}feed_forward.w1.weight"))
+                        .ok_or_else(|| RunnerError::ModelLoad(format!("missing {prefix}feed_forward.w1.weight")))?;
+                    let w2 = weights.tensors.get(&format!("{prefix}feed_forward.w2.weight"))
+                        .ok_or_else(|| RunnerError::ModelLoad(format!("missing {prefix}feed_forward.w2.weight")))?;
+                    let w3 = weights.tensors.get(&format!("{prefix}feed_forward.w3.weight"))
+                        .ok_or_else(|| RunnerError::ModelLoad(format!("missing {prefix}feed_forward.w3.weight")))?;
+                    (w1, w2, w3)
+                }
+            };
+
+            // Build the DeltaNet layer using from_gguf_weights
+            let hybrid_config = HybridDeltaNetConfig {
+                d_model: config.embed_dim,
+                n_qk_heads: delta_config.n_qk_heads,
+                n_v_heads: delta_config.n_v_heads,
+                d_head: delta_config.d_head,
+                d_state: delta_config.d_state,
+                eps: config.rms_norm_eps,
+            };
+
+            let delta_layer = DeltaNetLayer::from_gguf_weights(
+                layer_idx,
+                hybrid_config,
+                in_proj_qkv_data,
+                in_proj_z_data,
+                &in_proj_ba_data,
+                &dt_bias,
+                &a_log,
+                &norm_weight,
+                out_proj_data,
+                attention_norm.weight.as_slice(),
+                ffn_norm.weight.as_slice(),
+                w1_data,
+                w2_data,
+                w3_data,
+                config.intermediate_dim,
+                config.rms_norm_eps,
+            )?;
+
+            Ok(HybridBlock::DeltaNet(delta_layer))
+        }
     }
 
     /// Run the model on a single token input.

@@ -73,6 +73,17 @@ impl GgufWeights {
             })
             .unwrap_or((0, 0))
     }
+
+    /// Get the full shape of a tensor as a slice of dimensions.
+    /// Returns empty slice if not found.
+    pub fn tensor_full_shape(&self, name: &str) -> &[u64] {
+        self.header
+            .tensors
+            .iter()
+            .find(|t| t.name == name)
+            .map(|t| t.shape.as_slice())
+            .unwrap_or(&[])
+    }
 }
 
 /// Load all tensors from a GGUF file into memory.
