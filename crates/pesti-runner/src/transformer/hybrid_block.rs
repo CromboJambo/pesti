@@ -392,9 +392,10 @@ impl QwenHybridDeltaNetLayer {
             // Compute dt with softplus and bias
             let dt_h = Self::softplus(self.dt_bias[h] + alpha_gate_h);
 
-            // Compute decay rate: exp(-exp(A_log[h]) * dt)
-            let a_h = self.a_log[h].exp(); // actual decay rate from log param
-            let decay_h = (-a_h * dt_h).exp();
+            // Compute decay rate: exp(ssm_a[h] * dt)
+            // GGUF ssm_a stores -exp(A_Log) (converted during HF→GGUF), so we use it directly.
+            // This matches llama.cpp: gate = ssm_a * softplus(alpha), then exp(gate) for decay.
+            let decay_h = (self.a_log[h] * dt_h).exp();
 
             // 5. Delta rule state update:
             //    S_t[h] = decay_h ⊙ S_{t-1}[h] + β_h · (v_h ⊗ k_h)

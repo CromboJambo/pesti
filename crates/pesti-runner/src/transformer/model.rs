@@ -21,7 +21,7 @@ use crate::kernel::rope::CudaRopeKernel;
 use crate::kernel::{delta_kvcache::DeltaKvCache, GemmKernel, Kvcache};
 use crate::model_loader::GgufHeaderExt;
 use crate::safetensors_weight_loader::SafetensorsWeights;
-use crate::transformer::gated_deltanet::{GatedDeltaNetConfig, GatedDeltaNetLayer};
+use crate::transformer::gated_deltanet::GatedDeltaNetConfig;
 use crate::transformer::hybrid_block::{AttentionType, DeltaNetLayer, HybridBlock, HybridDeltaNetConfig};
 use crate::transformer::layer::{Attention, FeedForward, TransformerLayer};
 use crate::transformer::linear::Linear;
@@ -2637,7 +2637,7 @@ impl LlamaModel {
         let d_head = delta_config.d_head;
         let key_dim = d_head * n_qk_heads;
         let value_dim = d_head * n_v_heads;
-        let conv_dim = 2 * key_dim + value_dim;
+        let _conv_dim = 2 * key_dim + value_dim; // TODO: use for ssm_conv1d loading
 
         // Load fused QKV projection: [n_embd, 2*key_dim + value_dim] in GGUF storage
         // Split into QK part [n_embd, 2*key_dim] and V part [n_embd, value_dim]
@@ -2807,7 +2807,7 @@ impl LlamaModel {
     }
 
     /// Pass hidden states through all transformer layers.
-    pub fn forward_layers(&mut self, hidden: &[f32], start_pos: usize) -> Result<Vec<f32>> {
+    pub fn forward_layers(&mut self, hidden: &[f32], _start_pos: usize) -> Result<Vec<f32>> {
         let _embed_dim = hidden.len();
         let mut h = hidden.to_vec();
 
