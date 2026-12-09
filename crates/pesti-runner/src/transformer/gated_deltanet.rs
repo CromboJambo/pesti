@@ -28,7 +28,7 @@
 use crate::transformer::linear::Linear;
 
 /// Configuration for a Gated DeltaNet layer.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GatedDeltaNetConfig {
     /// Model hidden dimension (input/output size).
     pub d_model: usize,
