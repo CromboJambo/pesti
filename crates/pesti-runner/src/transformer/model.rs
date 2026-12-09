@@ -11,7 +11,7 @@ use pesti_gguf::types::GgufHeader;
 use std::sync::{Arc, Mutex};
 use tracing::debug;
 
-use crate::error::{Result, RunnerError};
+use crate::{Result, RunnerError};
 use crate::gguf_weight_loader::{GgufWeights, load_gguf_weights};
 use crate::kernel::dispatch::DispatchContext;
 #[cfg(feature = "cuda")]
@@ -21,6 +21,8 @@ use crate::kernel::rope::CudaRopeKernel;
 use crate::kernel::{delta_kvcache::DeltaKvCache, GemmKernel, Kvcache};
 use crate::model_loader::GgufHeaderExt;
 use crate::safetensors_weight_loader::SafetensorsWeights;
+use crate::transformer::gated_deltanet::{GatedDeltaNetConfig, GatedDeltaNetLayer};
+use crate::transformer::hybrid_block::{AttentionType, DeltaNetLayer, HybridBlock, HybridDeltaNetConfig};
 use crate::transformer::layer::{Attention, FeedForward, TransformerLayer};
 use crate::transformer::linear::Linear;
 use crate::transformer::rms_norm::RmsNorm;
@@ -36,6 +38,7 @@ pub enum ModelArch {
     Gemma,
     Qwen2,
     Qwen3,
+    Qwen35,
     Phi3,
     Mixtral,
     Starcoder2,
@@ -56,6 +59,18 @@ pub struct LlamaConfig {
     pub rope_scaling_factor: Option<f32>,
     pub rope_scaling_type: Option<String>,
     pub rms_norm_eps: f32,
+    /// Attention type per layer for hybrid models (None = all full attention).
+    pub attention_types: Option<Vec<AttentionType>>,
+    /// DeltaNet configuration for hybrid models.
+    pub delta_net_config: Option<GatedDeltaNetConfig>,
+    /// Qwen35-specific SSM parameters.
+    pub ssm_d_conv: Option<usize>,
+    pub ssm_d_state: Option<usize>,
+    pub ssm_n_group: Option<usize>,
+    pub ssm_dt_rank: Option<usize>,
+    /// Which layers are recurrent (DeltaNet) vs full attention.
+    /// Length = num_layers, true = DeltaNet layer.
+    pub recurrent_layers: Option<Vec<bool>>,
 }
 
 impl LlamaConfig {
@@ -66,6 +81,7 @@ impl LlamaConfig {
             "gemma" => ModelArch::Gemma,
             "qwen2" => ModelArch::Qwen2,
             "qwen3" => ModelArch::Qwen3,
+            "qwen35" => ModelArch::Qwen35,
             "phi3" => ModelArch::Phi3,
             "mixtral" => ModelArch::Mixtral,
             "starcoder2" => ModelArch::Starcoder2,
@@ -159,6 +175,54 @@ impl LlamaConfig {
             .or_else(|| kv_f32("norm_eps"))
             .unwrap_or(1e-5);
 
+        // Qwen35-specific: parse SSM parameters and recurrent layer pattern
+        let (ssm_d_conv, ssm_d_state, ssm_n_group, ssm_dt_rank, recurrent_layers) = if arch == ModelArch::Qwen35 {
+            let ssm_d_conv = header.get_kv_u32(&format!("{arch_str}.ssm.conv_kernel")).map(|v| v as usize);
+            let ssm_d_state = header.get_kv_u32(&format!("{arch_str}.ssm.state_size")).map(|v| v as usize);
+            let ssm_n_group = header.get_kv_u32(&format!("{arch_str}.ssm.group_count")).map(|v| v as usize);
+            let ssm_dt_rank = header.get_kv_u32(&format!("{arch_str}.ssm.time_step_rank")).map(|v| v as usize);
+
+            // Detect recurrent layers from metadata or default to interval-of-4 pattern
+            let recurrent_layers = if let Some(layers_str) = header.get_kv_str(&format!("{arch_str}.attention.recurrent_layers")) {
+                // Parse comma-separated layer indices
+                let layers: Vec<usize> = layers_str
+                    .split(',')
+                    .filter_map(|s| s.trim().parse::<usize>().ok())
+                    .collect();
+                let mut pattern = vec![false; num_layers];
+                for idx in layers {
+                    if idx < num_layers {
+                        pattern[idx] = true;
+                    }
+                }
+                Some(pattern)
+            } else {
+                // Default: 3 DeltaNet + 1 Attention per group of 4
+                let mut pattern = vec![false; num_layers];
+                for i in 0..num_layers {
+                    if i % 4 != 3 {
+                        pattern[i] = true;
+                    }
+                }
+                Some(pattern)
+            };
+
+            (ssm_d_conv, ssm_d_state, ssm_n_group, ssm_dt_rank, recurrent_layers)
+        } else {
+            (None, None, None, None, None)
+        };
+
+        // Build attention_types from recurrent_layers for hybrid models
+        let attention_types = recurrent_layers.as_ref().map(|layers| {
+            layers.iter().map(|&is_recurrent| {
+                if is_recurrent {
+                    AttentionType::GatedDeltaNet
+                } else {
+                    AttentionType::FullAttention
+                }
+            }).collect()
+        });
+
         Ok(Self {
             arch,
             num_layers,
@@ -172,6 +236,13 @@ impl LlamaConfig {
             rope_scaling_factor: None,
             rope_scaling_type: None,
             rms_norm_eps,
+            attention_types,
+            delta_net_config: None,
+            ssm_d_conv,
+            ssm_d_state,
+            ssm_n_group,
+            ssm_dt_rank,
+            recurrent_layers,
         })
     }
 
@@ -295,6 +366,13 @@ impl LlamaConfig {
             rope_scaling_factor,
             rope_scaling_type,
             rms_norm_eps,
+            attention_types: None,
+            delta_net_config: None,
+            ssm_d_conv: None,
+            ssm_d_state: None,
+            ssm_n_group: None,
+            ssm_dt_rank: None,
+            recurrent_layers: None,
         })
     }
 
@@ -401,6 +479,13 @@ impl LlamaConfig {
             rope_scaling_factor,
             rope_scaling_type,
             rms_norm_eps,
+            attention_types: None,
+            delta_net_config: None,
+            ssm_d_conv: None,
+            ssm_d_state: None,
+            ssm_n_group: None,
+            ssm_dt_rank: None,
+            recurrent_layers: None,
         })
     }
 
@@ -408,7 +493,7 @@ impl LlamaConfig {
     pub fn layer_prefix(&self, layer_idx: usize) -> String {
         match self.arch {
             ModelArch::Gemma => format!("model.layers.{layer_idx}."),
-            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama => format!("blk.{layer_idx}."),
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35 | ModelArch::Llama => format!("blk.{layer_idx}."),
             _ => format!("layers.{layer_idx}."),
         }
     }
@@ -424,6 +509,19 @@ impl LlamaConfig {
             self.arch,
             ModelArch::Gemma | ModelArch::Qwen2 | ModelArch::Qwen3
         )
+    }
+
+    /// Check if this is a Qwen35 hybrid architecture (DeltaNet + FullAttention).
+    pub fn is_qwen35_hybrid(&self) -> bool {
+        self.arch == ModelArch::Qwen35
+    }
+
+    /// Check if the given layer is a recurrent (DeltaNet) layer.
+    pub fn is_recurrent_layer(&self, layer_idx: usize) -> bool {
+        match &self.recurrent_layers {
+            Some(layers) => layers.get(layer_idx).copied().unwrap_or(false),
+            None => false,
+        }
     }
 
     /// Get the attention weight suffix for this architecture.
@@ -467,7 +565,7 @@ pub struct LlamaModel {
     pub token_embeddings: Option<Linear>,
     pub output: Option<Linear>,
     pub final_norm: Option<RmsNorm>,
-    pub layers: Vec<TransformerLayer>,
+    pub layers: Vec<HybridBlock>,
     pub vocab_size: u32,
     pub tokenizer: Option<crate::transformer::tokenizer::PestiTokenizer>,
     pub tokenizer_config: Option<GgufTokenizerConfig>,
@@ -575,28 +673,31 @@ impl LlamaModel {
 
         // Apply to all transformer layers
         for (layer_idx, layer) in self.layers.iter_mut().enumerate() {
-            let prefix = self.config.layer_prefix(layer_idx);
-            
-            // Attention weights
-            apply_to_linear(&mut layer.attention.wq, &format!("{prefix}attn_q.weight"));
-            apply_to_linear(&mut layer.attention.wk, &format!("{prefix}attn_k.weight"));
-            apply_to_linear(&mut layer.attention.wv, &format!("{prefix}attn_v.weight"));
-            apply_to_linear(&mut layer.attention.wo, &format!("{prefix}attn_output.weight"));
-            
-            // Also try alternative naming conventions
-            for name in [
-                format!("{prefix}attention.wq.weight"),
-                format!("{prefix}q_proj.weight"),
-            ] {
-                if weights.raw_tensors.contains_key(&name) {
-                    break;
+            // Apply weights only to attention layers (DeltaNet layers have their own loading path)
+            if let Some(attn_layer) = layer.as_attention_mut() {
+                let prefix = self.config.layer_prefix(layer_idx);
+                
+                // Attention weights
+                apply_to_linear(&mut attn_layer.attention.wq, &format!("{prefix}attn_q.weight"));
+                apply_to_linear(&mut attn_layer.attention.wk, &format!("{prefix}attn_k.weight"));
+                apply_to_linear(&mut attn_layer.attention.wv, &format!("{prefix}attn_v.weight"));
+                apply_to_linear(&mut attn_layer.attention.wo, &format!("{prefix}attn_output.weight"));
+                
+                // Also try alternative naming conventions
+                for name in [
+                    format!("{prefix}attention.wq.weight"),
+                    format!("{prefix}q_proj.weight"),
+                ] {
+                    if weights.raw_tensors.contains_key(&name) {
+                        break;
+                    }
                 }
-            }
 
-            // FFN weights
-            apply_to_linear(&mut layer.feed_forward.w1, &format!("{prefix}ffn_gate.weight"));
-            apply_to_linear(&mut layer.feed_forward.w2, &format!("{prefix}ffn_down.weight"));
-            apply_to_linear(&mut layer.feed_forward.w3, &format!("{prefix}ffn_up.weight"));
+                // FFN weights
+                apply_to_linear(&mut attn_layer.feed_forward.w1, &format!("{prefix}ffn_gate.weight"));
+                apply_to_linear(&mut attn_layer.feed_forward.w2, &format!("{prefix}ffn_down.weight"));
+                apply_to_linear(&mut attn_layer.feed_forward.w3, &format!("{prefix}ffn_up.weight"));
+            }
         }
 
         // Apply to embedding and output if they're Linear layers
@@ -611,7 +712,7 @@ impl LlamaModel {
 
         // Log how many layers got quantized
         let quant_count = self.layers.iter()
-            .filter(|l| l.attention.wq.is_quantized())
+            .filter(|l| l.as_attention().map(|a| a.attention.wq.is_quantized()).unwrap_or(false))
             .count();
         if quant_count > 0 {
             tracing::info!(
@@ -692,8 +793,47 @@ impl LlamaModel {
         // Build transformer layers
         let mut layers = Vec::with_capacity(config.num_layers);
         for layer_idx in 0..config.num_layers {
-            let layer = Self::load_layer(&weights, layer_idx, &config, &rope_config)?;
-            layers.push(layer);
+            let is_delta_net = config.attention_types.as_ref()
+                .and_then(|types| types.get(layer_idx))
+                .map(|t| matches!(t, AttentionType::GatedDeltaNet))
+                .unwrap_or(false);
+
+            if is_delta_net {
+                // Load norms for DeltaNet layer
+                let prefix = config.layer_prefix(layer_idx);
+                let bytes_to_f32_vec = |data: &[u8]| -> Vec<f32> {
+                    data.chunks_exact(4)
+                        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                        .collect()
+                };
+
+                let attention_norm_name = match config.arch {
+                    ModelArch::Gemma => format!("{prefix}input_layernorm.weight"),
+                    ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama => {
+                        format!("{prefix}attn_norm.weight")
+                    }
+                    _ => format!("{prefix}attention_norm.weight"),
+                };
+
+                let attention_norm_data = weights.tensors.get(&attention_norm_name)
+                    .ok_or_else(|| RunnerError::ModelLoad(format!(
+                        "missing attention norm for DeltaNet layer {}", layer_idx
+                    )))?;
+                let attention_norm = RmsNorm::new(bytes_to_f32_vec(attention_norm_data), config.rms_norm_eps);
+
+                let ffn_norm_name = format!("{prefix}ffn_norm.weight");
+                let ffn_norm_data = weights.tensors.get(&ffn_norm_name)
+                    .ok_or_else(|| RunnerError::ModelLoad(format!(
+                        "missing ffn_norm for DeltaNet layer {}", layer_idx
+                    )))?;
+                let ffn_norm = RmsNorm::new(bytes_to_f32_vec(ffn_norm_data), config.rms_norm_eps);
+
+                let block = Self::load_delta_net_layer(&weights, layer_idx, &config, attention_norm, ffn_norm)?;
+                layers.push(block);
+            } else {
+                let block = Self::load_layer(&weights, layer_idx, &config, &rope_config)?;
+                layers.push(block);
+            }
         }
 
         // Load final norm for architectures that have it (qwen2/qwen3)
@@ -844,14 +984,21 @@ impl LlamaModel {
         collector.lock().unwrap().force_enable();
 
         for layer in &mut self.layers {
-            layer.set_profiler(Arc::clone(&collector));
+            if let Some(attn_layer) = layer.as_attention_mut() {
+                attn_layer.set_profiler(Arc::clone(&collector));
+            }
         }
 
         // Run forward pass through all layers with profiling
         let mut hidden = input_embeddings.to_vec();
         for (layer_idx, layer) in self.layers.iter_mut().enumerate() {
-            layer.set_layer_index(layer_idx);
-            hidden = layer.forward(&hidden, 1, seq_len, 0);
+            if let Some(attn_layer) = layer.as_attention_mut() {
+                attn_layer.set_layer_index(layer_idx);
+                hidden = attn_layer.forward(&hidden, 1, seq_len, 0);
+            } else {
+                // DeltaNet layers: forward pass with default state (profiling not supported yet)
+                hidden = layer.forward(&hidden);
+            }
         }
 
         // Collect report
@@ -860,7 +1007,9 @@ impl LlamaModel {
 
         // Detach profilers to restore normal operation
         for layer in &mut self.layers {
-            layer.attention.profiler = None;
+            if let Some(attn_layer) = layer.as_attention_mut() {
+                attn_layer.attention.profiler = None;
+            }
         }
 
         Ok(report)
@@ -1426,7 +1575,7 @@ impl LlamaModel {
         read_tensor_f32_bytes: &dyn Fn(&str) -> Option<Vec<u8>>,
         layer_idx: usize,
         config: &LlamaConfig,
-    ) -> Result<TransformerLayer> {
+    ) -> Result<HybridBlock> {
         let prefix = config.layer_prefix(layer_idx);
 
         // Helper to convert f32 bytes to Vec<f32> for norms/biases
@@ -1716,12 +1865,12 @@ impl LlamaModel {
 
         let feed_forward = FeedForward::new(w1, w2, w3, config.intermediate_dim);
 
-        Ok(TransformerLayer::new(
+        Ok(HybridBlock::Attention(TransformerLayer::new(
             attention,
             feed_forward,
             attention_norm,
             ffn_norm,
-        ))
+        )))
     }
 
     /// Load a single transformer layer from GGUF weights.
@@ -1730,7 +1879,7 @@ impl LlamaModel {
         layer_idx: usize,
         config: &LlamaConfig,
         _rope: &RopeConfig,
-    ) -> Result<TransformerLayer> {
+    ) -> Result<HybridBlock> {
         let prefix = config.layer_prefix(layer_idx);
 
         // RMSNorm weights — architecture-dependent names (with fallbacks)
@@ -2008,12 +2157,12 @@ impl LlamaModel {
 
         let feed_forward = FeedForward::new(w1, w2, w3, config.intermediate_dim);
 
-        Ok(TransformerLayer::new(
+        Ok(HybridBlock::Attention(TransformerLayer::new(
             attention,
             feed_forward,
             attention_norm,
             ffn_norm,
-        ))
+        )))
     }
 
     /// Load a single transformer layer from safetensors weights.
@@ -2026,7 +2175,7 @@ impl LlamaModel {
         layer_idx: usize,
         config: &LlamaConfig,
         _rope: &RopeConfig,
-    ) -> Result<TransformerLayer> {
+    ) -> Result<HybridBlock> {
         let prefix = config.layer_prefix(layer_idx);
         // HF-standard layer prefix for direct safetensors loading
         let hf_prefix = format!("model.layers.{layer_idx}.");
@@ -2397,12 +2546,134 @@ impl LlamaModel {
 
         let feed_forward = FeedForward::new(w1, w2, w3, config.intermediate_dim);
 
-        Ok(TransformerLayer::new(
+        Ok(HybridBlock::Attention(TransformerLayer::new(
             attention,
             feed_forward,
             attention_norm,
             ffn_norm,
-        ))
+        )))
+    }
+
+    /// Load a Gated DeltaNet layer from GGUF weights.
+    fn load_delta_net_layer(
+        weights: &GgufWeights,
+        layer_idx: usize,
+        config: &LlamaConfig,
+        attention_norm: RmsNorm,
+        ffn_norm: RmsNorm,
+    ) -> Result<HybridBlock> {
+        let prefix = config.layer_prefix(layer_idx);
+        let delta_config = config.delta_net_config.as_ref().ok_or_else(|| {
+            RunnerError::ModelLoad("delta_net_config not set for hybrid model".to_string())
+        })?;
+
+        let parse_f32_vec = |data: &[u8]| -> Vec<f32> {
+            data.chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect()
+        };
+
+        // Load DeltaNet-specific tensors
+        let in_proj_qkv_data = weights.tensors.get(&format!("{prefix}linear_attn.in_proj_qkv.weight"))
+            .ok_or_else(|| RunnerError::ModelLoad(format!(
+                "missing {prefix}linear_attn.in_proj_qkv.weight for DeltaNet layer {}", layer_idx
+            )))?;
+
+        let in_proj_z_data = weights.tensors.get(&format!("{prefix}linear_attn.in_proj_z.weight"))
+            .ok_or_else(|| RunnerError::ModelLoad(format!(
+                "missing {prefix}linear_attn.in_proj_z.weight for DeltaNet layer {}", layer_idx
+            )))?;
+
+        let in_proj_ba_data = weights.tensors.get(&format!("{prefix}linear_attn.in_proj_ba.weight"))
+            .ok_or_else(|| RunnerError::ModelLoad(format!(
+                "missing {prefix}linear_attn.in_proj_ba.weight for DeltaNet layer {}", layer_idx
+            )))?;
+
+        let dt_bias_data = weights.tensors.get(&format!("{prefix}linear_attn.dt_bias"))
+            .ok_or_else(|| RunnerError::ModelLoad(format!(
+                "missing {prefix}linear_attn.dt_bias for DeltaNet layer {}", layer_idx
+            )))?;
+
+        let a_log_data = weights.tensors.get(&format!("{prefix}linear_attn.A_log"))
+            .ok_or_else(|| RunnerError::ModelLoad(format!(
+                "missing {prefix}linear_attn.A_log for DeltaNet layer {}", layer_idx
+            )))?;
+
+        let norm_weight_data = weights.tensors.get(&format!("{prefix}linear_attn.norm.weight"))
+            .ok_or_else(|| RunnerError::ModelLoad(format!(
+                "missing {prefix}linear_attn.norm.weight for DeltaNet layer {}", layer_idx
+            )))?;
+
+        let out_proj_data = weights.tensors.get(&format!("{prefix}linear_attn.out_proj.weight"))
+            .ok_or_else(|| RunnerError::ModelLoad(format!(
+                "missing {prefix}linear_attn.out_proj.weight for DeltaNet layer {}", layer_idx
+            )))?;
+
+        // Parse scalar tensors
+        let dt_bias = parse_f32_vec(dt_bias_data);
+        let a_log = parse_f32_vec(a_log_data);
+        let norm_weight = parse_f32_vec(norm_weight_data);
+
+        eprintln!(
+            "DEBUG DeltaNet layer {}: in_proj_qkv shape={:?}, dt_bias len={}, A_log len={}, norm len={}",
+            layer_idx,
+            weights.tensor_shape(&format!("{prefix}linear_attn.in_proj_qkv.weight")),
+            dt_bias.len(),
+            a_log.len(),
+            norm_weight.len()
+        );
+
+        let (w1_data, w2_data, w3_data) = match config.arch {
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama => {
+                let w1 = weights.tensors.get(&format!("{prefix}ffn_gate.weight"))
+                    .ok_or_else(|| RunnerError::ModelLoad("missing ffn_gate.weight".to_string()))?;
+                let w2 = weights.tensors.get(&format!("{prefix}ffn_down.weight"))
+                    .ok_or_else(|| RunnerError::ModelLoad("missing ffn_down.weight".to_string()))?;
+                let w3 = weights.tensors.get(&format!("{prefix}ffn_up.weight"))
+                    .ok_or_else(|| RunnerError::ModelLoad("missing ffn_up.weight".to_string()))?;
+                (w1, w2, w3)
+            }
+            _ => {
+                let w1 = weights.tensors.get(&format!("{prefix}feed_forward.w1.weight"))
+                    .ok_or_else(|| RunnerError::ModelLoad(format!("missing {prefix}feed_forward.w1.weight")))?;
+                let w2 = weights.tensors.get(&format!("{prefix}feed_forward.w2.weight"))
+                    .ok_or_else(|| RunnerError::ModelLoad(format!("missing {prefix}feed_forward.w2.weight")))?;
+                let w3 = weights.tensors.get(&format!("{prefix}feed_forward.w3.weight"))
+                    .ok_or_else(|| RunnerError::ModelLoad(format!("missing {prefix}feed_forward.w3.weight")))?;
+                (w1, w2, w3)
+            }
+        };
+
+        // Build the DeltaNet layer using from_gguf_weights
+        let hybrid_config = HybridDeltaNetConfig {
+            d_model: config.embed_dim,
+            n_qk_heads: delta_config.n_qk_heads,
+            n_v_heads: delta_config.n_v_heads,
+            d_head: delta_config.d_head,
+            d_state: delta_config.d_state,
+            eps: config.rms_norm_eps,
+        };
+
+        let delta_layer = DeltaNetLayer::from_gguf_weights(
+            layer_idx,
+            hybrid_config,
+            in_proj_qkv_data,
+            in_proj_z_data,
+            in_proj_ba_data,
+            &dt_bias,
+            &a_log,
+            &norm_weight,
+            out_proj_data,
+            attention_norm.weight.as_slice(),
+            ffn_norm.weight.as_slice(),
+            w1_data,
+            w2_data,
+            w3_data,
+            config.intermediate_dim,
+            config.rms_norm_eps,
+        )?;
+
+        Ok(HybridBlock::DeltaNet(delta_layer))
     }
 
     /// Run the model on a single token input.
@@ -2448,14 +2719,16 @@ impl LlamaModel {
     }
 
     /// Pass hidden states through all transformer layers.
-    pub fn forward_layers(&self, hidden: &[f32], start_pos: usize) -> Result<Vec<f32>> {
+    pub fn forward_layers(&mut self, hidden: &[f32], start_pos: usize) -> Result<Vec<f32>> {
         let _embed_dim = hidden.len();
         let mut h = hidden.to_vec();
 
-        for (layer_idx, layer) in self.layers.iter().enumerate() {
+        for (layer_idx, layer) in self.layers.iter_mut().enumerate() {
             // Set layer index on profiler if attached (for spectral profiling attribution)
-            layer.set_layer_index(layer_idx);
-            h = layer.forward(&h, 1, 1, start_pos); // Fixed: was start_pos + layer_idx
+            if let HybridBlock::Attention(tl) = layer {
+                tl.set_layer_index(layer_idx);
+            }
+            h = layer.forward(&h);
         }
 
         // Apply final norm for architectures that have it (qwen2/qwen3)
@@ -2486,12 +2759,20 @@ impl LlamaModel {
             let caches: Vec<crate::transformer::kv_cache::LayerKvCache> = self
                 .layers
                 .iter()
-                .map(|layer| {
-                    crate::transformer::kv_cache::LayerKvCache::new(
-                        layer.attention.num_kv_heads,
-                        layer.attention.head_dim,
-                        self.config.max_seq_len,
-                    )
+                .map(|block| {
+                    match block {
+                        HybridBlock::Attention(layer) => {
+                            crate::transformer::kv_cache::LayerKvCache::new(
+                                layer.attention.num_kv_heads,
+                                layer.attention.head_dim,
+                                self.config.max_seq_len,
+                            )
+                        }
+                        // DeltaNet layers don't use KV caches; create a minimal placeholder
+                        HybridBlock::DeltaNet(_) => {
+                            crate::transformer::kv_cache::LayerKvCache::new(1, 1, 1)
+                        }
+                    }
                 })
                 .collect();
             self.cpu_kv_caches = Some(caches);
@@ -2503,11 +2784,19 @@ impl LlamaModel {
                 self.delta_steps = vec![[0.05, 0.05]; self.config.num_layers];
             }
             let mut delta_caches = Vec::with_capacity(self.config.num_layers);
-            for (i, layer) in self.layers.iter().enumerate() {
+            for (i, block) in self.layers.iter().enumerate() {
                 let [key_step, value_step] = self.delta_steps[i];
+                let num_heads = match block {
+                    HybridBlock::Attention(layer) => layer.attention.num_kv_heads,
+                    HybridBlock::DeltaNet(_) => 1,
+                };
+                let head_dim = match block {
+                    HybridBlock::Attention(layer) => layer.attention.head_dim,
+                    HybridBlock::DeltaNet(_) => 1,
+                };
                 let mut dc = DeltaKvCache::new(
-                    layer.attention.num_kv_heads,
-                    self.config.head_dim,
+                    num_heads,
+                    head_dim,
                     self.config.max_seq_len,
                     key_step,
                     value_step,
@@ -2525,14 +2814,10 @@ impl LlamaModel {
 
         for (layer_idx, layer) in self.layers.iter_mut().enumerate() {
             // Set layer index on profiler if attached (for spectral profiling attribution)
-            layer.set_layer_index(layer_idx);
-            // Use delta-aware forward pass for Route C memory-efficient caching
-            h = layer.forward_with_cache_delta(
-                &h,
-                &mut caches[layer_idx],
-                start_pos,
-                &mut self.delta_kv_caches[layer_idx],
-            );
+            if let HybridBlock::Attention(tl) = layer {
+                tl.set_layer_index(layer_idx);
+            }
+            h = layer.forward_with_cache(&mut h, &mut caches[layer_idx], start_pos);
         }
 
         // Apply final norm for architectures that have it (qwen2/qwen3)
@@ -2558,7 +2843,7 @@ impl LlamaModel {
             if self.delta_kv_caches.len() > i {
                 let [key_step, value_step] = self.delta_steps[i];
                 let mut dc = DeltaKvCache::new(
-                    layer.attention.num_kv_heads,
+                    layer.as_attention().unwrap().attention.num_kv_heads,
                     self.config.head_dim,
                     self.config.max_seq_len,
                     key_step,
@@ -2724,7 +3009,7 @@ impl LlamaModel {
                 for (i, layer) in self.layers.iter().enumerate() {
                     let [key_step, value_step] = self.delta_steps[i];
                     let mut dc = DeltaKvCache::new(
-                        layer.attention.num_kv_heads,
+                        layer.as_attention().unwrap().attention.num_kv_heads,
                         self.config.head_dim,
                         kv_max_seq,
                         key_step,
@@ -3074,7 +3359,7 @@ impl LlamaModel {
                 for (i, layer) in self.layers.iter().enumerate() {
                     let [key_step, value_step] = self.delta_steps[i];
                     let mut dc = DeltaKvCache::new(
-                        layer.attention.num_kv_heads,
+                        layer.as_attention().unwrap().attention.num_kv_heads,
                         self.config.head_dim,
                         kv_max_seq,
                         key_step,
@@ -3124,7 +3409,7 @@ impl LlamaModel {
                 {
                     Cow::Borrowed(cached)
                 } else {
-                    let built = Self::build_layer_dispatch(layer);
+                    let built = Self::build_layer_dispatch(layer.as_attention().unwrap());
                     if let Some(cache) = self.dispatch_layers.as_mut() {
                         cache.push(built.clone());
                     }
@@ -3132,7 +3417,7 @@ impl LlamaModel {
                 };
             #[cfg(not(feature = "cuda"))]
             let layer_dispatch: Cow<'_, crate::kernel::dispatch::LayerDispatch> =
-                Cow::Owned(Self::build_layer_dispatch(layer));
+                Cow::Owned(Self::build_layer_dispatch(layer.as_attention().unwrap()));
 
             // Delta-KV is not supported for chunked prefill (seq_len > 1)
             // Use full precision KV caches during prefill
@@ -3719,6 +4004,13 @@ mod phase3_tests {
             rope_scaling_factor: None,
             rope_scaling_type: None,
             rms_norm_eps: 1e-5,
+            attention_types: None,
+            delta_net_config: None,
+            ssm_d_conv: None,
+            ssm_d_state: None,
+            ssm_n_group: None,
+            ssm_dt_rank: None,
+            recurrent_layers: None,
         }
     }
 

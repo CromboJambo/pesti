@@ -258,35 +258,102 @@ test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 **Goal**: Full Qwen3.8-27B model loading and inference through PESTI.
 
+**Status**: In Progress — actual GGUF tensor layout discovered (2026-12-09), differs from initial expectations.
+
+**Critical Finding (2026-12-09)**: The actual Qwen3.8-27B GGUF file uses architecture string `qwen35` with a tensor layout that differs significantly from the original spec predictions. Verified against real GGUF file via `gguf-inspect`.
+
 **Deliverables**:
-- `crates/pesti-runner/src/transformer/hybrid_block.rs` — hybrid layer scheduling
-  - `HybridBlock` struct representing one group of [3×DeltaNet + 1×Attention]
-  - Forward pass routing between DeltaNet and Attention layers
-  - Shared residual stream management
-- GGUF weight loading for Gated DeltaNet tensors
-  - Update `crates/pesti-gguf/src/format_inference.rs` to recognize `qwen3_5` architecture tag
-  - Tensor name mapping for Gated DeltaNet projections
-- Model config parsing for hybrid architectures
-  - New `AttentionType` enum: `Standard`, `GatedDeltaNet`, `Hybrid`
-  - Layer type specification in model config
+- Add `Qwen35` variant to `ModelArch` enum ✅ (pending)
+- Extend `LlamaConfig` with qwen35-specific fields (SSM params, recurrent layer list)
+- `crates/pesti-runner/src/transformer/qwen35_deltanet.rs` — Qwen3.8-27B specific DeltaNet implementation
+  - Handles 1D convolution (`ssm_conv1d`)
+  - Separate alpha/beta projections
+  - Gated output with SiLU
+  - Different head configs per layer type (DeltaNet vs Attention)
+- GGUF weight loading for qwen35 tensor names
+- Forward pass routing between DeltaNet and Attention layers
 
-**GGUF tensor mapping** (expected names from llama.cpp):
-```
-blk.{layer}.attn_qkv.weight      → Gated Attention QKV projection
-blk.{layer}.attn_output.weight   → Gated Attention output projection
-blk.{layer}.mlp_gate.weight      → FFN gate
-blk.{layer}.mlp_down.weight      → FFN down projection
-blk.{layer}.mlp_up.weight        → FFN up projection
+**Actual GGUF tensor layout** (verified from real Qwen3.8-27B GGUF file):
 
-# Gated DeltaNet specific (for DeltaNet layers):
-blk.{layer}.dt_proj.weight       → Time step projection
-blk.{layer}.in_proj_qkvz.weight  → Fused QKVZ projection
-blk.{layer}.out_proj.weight      → Output projection
-blk.{layer}.conv1d.weight        → Convolution (if present)
+Architecture string: `qwen35`
+Layer pattern: 3 DeltaNet + 1 FullAttention per group of 4 (64 layers = 48 DeltaNet + 16 Attention)
+
+DeltaNet layers (e.g., blk.0, blk.1, blk.2, blk.4, ...):
 ```
+blk.{n}.attn_norm.weight           [5120]        — Pre-attention RMSNorm
+blk.{n}.post_attention_norm.weight [5120]        — Post-attention RMSNorm (before FFN)
+blk.{n}.attn_qkv.weight            [5120, 10240] — Fused QKV projection (conv_dim = 2*key_dim + value_dim)
+blk.{n}.attn_gate.weight           [5120, 6144]  — Output gate z (value_dim = n_v_heads * d_head)
+blk.{n}.ssm_a                      [48]          — Decay rates per V head (A_log)
+blk.{n}.ssm_dt.bias                [48]          — dt bias per V head
+blk.{n}.ssm_alpha.weight           [5120, 48]    — Alpha projection (per-V-head scalar)
+blk.{n}.ssm_beta.weight            [5120, 48]    — Beta projection (per-V-head scalar)
+blk.{n}.ssm_conv1d.weight          [4, 10240]    — 1D convolution (kernel_size=4, conv_dim=10240)
+blk.{n}.ssm_norm.weight            [128]         — RMSNorm scale for d_head
+blk.{n}.ssm_out.weight             [6144, 5120]  — Output projection (value_dim → d_model)
+blk.{n}.ffn_gate.weight            [intermediate, 5120]
+blk.{n}.ffn_down.weight            [5120, intermediate]
+blk.{n}.ffn_up.weight              [intermediate, 5120]
+```
+
+Full Attention layers (every 4th: blk.3, blk.7, blk.11, ...):
+```
+blk.{n}.attn_norm.weight           [5120]        — Pre-attention RMSNorm
+blk.{n}.post_attention_norm.weight [5120]        — Post-attention RMSNorm (before FFN)
+blk.{n}.attn_q.weight              [5120, 12288] — Fused Q+gate (24 heads × 256 dim × 2)
+blk.{n}.attn_k.weight              [5120, 1024]  — K projection (4 GQA heads × 256)
+blk.{n}.attn_v.weight              [5120, 1024]  — V projection (4 GQA heads × 256)
+blk.{n}.attn_q_norm.weight         [256]         — Q RMSNorm
+blk.{n}.attn_k_norm.weight         [256]         — K RMSNorm
+blk.{n}.attn_output.weight         [6144, 5120]  — Output projection (24×256 → d_model)
+blk.{n}.ffn_gate.weight            [intermediate, 5120]
+blk.{n}.ffn_down.weight            [5120, intermediate]
+blk.{n}.ffn_up.weight              [intermediate, 5120]
+```
+
+**DeltaNet forward pass** (from llama.cpp qwen35.cpp):
+```
+1. x_norm = attn_norm(x)
+2. qkv_mixed = attn_qkv(x_norm)          → [batch, conv_dim=10240]
+3. z = attn_gate(x_norm)                 → [batch, value_dim=6144]
+4. alpha_raw = ssm_alpha(x_norm)         → [batch, n_v_heads=48]
+5. beta_raw = ssm_beta(x_norm)           → [batch, n_v_heads=48]
+6. beta = sigmoid(beta_raw)
+7. alpha_biased = alpha_raw + ssm_dt.bias
+8. qkv_conv = conv1d(qkv_mixed, ssm_conv1d)  — 1D convolution (kernel_size=4)
+9. Split qkv_conv into Q, K, V
+10. Delta rule state update with decay from ssm_a, alpha, beta
+11. state_out = ssm_norm(state)
+12. out = ssm_out(state_out) * silu(z)   — Gated output
+13. residual = x + out
+```
+
+**Full Attention forward pass**:
+```
+1. x_norm = attn_norm(x)
+2. q_full = attn_q(x_norm)               → [batch, 24×256×2] (Q + gate fused)
+3. Q = first half of q_full              → [batch, 24, 256]
+4. gate = second half of q_full          → [batch, 24, 256]
+5. K = attn_k(x_norm)                    → [batch, 4, 256]
+6. V = attn_v(x_norm)                    → [batch, 4, 256]
+7. Q = rmsnorm(Q, attn_q_norm)
+8. K = rmsnorm(K, attn_k_norm)
+9. Apply RoPE to Q, K
+10. Attention with GQA (expand K/V to 24 heads)
+11. out = attention_output * gate        — Gated output
+12. residual = x + out
+```
+
+**Implementation notes**:
+- DeltaNet and Attention layers have DIFFERENT head configurations:
+  - DeltaNet: n_qk_heads=16, n_v_heads=48, d_head=128
+  - FullAttention: n_q_heads=24, n_kv_heads=4 (GQA 6:1), d_head=256
+- Post-attention norm (`post_attention_norm`) is used instead of standard pre-norm for FFN
+- The 1D convolution is a key differentiator from the simpler DeltaNet in `hybrid_block.rs`
+- Recurrent layer detection: default to interval-of-4 pattern when no explicit metadata
 
 **Validation**:
-- Load unsloth/Qwen3.8-27B-GGUF and verify all tensors mapped
+- Load Qwen3.8-27B GGUF and verify all tensors mapped
 - Forward pass on a short prompt, compare logits against llama.cpp output
 - Verify recurrent state persists correctly across tokens
 

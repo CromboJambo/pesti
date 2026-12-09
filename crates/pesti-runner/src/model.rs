@@ -5,8 +5,7 @@
 //! - Prefill mode: process full prompt batch
 //! - Decode mode: auto-regressive single-token generation
 
-use crate::error::Result;
-use crate::error::RunnerError;
+use crate::{Result, RunnerError};
 use crate::inference_engine::InferenceEngine;
 #[cfg(feature = "cuda")]
 use crate::kernel::attention::{AttentionArch, AttentionConfig};
@@ -192,6 +191,13 @@ impl Model {
                     rope_scaling_factor: None,
                     rope_scaling_type: None,
                     rms_norm_eps: 1e-5,
+                    attention_types: None,
+                    delta_net_config: None,
+                    ssm_d_conv: None,
+                    ssm_d_state: None,
+                    ssm_n_group: None,
+                    ssm_dt_rank: None,
+                    recurrent_layers: None,
                 },
                 #[cfg(feature = "cuda")]
                 gpu_decode_session: None,
@@ -232,6 +238,13 @@ impl Model {
                     rope_scaling_factor: None,
                     rope_scaling_type: None,
                     rms_norm_eps: 1e-5,
+                    attention_types: None,
+                    delta_net_config: None,
+                    ssm_d_conv: None,
+                    ssm_d_state: None,
+                    ssm_n_group: None,
+                    ssm_dt_rank: None,
+                    recurrent_layers: None,
                 },
                 token_embeddings: None,
                 output: None,
@@ -346,7 +359,7 @@ impl CpuModel {
         // Load tokenizer from GGUF
         let (tokenizer_config, tokenizer) =
             load_tokenizer_from_gguf(path, TokenizerBackend::MistralRs)
-                .map_err(|e| crate::error::RunnerError::Tokenizer(e.to_string()))?;
+                .map_err(|e| RunnerError::Tokenizer(e.to_string()))?;
 
         // Debug: print tokenizer info
         println!(
@@ -381,7 +394,7 @@ impl CpuModel {
                     })
                     .map(|v| v as usize)
                     .ok_or_else(|| {
-                        crate::error::RunnerError::Gguf(pesti_gguf::GgufError::Io(
+                        RunnerError::Gguf(pesti_gguf::GgufError::Io(
                             "Missing embedding_length (try llama.embedding_length, embedding_length, or infer from tensor shapes)".to_string(),
                         ))
                     })?
@@ -489,7 +502,7 @@ impl CpuModel {
     /// Embed a single token into hidden space.
     pub fn embed(&self, token: u32, _seq_len: usize) -> Result<Vec<f32>> {
         let embeddings = self.token_embeddings.as_ref().ok_or_else(|| {
-            crate::error::RunnerError::Internal("Token embeddings not loaded".to_string())
+            RunnerError::Internal("Token embeddings not loaded".to_string())
         })?;
 
         // Simple lookup: each row is hidden_size elements
@@ -502,7 +515,7 @@ impl CpuModel {
     /// Apply output head to get logits.
     pub fn apply_output_head(&self, hidden: &[f32]) -> Result<Vec<f32>> {
         let output_weights = self.output_weights.as_ref().ok_or_else(|| {
-            crate::error::RunnerError::Internal("Output weights not loaded".to_string())
+            RunnerError::Internal("Output weights not loaded".to_string())
         })?;
 
         // Simple matrix-vector multiply: logits = hidden @ output_weights.T
@@ -543,12 +556,12 @@ impl CpuModel {
     /// Encode text to token IDs.
     pub fn encode(&self, text: &str) -> Result<Vec<u32>> {
         let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
-            crate::error::RunnerError::Internal("Tokenizer not loaded".to_string())
+            RunnerError::Internal("Tokenizer not loaded".to_string())
         })?;
 
         let encoding = tokenizer
             .encode(text)
-            .map_err(|e| crate::error::RunnerError::Tokenizer(format!("Encoding error: {}", e)))?;
+            .map_err(|e| RunnerError::Tokenizer(format!("Encoding error: {}", e)))?;
 
         Ok(encoding)
     }
@@ -556,13 +569,13 @@ impl CpuModel {
     /// Decode token IDs to text.
     pub fn decode_tokens(&self, tokens: &[u32]) -> Result<String> {
         let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
-            crate::error::RunnerError::Internal("Tokenizer not loaded".to_string())
+            RunnerError::Internal("Tokenizer not loaded".to_string())
         })?;
 
         // tokenizers library expects Vec<u32>, we already have Vec<u32>
         let encoding = tokenizer
             .decode(tokens)
-            .map_err(|e| crate::error::RunnerError::Tokenizer(format!("Decoding error: {}", e)))?;
+            .map_err(|e| RunnerError::Tokenizer(format!("Decoding error: {}", e)))?;
 
         Ok(encoding)
     }
