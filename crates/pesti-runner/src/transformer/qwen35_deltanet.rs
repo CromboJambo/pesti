@@ -152,8 +152,8 @@ impl Qwen35DeltaNetLayer {
     ) -> Self {
         let d_inner = config.d_inner();
         let state = vec![0.0f32; config.n_v_heads * config.d_state * config.d_head];
-        // Conv buffer: [d_conv - 1] entries per channel, each of size 1 (for decode)
-        let conv_buffer = vec![vec![0.0f32; config.d_conv - 1]; d_inner];
+        // Conv buffer: [d_conv] entries per channel (current + d_conv-1 history)
+        let conv_buffer = vec![vec![0.0f32; config.d_conv]; d_inner];
 
         Self {
             attn_norm,
@@ -326,8 +326,8 @@ impl Qwen35DeltaNetLayer {
         let mut output = vec![0.0f32; d_inner];
 
         for c in 0..d_inner {
-            // Shift buffer: move everything left by 1
-            for i in (1..d_conv - 1).rev() {
+            // Shift buffer: move everything left by 1 (positions 1..d_conv-1 get old values)
+            for i in (1..d_conv).rev() {
                 conv_buffer[c][i] = conv_buffer[c][i - 1];
             }
             // Store new input at position 0
@@ -504,7 +504,7 @@ mod tests {
         }).collect();
         let conv_bias = vec![0.0f32; d_inner];
 
-        let mut conv_buffer = vec![vec![0.0f32; d_conv - 1]; d_inner];
+        let mut conv_buffer = vec![vec![0.0f32; d_conv]; d_inner];
 
         // Input: [1, 2, 3, 4] for head 0, [5, 6, 7, 8] for head 1
         let input = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
