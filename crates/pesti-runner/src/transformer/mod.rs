@@ -26,8 +26,11 @@ pub mod rope;
 pub mod sampling;
 pub mod tokenizer;
 pub mod gated_deltanet;
+pub mod hybrid_block;
+pub mod qwen35_deltanet;
 
 pub use kv_cache::LayerKvCache;
 pub use model::{LlamaConfig, LlamaModel, ModelArch};
 pub use sampling::{SamplingConfig, argmax, sample};
 pub use tokenizer::{GgufTokenizerConfig, PestiTokenizer, TokenizerBackend, load_tokenizer_from_gguf, load_tokenizer_from_hf_dir};
+pub use hybrid_block::{AttentionType, HybridBlock, HybridDeltaNetConfig, QwenHybridDeltaNetLayer};
