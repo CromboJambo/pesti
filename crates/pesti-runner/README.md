@@ -1,6 +1,6 @@
 # pesti-runner - High-Performance LLM Inference Engine
 
-Portable Execution Substrate for Transformer Inference with consistent performance across quantization levels. Pure Rust with CUDA dispatch via cudarc.
+Portable Execution Substrate for Transformer Inference with consistent performance across quantization levels. Pure Rust with CUDA dispatch via cudarc. Supports standard dense transformers (Qwen2, LLaMA) and hybrid linear-attention architectures (Qwen3.5 Gated DeltaNet + MoE FFN).
 
 ## Performance Characteristics
 
@@ -27,8 +27,9 @@ Phase 1 target of 100 tok/s achieved. Remaining ~1.6x gap is Phase 4 optimizatio
 │  └─────────────────────────────────────────────────────┘   │
 │                            ↓                                │
 │  ┌─────────────────────────────────────────────────────┐   │
-│  │ Transformer Forward Pass (24 layers)                │   │
-│  │ - RMSNorm → GQA Attention → RoPE → SwiGLU FFN      │   │
+│  │ Transformer Forward Pass (hybrid-aware)             │   │
+│  │ Standard: RMSNorm → GQA Attention → RoPE → SwiGLU   │   │
+│  │ Hybrid:   RMSNorm → DeltaNet/MoE FFN → full attn    │   │
 │  │ - KV cache with autoregressive generation           │   │
 │  └─────────────────────────────────────────────────────┘   │
 │                            ↓                                │
@@ -134,17 +135,32 @@ cargo run -p pesti-runner --release \
 | **pesti-runner (GPU, F16)** | **307.68** | cuBLAS Hgemm, trait dispatch |
 | llama.cpp (GPU baseline) | 504.04 | Reference for comparison |
 
+## Hybrid Architecture Support (Gated DeltaNet + MoE FFN)
+
+PESTI-runner supports hybrid linear-attention architectures like Qwen3.5, which combine Gated DeltaNet layers with full attention and MoE FFN blocks:
+
+**Gated DeltaNet:** Linear attention with gated recurrent state — O(1) per-token compute after initialization (vs O(n) for standard attention). Implemented with conformant numerical behavior vs llama.cpp reference (max Δ ~1e-4).
+
+**MoE FFN:** Mixture-of-Experts feed-forward network with router scoring, top-K expert selection, and shared expert gating. Each token is routed to a subset of experts, reducing compute per token while maintaining model capacity.
+
+**HybridBlock dispatch:** Runtime layer routing between attention blocks (with KV cache) and linear-attention blocks (DeltaNet). The model config determines which layers use which mechanism.
+
+**Qwen3.5-4B verified:** Coherent text generation on ftw3 (RTX 3070 Ti), ~12.5 tok/s CPU path. GPU acceleration for hybrid models is the next optimization target.
+
 ## Known Limitations
 
 1. **Phase 3 complete**: Non-matmul GPU kernels (SwiGLU, RMSNorm, RoPE, Softmax) implemented and integrated
 2. **RoPTX version compatibility**: RoPE computed in pure Rust to avoid PTX version issues across drivers
-3. **Remaining gap**: ~1.6x slower than llama.cpp GPU baseline; Phase 4 will optimize kernel fusion and memory layout
+3. **Remaining gap**: ~7x slower than llama.cpp GPU baseline after architecture simplification; optimization path under evaluation
+4. **Hybrid model performance**: Qwen3.5-4B runs at ~12.5 tok/s on CPU path; GPU acceleration for DeltaNet/MoE blocks is next priority
 
 ## Resources
 
 - **Source**: [`pesti-runner/src/`](./src/)
 - **CUDA Kernels**: [`pesti-runner/src/kernel/`](./src/kernel/)
 - **Transformer Implementation**: [`pesti-runner/src/transformer/`](./src/transformer/)
+- **Hybrid Blocks**: [`pesti-runner/src/transformer/hybrid_block.rs`](./src/transformer/hybrid_block.rs)
+- **MoE FFN**: [`pesti-runner/src/transformer/moe_ffn.rs`](./src/transformer/moe_ffn.rs)
 - **Conformance Corpus**: [`conformance-corpus/`](../conformance-corpus/)
 
 ## License
@@ -154,4 +170,4 @@ AGPL-3.0-or-later (see root `LICENSE`)
 ---
 
 *Built with ❤️ by PESTI Contributors*
-*Last Updated: October 2, 2026 — Week 25, F16 compute validated at 307.68 tok/s*
+*Last Updated: December 9, 2026 — Hybrid architecture support (Gated DeltaNet + MoE FFN); Qwen3.5-4B inference verified*

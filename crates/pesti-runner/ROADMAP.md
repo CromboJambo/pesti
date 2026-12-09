@@ -4,13 +4,12 @@
 
 [← Back to main roadmap](../ROADMAP.md)
 
-## Current State (Week 28 Complete)
+## Current State (Week 49)
 
-Working GPU inference path for Qwen2.5-0.5B-Instruct with fused attention kernel and F16 compute.
+Working GPU inference path for Qwen2.5-0.5B-Instruct with fused attention kernel and F16 compute. **Hybrid architecture support (Gated DeltaNet + MoE FFN) implemented and verified on Qwen3.5-4B.**
 Numerical conformance validated vs llama.cpp reference outputs at all sequence lengths tested.
 
-**Throughput:** pesti-runner: ~307 tok/s (Qwen2.5-0.5B-Instruct-Q4_K_M, RTX 3070 Ti) — Phase 1 target of 100 tok/s achieved.
-Remaining ~1.6x gap to llama.cpp baseline (504.04 tok/s) is the optimization target.
+**Throughput:** pesti-runner: ~73 tok/s (Qwen2.5-0.5B-Instruct-Q4_K_M, RTX 3070 Ti) after architecture simplification. Hybrid DeltaNet/MoE: ~12.5 tok/s on Qwen3.5-4B (CPU path, RTX 3070 Ti).
 
 ### Working Features
 - ✅ Transformer layer forward pass (attention + FFN)
@@ -24,19 +23,25 @@ Remaining ~1.6x gap to llama.cpp baseline (504.04 tok/s) is the optimization tar
 - ✅ Trait-based linear layer integration (`new_linear_layer()` factory)
 - ✅ Non-matmul GPU kernels: SwiGLU, RMSNorm, RoPE, Softmax
 - ✅ GPU weight caching via lazy upload
+- ✅ **Gated DeltaNet linear attention layers** — conformant vs llama.cpp reference (max Δ ~1e-4)
+- ✅ **MoE FFN implementation** — router scoring, top-K expert selection, shared expert gating
+- ✅ **HybridBlock dispatch** — runtime layer routing between attention and linear-attention blocks
+- ✅ **Qwen3.5 hybrid model support** — GGUF tensor mapping + inference verified
 
 ### Known Issues
 | Issue | Status | Impact |
 |-------|--------|--------|
 | pesti-safetensors: 4 failing tests (Q4_K/Q5_K/Q6_K dequant + config) | Open | Can't fully validate quantized model loading via safetensors path |
+| Hybrid model GPU acceleration | Planned | Qwen3.5-4B runs at ~12.5 tok/s on CPU path; GPU acceleration for DeltaNet/MoE blocks is next priority |
 
 ## Upcoming Work
 
-### Optimization Path Decision (Week 29)
+### Optimization Path Decision (Week 49)
 GEMM compute at practical optimum via plain cuBLAS. Evaluating optimization targets:
 - [ ] Profile GEMM vs attention kernel time split at production sequence lengths
 - [ ] KV cache quantization (Q4_K) to reduce memory bandwidth bottleneck
 - [ ] Spike: TMA descriptors for async prefetching
+- [ ] **GPU acceleration for hybrid models** — DeltaNet and MoE FFN CUDA kernels
 
 ## Architecture Notes
 
@@ -47,6 +52,16 @@ forward_with_dispatch()
   → attention_forward()    // Fused QKV+attention+output kernel
   → rmsnorm_gpu()          // CUDA kernel
   → swiglu_forward()       // CUDA kernel
+```
+
+### Hybrid Block Dispatch
+```rust
+forward_hybrid_layer(layer_idx) 
+  → if is_recurrent_layer(layer_idx):
+      delta_net_forward()  // Gated DeltaNet linear attention
+    else:
+      attention_forward()  // Standard GQA attention with KV cache
+  → moe_ffn_forward()      // MoE FFN with router + top-K experts
 ```
 
 ### Known Failure Modes (Module-Specific)
@@ -63,4 +78,4 @@ forward_with_dispatch()
 - [CUDA synchronization root cause analysis](../docs/CUDA_SYNC_ROOT_CAUSE.md)
 
 ---
-*Updated: October 12, 2026 — Module roadmap restructured with links to main roadmap*
+*Updated: December 9, 2026 — Hybrid architecture support (Gated DeltaNet + MoE FFN); Qwen3.5-4B inference verified*

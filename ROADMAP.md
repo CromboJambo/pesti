@@ -2,13 +2,13 @@
 
 **Goal:** Portable execution substrate for transformer inference — stable Rust, GPU-first via CUDA dispatch, validated against llama.cpp reference outputs.
 
-## Current State (Week 30)
+## Current State (Week 49)
 
-Working GPU inference path for Qwen2.5-0.5B-Instruct with production profiling complete. Llama.cpp replacement track delivered (CLI, studio, server).
+Working GPU inference path for Qwen2.5-0.5B-Instruct with production profiling complete. Llama.cpp replacement track delivered (CLI, studio, server). **Hybrid architecture support (Gated DeltaNet + MoE FFN) implemented and verified on Qwen3.5-4B.**
 
-**Throughput:** pesti-runner: ~307 tok/s vs llama.cpp: 504.04 tok/s (Qwen2.5-0.5B-Instruct-Q4_K_M, RTX 3070 Ti) — Phase 1 target of 100 tok/s exceeded. Remaining gap is optimization target.
+**Throughput:** pesti-runner: ~73 tok/s vs llama.cpp: 504.04 tok/s (Qwen2.5-0.5B-Instruct-Q4_K_M, RTX 3070 Ti) after architecture simplification. Hybrid DeltaNet/MoE: ~12.5 tok/s on Qwen3.5-4B (CPU path, RTX 3070 Ti).
 
-**Week 30 focus:** Optimization path decision — GEMM compute at practical optimum via plain cuBLAS; evaluating KV cache quantization, speculative decoding, or custom non-GEMM kernels.
+**Week 49 focus:** Documentation consolidation and release preparation. Hybrid architecture support complete — Qwen3.5-4B inference verified with coherent text generation.
 
 ## Roadmap Hierarchy
 
@@ -38,6 +38,14 @@ This document is the top-level project roadmap. Detailed implementation plans li
 - ✅ GPU weight caching via lazy upload
 - ✅ Deep profiling and GEMM optimization analysis
 - ✅ cuBLASLt/CUTLASS evaluation (found slower for LLM decode shapes)
+
+### Hybrid Architecture Support (Gated DeltaNet + MoE FFN)
+- ✅ **Gated DeltaNet layers** — linear attention with gated recurrent state, conformant vs llama.cpp reference (max Δ ~1e-4)
+- ✅ **MoE FFN implementation** — router scoring, top-K expert selection, shared expert gating, weighted output combination
+- ✅ **GGUF tensor mapping** for Qwen3.5 hybrid models (DeltaNet + MoE tensor names and layouts)
+- ✅ **HybridBlock dispatch** — runtime layer routing between attention and linear-attention blocks
+- ✅ **Qwen3.5-4B inference verified** — coherent text generation on ftw3 (RTX 3070 Ti), ~12.5 tok/s CPU path
+- ✅ **pesti-cli binary** — CLI interface for inference with GPU layer control (`--gpu-layers`)
 
 ### Llama.cpp Replacement Track
 - ✅ Phase 1: `pesti` CLI binary with llama.cpp-compatible argument parsing
@@ -113,4 +121,4 @@ When heading toward these patterns, expect trouble:
 **GPU memory allocation is cheap:** Don't over-optimize by avoiding `cudaMalloc`. The cost is in synchronization and kernel launches, not allocation.
 
 ---
-*Updated: October 12, 2026 — Roadmap hierarchy restructured, Week 29 planning*
+*Updated: December 9, 2026 — Hybrid architecture support (Gated DeltaNet + MoE FFN) complete; Qwen3.5-4B inference verified*

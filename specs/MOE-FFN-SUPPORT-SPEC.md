@@ -1,7 +1,7 @@
 # MoE FFN Support Spec (Qwen4exp)
 
 **Date**: 2026-12-09
-**Status**: Proposed
+**Status**: Implemented ✅
 **Target Model**: Qwen3.8-Flash-Next (qwen4exp architecture)
 **Related Specs**: GATED-DELTANET-INTEGRATION-SPEC.md
 

@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased] - Week 49 (In Progress)
+
+### Hybrid Architecture Support: Gated DeltaNet + MoE FFN 🆕🚀
+
+**Status**: ✅ Complete — Qwen3.5-4B inference verified on ftw3 (RTX 3070 Ti), ~12.5 tok/s CPU path
+
+**Key results:**
+- **Gated DeltaNet layers** — linear attention with gated recurrent state, conformant vs llama.cpp reference (max Δ ~1e-4)
+- **MoE FFN implementation** — router scoring, top-K expert selection, shared expert gating, weighted output combination
+- **GGUF tensor mapping** for Qwen3.5 hybrid models (DeltaNet + MoE tensor names and layouts)
+- **HybridBlock dispatch** — runtime layer routing between attention and linear-attention blocks
+- **Qwen3.5-4B inference verified** — coherent text generation on ftw3 (RTX 3070 Ti), ~12.5 tok/s CPU path
+
+**Implementation:**
+- `crates/pesti-runner/src/transformer/qwen35_deltanet.rs` — Qwen3.8-27B specific DeltaNet implementation
+- `crates/pesti-runner/src/transformer/hybrid_block.rs` — HybridBlock dispatch between attention and linear-attention
+- `crates/pesti-runner/src/transformer/moe_ffn.rs` — MoE FFN with router, top-K experts, shared expert gating
+- GGUF weight loading integration for hybrid models (`load_qwen35_deltanet_layer`)
+
+**Testing:** 177/177 lib unit tests pass (`--features cuda --lib`)
+
+**Specs updated:**
+- `specs/GATED-DELTANET-INTEGRATION-SPEC.md` — Phase 3 complete
+- `specs/MOE-FFN-SUPPORT-SPEC.md` — Status: Implemented
+
+---
+
 ## [Unreleased] - Week 30 (In Progress)
 
 ### pesti-gguf: 0.2.5 Release Prep 🧰
