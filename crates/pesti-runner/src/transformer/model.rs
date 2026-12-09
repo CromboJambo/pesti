@@ -223,6 +223,20 @@ impl LlamaConfig {
             }).collect()
         });
 
+        // Build delta_net_config for hybrid models with recurrent layers
+        let delta_net_config = if recurrent_layers.is_some() {
+            Some(GatedDeltaNetConfig {
+                d_model: embed_dim,
+                n_qk_heads: ssm_n_group.unwrap_or(0),
+                n_v_heads: ssm_dt_rank.unwrap_or(0),
+                d_head: ssm_d_state.unwrap_or(head_dim),
+                d_state: ssm_d_state.unwrap_or(head_dim),
+                eps: rms_norm_eps,
+            })
+        } else {
+            None
+        };
+
         Ok(Self {
             arch,
             num_layers,
@@ -237,7 +251,7 @@ impl LlamaConfig {
             rope_scaling_type: None,
             rms_norm_eps,
             attention_types,
-            delta_net_config: None,
+            delta_net_config,
             ssm_d_conv,
             ssm_d_state,
             ssm_n_group,
@@ -1936,54 +1950,94 @@ impl LlamaModel {
 
         // Attention weights — architecture-dependent naming
         let suffix = config.attn_weight_suffix();
-        let wq_data = match config.arch {
-            ModelArch::Gemma => weights
-                .tensors
-                .get(&format!("{prefix}q_proj{suffix}"))
-                .ok_or_else(|| RunnerError::ModelLoad("missing q_proj weight".to_string())),
-            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama => weights
-                .tensors
-                .get(&format!("{prefix}attn_q.weight"))
-                .ok_or_else(|| RunnerError::ModelLoad("missing attn_q.weight".to_string())),
-            _ => weights
-                .tensors
-                .get(&format!("{prefix}attention.wq.weight"))
-                .ok_or_else(|| {
-                    RunnerError::ModelLoad(format!("missing {prefix}attention.wq.weight"))
-                }),
-        }?;
-        let wk_data = match config.arch {
-            ModelArch::Gemma => weights
-                .tensors
-                .get(&format!("{prefix}k_proj{suffix}"))
-                .ok_or_else(|| RunnerError::ModelLoad("missing k_proj weight".to_string())),
-            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama => weights
-                .tensors
-                .get(&format!("{prefix}attn_k.weight"))
-                .ok_or_else(|| RunnerError::ModelLoad("missing attn_k.weight".to_string())),
-            _ => weights
-                .tensors
-                .get(&format!("{prefix}attention.wk.weight"))
-                .ok_or_else(|| {
-                    RunnerError::ModelLoad(format!("missing {prefix}attention.wk.weight"))
-                }),
-        }?;
-        let wv_data = match config.arch {
-            ModelArch::Gemma => weights
-                .tensors
-                .get(&format!("{prefix}v_proj{suffix}"))
-                .ok_or_else(|| RunnerError::ModelLoad("missing v_proj weight".to_string())),
-            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama => weights
-                .tensors
-                .get(&format!("{prefix}attn_v.weight"))
-                .ok_or_else(|| RunnerError::ModelLoad("missing attn_v.weight".to_string())),
-            _ => weights
-                .tensors
-                .get(&format!("{prefix}attention.wv.weight"))
-                .ok_or_else(|| {
-                    RunnerError::ModelLoad(format!("missing {prefix}attention.wv.weight"))
-                }),
-        }?;
+        
+        // Qwen3.5 uses fused attn_qkv for attention layers too
+        let (wq_data, wk_data, wv_data) = if config.arch == ModelArch::Qwen35 {
+            // Try fused attn_qkv first
+            if let Some(attn_qkv_data) = weights.tensors.get(&format!("{prefix}attn_qkv.weight")) {
+                let n_heads = config.num_heads;
+                let n_kv_heads = config.num_kv_heads;
+                let head_dim = config.head_dim;
+                let q_dim = n_heads * head_dim;
+                let k_dim = n_kv_heads * head_dim;
+                let v_dim = n_kv_heads * head_dim;
+                
+                let q_bytes = q_dim * config.embed_dim * 4;
+                let k_bytes = k_dim * config.embed_dim * 4;
+                let v_bytes = v_dim * config.embed_dim * 4;
+                
+                if attn_qkv_data.len() >= q_bytes + k_bytes + v_bytes {
+                    let wq = &attn_qkv_data[0..q_bytes];
+                    let wk = &attn_qkv_data[q_bytes..q_bytes + k_bytes];
+                    let wv = &attn_qkv_data[q_bytes + k_bytes..q_bytes + k_bytes + v_bytes];
+                    (wq.to_vec(), wk.to_vec(), wv.to_vec())
+                } else {
+                    return Err(RunnerError::ModelLoad(format!(
+                        "attn_qkv.weight for attention layer {} too small: {} bytes",
+                        layer_idx, attn_qkv_data.len()
+                    )));
+                }
+            } else {
+                // Fall back to separate projections
+                let wq = weights.tensors.get(&format!("{prefix}attn_q.weight"))
+                    .ok_or_else(|| RunnerError::ModelLoad("missing attn_q.weight".to_string()))?;
+                let wk = weights.tensors.get(&format!("{prefix}attn_k.weight"))
+                    .ok_or_else(|| RunnerError::ModelLoad("missing attn_k.weight".to_string()))?;
+                let wv = weights.tensors.get(&format!("{prefix}attn_v.weight"))
+                    .ok_or_else(|| RunnerError::ModelLoad("missing attn_v.weight".to_string()))?;
+                (wq.clone(), wk.clone(), wv.clone())
+            }
+        } else {
+            let wq = match config.arch {
+                ModelArch::Gemma => weights
+                    .tensors
+                    .get(&format!("{prefix}q_proj{suffix}"))
+                    .ok_or_else(|| RunnerError::ModelLoad("missing q_proj weight".to_string())),
+                ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama => weights
+                    .tensors
+                    .get(&format!("{prefix}attn_q.weight"))
+                    .ok_or_else(|| RunnerError::ModelLoad("missing attn_q.weight".to_string())),
+                _ => weights
+                    .tensors
+                    .get(&format!("{prefix}attention.wq.weight"))
+                    .ok_or_else(|| {
+                        RunnerError::ModelLoad(format!("missing {prefix}attention.wq.weight"))
+                    }),
+            }?;
+            let wk = match config.arch {
+                ModelArch::Gemma => weights
+                    .tensors
+                    .get(&format!("{prefix}k_proj{suffix}"))
+                    .ok_or_else(|| RunnerError::ModelLoad("missing k_proj weight".to_string())),
+                ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama => weights
+                    .tensors
+                    .get(&format!("{prefix}attn_k.weight"))
+                    .ok_or_else(|| RunnerError::ModelLoad("missing attn_k.weight".to_string())),
+                _ => weights
+                    .tensors
+                    .get(&format!("{prefix}attention.wk.weight"))
+                    .ok_or_else(|| {
+                        RunnerError::ModelLoad(format!("missing {prefix}attention.wk.weight"))
+                    }),
+            }?;
+            let wv = match config.arch {
+                ModelArch::Gemma => weights
+                    .tensors
+                    .get(&format!("{prefix}v_proj{suffix}"))
+                    .ok_or_else(|| RunnerError::ModelLoad("missing v_proj weight".to_string())),
+                ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama => weights
+                    .tensors
+                    .get(&format!("{prefix}attn_v.weight"))
+                    .ok_or_else(|| RunnerError::ModelLoad("missing attn_v.weight".to_string())),
+                _ => weights
+                    .tensors
+                    .get(&format!("{prefix}attention.wv.weight"))
+                    .ok_or_else(|| {
+                        RunnerError::ModelLoad(format!("missing {prefix}attention.wv.weight"))
+                    }),
+            }?;
+            (wq.clone(), wk.clone(), wv.clone())
+        };
         let wo_data = match config.arch {
             ModelArch::Gemma => weights
                 .tensors
@@ -1993,6 +2047,10 @@ impl LlamaModel {
                 .tensors
                 .get(&format!("{prefix}attn_output.weight"))
                 .ok_or_else(|| RunnerError::ModelLoad("missing attn_output.weight".to_string())),
+            ModelArch::Qwen35 => weights
+                .tensors
+                .get(&format!("{prefix}attn_out.weight"))
+                .ok_or_else(|| RunnerError::ModelLoad("missing attn_out.weight".to_string())),
             _ => weights
                 .tensors
                 .get(&format!("{prefix}attention.wo.weight"))
@@ -2005,7 +2063,7 @@ impl LlamaModel {
         // shape-metadata inconsistencies in GGUF K-family quantizations.
         let (wq_in, wq_out, wk_in, wk_out, wv_in, wv_out, wo_in, wo_out) = if matches!(
             config.arch,
-            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama | ModelArch::Qwen35
         ) {
             let hidden = config.embed_dim;
             let kv = config.num_kv_heads * config.head_dim;
@@ -2052,19 +2110,19 @@ impl LlamaModel {
             "DEBUG Llama: attn_q weight - in_features={}, out_features={}",
             wq_in, wq_out
         );
-        let wq = Linear::from_f32_weight_with_dims(wq_data, q_bias, wq_in, wq_out);
+        let wq = Linear::from_f32_weight_with_dims(&wq_data, q_bias, wq_in, wq_out);
 
         eprintln!(
             "DEBUG Llama: attn_k weight - in_features={}, out_features={}",
             wk_in, wk_out
         );
-        let wk = Linear::from_f32_weight_with_dims(wk_data, k_bias, wk_in, wk_out);
+        let wk = Linear::from_f32_weight_with_dims(&wk_data, k_bias, wk_in, wk_out);
 
         eprintln!(
             "DEBUG Llama: attn_v weight - in_features={}, out_features={}",
             wv_in, wv_out
         );
-        let wv = Linear::from_f32_weight_with_dims(wv_data, v_bias, wv_in, wv_out);
+        let wv = Linear::from_f32_weight_with_dims(&wv_data, v_bias, wv_in, wv_out);
 
         eprintln!(
             "DEBUG Llama: attn_output weight - in_features={}, out_features={}",
@@ -2573,40 +2631,68 @@ impl LlamaModel {
                 .collect()
         };
 
-        // Load DeltaNet-specific tensors
-        let in_proj_qkv_data = weights.tensors.get(&format!("{prefix}linear_attn.in_proj_qkv.weight"))
+        let d_model = config.embed_dim;
+        let n_qk_heads = delta_config.n_qk_heads;
+        let n_v_heads = delta_config.n_v_heads;
+        let d_head = delta_config.d_head;
+        let key_dim = d_head * n_qk_heads;
+        let value_dim = d_head * n_v_heads;
+        let conv_dim = 2 * key_dim + value_dim;
+
+        // Load fused QKV projection: [n_embd, 2*key_dim + value_dim] in GGUF storage
+        // Split into QK part [n_embd, 2*key_dim] and V part [n_embd, value_dim]
+        let attn_qkv_data = weights.tensors.get(&format!("{prefix}attn_qkv.weight"))
             .ok_or_else(|| RunnerError::ModelLoad(format!(
-                "missing {prefix}linear_attn.in_proj_qkv.weight for DeltaNet layer {}", layer_idx
+                "missing {prefix}attn_qkv.weight for DeltaNet layer {}", layer_idx
             )))?;
 
-        let in_proj_z_data = weights.tensors.get(&format!("{prefix}linear_attn.in_proj_z.weight"))
+        let qk_bytes_len = 2 * key_dim * d_model * 4;
+        if attn_qkv_data.len() < qk_bytes_len + value_dim * d_model * 4 {
+            return Err(RunnerError::ModelLoad(format!(
+                "attn_qkv.weight for layer {} too small: {} bytes (expected >= {})",
+                layer_idx, attn_qkv_data.len(), qk_bytes_len + value_dim * d_model * 4
+            )));
+        }
+
+        let in_proj_qkv_data = &attn_qkv_data[0..qk_bytes_len];
+        let in_proj_z_data = &attn_qkv_data[qk_bytes_len..qk_bytes_len + value_dim * d_model * 4];
+
+        // Load beta and alpha projections: [n_embd, n_v_heads] each in GGUF storage
+        // Concatenate into in_proj_ba: [n_embd, 2*n_v_heads]
+        let ssm_beta_data = weights.tensors.get(&format!("{prefix}ssm_beta.weight"))
             .ok_or_else(|| RunnerError::ModelLoad(format!(
-                "missing {prefix}linear_attn.in_proj_z.weight for DeltaNet layer {}", layer_idx
+                "missing {prefix}ssm_beta.weight for DeltaNet layer {}", layer_idx
             )))?;
 
-        let in_proj_ba_data = weights.tensors.get(&format!("{prefix}linear_attn.in_proj_ba.weight"))
+        let ssm_alpha_data = weights.tensors.get(&format!("{prefix}ssm_alpha.weight"))
             .ok_or_else(|| RunnerError::ModelLoad(format!(
-                "missing {prefix}linear_attn.in_proj_ba.weight for DeltaNet layer {}", layer_idx
+                "missing {prefix}ssm_alpha.weight for DeltaNet layer {}", layer_idx
             )))?;
 
-        let dt_bias_data = weights.tensors.get(&format!("{prefix}linear_attn.dt_bias"))
+        // Concatenate beta and alpha into a single [n_embd, 2*n_v_heads] tensor
+        let mut in_proj_ba_data = Vec::with_capacity(ssm_beta_data.len() + ssm_alpha_data.len());
+        in_proj_ba_data.extend_from_slice(ssm_beta_data);
+        in_proj_ba_data.extend_from_slice(ssm_alpha_data);
+
+        // Load scalar tensors
+        let dt_bias_data = weights.tensors.get(&format!("{prefix}ssm_dt.bias"))
             .ok_or_else(|| RunnerError::ModelLoad(format!(
-                "missing {prefix}linear_attn.dt_bias for DeltaNet layer {}", layer_idx
+                "missing {prefix}ssm_dt.bias for DeltaNet layer {}", layer_idx
             )))?;
 
-        let a_log_data = weights.tensors.get(&format!("{prefix}linear_attn.A_log"))
+        let a_log_data = weights.tensors.get(&format!("{prefix}ssm_a"))
             .ok_or_else(|| RunnerError::ModelLoad(format!(
-                "missing {prefix}linear_attn.A_log for DeltaNet layer {}", layer_idx
+                "missing {prefix}ssm_a for DeltaNet layer {}", layer_idx
             )))?;
 
-        let norm_weight_data = weights.tensors.get(&format!("{prefix}linear_attn.norm.weight"))
+        let norm_weight_data = weights.tensors.get(&format!("{prefix}ssm_norm.weight"))
             .ok_or_else(|| RunnerError::ModelLoad(format!(
-                "missing {prefix}linear_attn.norm.weight for DeltaNet layer {}", layer_idx
+                "missing {prefix}ssm_norm.weight for DeltaNet layer {}", layer_idx
             )))?;
 
-        let out_proj_data = weights.tensors.get(&format!("{prefix}linear_attn.out_proj.weight"))
+        let out_proj_data = weights.tensors.get(&format!("{prefix}ssm_out.weight"))
             .ok_or_else(|| RunnerError::ModelLoad(format!(
-                "missing {prefix}linear_attn.out_proj.weight for DeltaNet layer {}", layer_idx
+                "missing {prefix}ssm_out.weight for DeltaNet layer {}", layer_idx
             )))?;
 
         // Parse scalar tensors
@@ -2615,16 +2701,18 @@ impl LlamaModel {
         let norm_weight = parse_f32_vec(norm_weight_data);
 
         eprintln!(
-            "DEBUG DeltaNet layer {}: in_proj_qkv shape={:?}, dt_bias len={}, A_log len={}, norm len={}",
+            "DEBUG DeltaNet layer {}: in_proj_qkv shape=[{}, {}], in_proj_z shape=[{}, {}], \
+             dt_bias len={}, A_log len={}, norm len={}",
             layer_idx,
-            weights.tensor_shape(&format!("{prefix}linear_attn.in_proj_qkv.weight")),
+            d_model, 2 * key_dim,
+            d_model, value_dim,
             dt_bias.len(),
             a_log.len(),
             norm_weight.len()
         );
 
         let (w1_data, w2_data, w3_data) = match config.arch {
-            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama => {
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35 | ModelArch::Llama => {
                 let w1 = weights.tensors.get(&format!("{prefix}ffn_gate.weight"))
                     .ok_or_else(|| RunnerError::ModelLoad("missing ffn_gate.weight".to_string()))?;
                 let w2 = weights.tensors.get(&format!("{prefix}ffn_down.weight"))
@@ -2659,7 +2747,7 @@ impl LlamaModel {
             hybrid_config,
             in_proj_qkv_data,
             in_proj_z_data,
-            in_proj_ba_data,
+            &in_proj_ba_data,
             &dt_bias,
             &a_log,
             &norm_weight,
@@ -2772,6 +2860,10 @@ impl LlamaModel {
                         HybridBlock::DeltaNet(_) => {
                             crate::transformer::kv_cache::LayerKvCache::new(1, 1, 1)
                         }
+                        // Qwen35DeltaNet layers don't use KV caches either
+                        HybridBlock::Qwen35DeltaNet(_) => {
+                            crate::transformer::kv_cache::LayerKvCache::new(1, 1, 1)
+                        }
                     }
                 })
                 .collect();
@@ -2789,10 +2881,12 @@ impl LlamaModel {
                 let num_heads = match block {
                     HybridBlock::Attention(layer) => layer.attention.num_kv_heads,
                     HybridBlock::DeltaNet(_) => 1,
+                    HybridBlock::Qwen35DeltaNet(_) => 1,
                 };
                 let head_dim = match block {
                     HybridBlock::Attention(layer) => layer.attention.head_dim,
                     HybridBlock::DeltaNet(_) => 1,
+                    HybridBlock::Qwen35DeltaNet(_) => 1,
                 };
                 let mut dc = DeltaKvCache::new(
                     num_heads,
