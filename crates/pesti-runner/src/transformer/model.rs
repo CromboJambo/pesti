@@ -3416,6 +3416,10 @@ impl LlamaModel {
     ///
     /// Call this after model construction (and CUDA init) to enable the
     /// zero-PCIe-round-trip decode path.
+    ///
+    /// NOTE: Currently only supports pure attention layers (TransformerLayer).
+    /// Hybrid models with DeltaNet/MoE layers need GPU weight upload paths
+    /// for those layer types before this can be used.
     #[cfg(feature = "cuda")]
     pub fn init_gpu_decode_session(&mut self) -> Result<()> {
         use crate::kernel::cuda_bridge::{get_bridge, CudaBridge};
@@ -3432,21 +3436,31 @@ impl LlamaModel {
             Ok(slice)
         };
 
-        // Build GPU weight handles for each layer
+        // Build GPU weight handles for each layer.
+        // Only pure attention layers (HybridBlock::Attention) are supported here.
+        // DeltaNet/MoE hybrid blocks need their own GPU upload paths.
         let mut layer_weights = Vec::with_capacity(self.config.num_layers);
         for layer in &self.layers {
-            // Upload projection weights as f16 CudaSlices
-            let wq = upload_f16(&bridge, &layer.attention.wq.weight)?;
-            let wk = upload_f16(&bridge, &layer.attention.wk.weight)?;
-            let wv = upload_f16(&bridge, &layer.attention.wv.weight)?;
-            let wo = upload_f16(&bridge, &layer.attention.wo.weight)?;
-            let w_gate = upload_f16(&bridge, &layer.feed_forward.w1.weight)?;
-            let w_up = upload_f16(&bridge, &layer.feed_forward.w3.weight)?;
-            let w_down = upload_f16(&bridge, &layer.feed_forward.w2.weight)?;
+            match layer {
+                HybridBlock::Attention(attn_layer) => {
+                    let wq = upload_f16(&bridge, &attn_layer.attention.wq.weight)?;
+                    let wk = upload_f16(&bridge, &attn_layer.attention.wk.weight)?;
+                    let wv = upload_f16(&bridge, &attn_layer.attention.wv.weight)?;
+                    let wo = upload_f16(&bridge, &attn_layer.attention.wo.weight)?;
+                    let w_gate = upload_f16(&bridge, &attn_layer.feed_forward.w1.weight)?;
+                    let w_up = upload_f16(&bridge, &attn_layer.feed_forward.w3.weight)?;
+                    let w_down = upload_f16(&bridge, &attn_layer.feed_forward.w2.weight)?;
 
-            layer_weights.push(LayerGpuWeights {
-                wq, wk, wv, wo, w_gate, w_up, w_down,
-            });
+                    layer_weights.push(LayerGpuWeights {
+                        wq, wk, wv, wo, w_gate, w_up, w_down,
+                    });
+                }
+                HybridBlock::DeltaNet(_) | HybridBlock::Qwen35DeltaNet(_) => {
+                    return Err(RunnerError::ModelLoad(
+                        "GPU decode session not yet supported for hybrid (DeltaNet/MoE) layers".to_string(),
+                    ));
+                }
+            }
         }
 
         // Build GPU buffers
@@ -3454,7 +3468,10 @@ impl LlamaModel {
         let n_heads = self.config.num_heads;
         let n_kv_heads = self.config.num_kv_heads;
         let head_dim = self.config.head_dim;
-        let inter_size = self.layers[0].feed_forward.w1.out_features;
+        let inter_size = match &self.layers[0] {
+            HybridBlock::Attention(l) => l.feed_forward.w1.out_features,
+            HybridBlock::DeltaNet(_) | HybridBlock::Qwen35DeltaNet(_) => unreachable!(),
+        };
 
         let buffers = GpuDecodeBuffers::new(
             n_embd, n_heads, n_kv_heads, head_dim,
