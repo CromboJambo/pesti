@@ -2767,7 +2767,7 @@ impl LlamaModel {
             let shexp_gate_scale = parse_f32_vec(shexp_gate_scale_data);
 
             // Infer dimensions from tensor shapes in GGUF header
-            // gate_exps shape: [n_ff_exp, n_embd, n_experts]
+            // gate_exps shape: [n_embd, n_ff_exp, n_experts] (GGUF convention: first dim is input)
             let gate_shape = weights.tensor_full_shape(&format!("{prefix}ffn_gate_exps.weight"));
             if gate_shape.len() != 3 {
                 return Err(RunnerError::ModelLoad(format!(
@@ -2775,8 +2775,8 @@ impl LlamaModel {
                     layer_idx, gate_shape
                 )));
             }
-            let n_ff_exp = gate_shape[0] as usize;
-            let n_embd = gate_shape[1] as usize;
+            let n_embd = gate_shape[0] as usize;
+            let n_ff_exp = gate_shape[1] as usize;
             let n_experts = gate_shape[2] as usize;
             let n_expert_used = 10; // Default top-k (should come from config)
 

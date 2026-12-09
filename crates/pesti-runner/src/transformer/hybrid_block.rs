@@ -532,7 +532,15 @@ impl MoeFFNLayer {
     /// 1. Router computes expert scores and selects top-k experts
     /// 2. Each selected expert computes SwiGLU: down(swiglu(gate(x)) * up(x))
     /// 3. Shared expert always runs
-    /// 4. Weighted sum of all expert outputs + shared expert output
+    /// 4. Weighted sum of all expert outputs + gated shared expert output
+    ///
+    /// Tensor layouts (GGUF convention):
+    /// - router_gate: [n_embd][n_experts] — score[e] = sum_i W[i*n_experts+e] * x[i]
+    /// - gate_exps/up_exps: [n_embd][n_ff_exp][n_experts]
+    /// - down_exps: [n_ff_exp][n_embd][n_experts]
+    /// - shared_gate/shared_up: [n_ff_exp][n_embd] (ML convention)
+    /// - shared_down: [n_embd][n_ff_exp] (ML convention)
+    /// - shexp_gate_scale: [n_embd] — scalar gate = sigmoid(sum_i W[i]*x[i])
     pub fn forward(&self, x: &[f32]) -> Vec<f32> {
         let n_embd = self.n_embd;
         let n_ff_exp = self.n_ff_exp;
@@ -542,18 +550,16 @@ impl MoeFFNLayer {
         assert_eq!(x.len(), n_embd, "input dimension mismatch");
 
         // 1. Router: compute scores for all experts
-        //    router_gate is [n_experts × n_embd], so score[e] = dot(router_gate[e], x)
+        //    GGUF layout [n_embd][n_experts]: score[e] = sum_i W[i*n_experts + e] * x[i]
         let mut scores = vec![0.0f32; n_experts];
-        for e in 0..n_experts {
-            let mut dot = 0.0f32;
-            let gate_row = &self.router_gate[e * n_embd..(e + 1) * n_embd];
-            for i in 0..n_embd {
-                dot += gate_row[i] * x[i];
+        for i in 0..n_embd {
+            let xi = x[i];
+            for e in 0..n_experts {
+                scores[e] += self.router_gate[i * n_experts + e] * xi;
             }
-            scores[e] = dot;
         }
 
-        // 2. Select top-k experts (simple selection — no sorting for now)
+        // 2. Select top-k experts
         let mut expert_indices: Vec<(usize, f32)> = scores.iter().enumerate().map(|(i, &s)| (i, s)).collect();
         expert_indices.sort_by(|a, b| b.1.total_cmp(&a.1));
         let selected: Vec<usize> = expert_indices[..k].iter().map(|&(i, _)| i).collect();
@@ -576,24 +582,16 @@ impl MoeFFNLayer {
         for (idx, &expert_id) in selected.iter().enumerate() {
             let weight = weights[idx];
 
-            // gate: [n_ff_exp × n_embd] for this expert
-            let gate_offset = expert_id * n_ff_exp * n_embd;
-            // up: [n_ff_exp × n_embd] for this expert
-            let up_offset = expert_id * n_ff_exp * n_embd;
-            // down: [n_embd × n_ff_exp] for this expert
-            let down_offset = expert_id * n_embd * n_ff_exp;
-
-            // Compute intermediate: gate(x) and up(x)
+            // Compute intermediate: gate(x) and up(x) for this expert
+            // GGUF layout [n_embd][n_ff_exp][n_experts]: W[i][j][e] at offset i*n_ff_exp*n_experts + j*n_experts + e
             let mut gated = vec![0.0f32; n_ff_exp];
             let mut up_out = vec![0.0f32; n_ff_exp];
             for j in 0..n_ff_exp {
                 let mut g_dot = 0.0f32;
                 let mut u_dot = 0.0f32;
-                let gate_row = &self.gate_exps[gate_offset + j * n_embd..gate_offset + (j + 1) * n_embd];
-                let up_row = &self.up_exps[up_offset + j * n_embd..up_offset + (j + 1) * n_embd];
                 for i in 0..n_embd {
-                    g_dot += gate_row[i] * x[i];
-                    u_dot += up_row[i] * x[i];
+                    g_dot += self.gate_exps[i * n_ff_exp * n_experts + j * n_experts + expert_id] * x[i];
+                    u_dot += self.up_exps[i * n_ff_exp * n_experts + j * n_experts + expert_id] * x[i];
                 }
                 gated[j] = Self::swiglu(g_dot);
                 up_out[j] = u_dot;
@@ -605,28 +603,26 @@ impl MoeFFNLayer {
                 intermediate[j] = gated[j] * up_out[j];
             }
 
-            // Down projection: [n_embd × n_ff_exp]
-            for i in 0..n_embd {
+            // Down projection — GGUF layout [n_ff_exp][n_embd][n_experts]: W[i][j][e] at offset i*n_embd*n_experts + j*n_experts + e
+            for j in 0..n_embd {
                 let mut dot = 0.0f32;
-                let down_row = &self.down_exps[down_offset + i * n_ff_exp..down_offset + (i + 1) * n_ff_exp];
-                for j in 0..n_ff_exp {
-                    dot += down_row[j] * intermediate[j];
+                for i in 0..n_ff_exp {
+                    dot += self.down_exps[i * n_embd * n_experts + j * n_experts + expert_id] * intermediate[i];
                 }
-                output[i] += weight * dot;
+                output[j] += weight * dot;
             }
         }
 
         // 5. Shared expert (always runs, no routing weight)
+        //    ML layout [n_ff_exp][n_embd]: out[j] = sum_i W[j*n_embd + i] * x[i]
         let mut shared_gated = vec![0.0f32; n_ff_exp];
         let mut shared_up_out = vec![0.0f32; n_ff_exp];
         for j in 0..n_ff_exp {
             let mut g_dot = 0.0f32;
             let mut u_dot = 0.0f32;
-            let gate_row = &self.shared_gate[j * n_embd..(j + 1) * n_embd];
-            let up_row = &self.shared_up[j * n_embd..(j + 1) * n_embd];
             for i in 0..n_embd {
-                g_dot += gate_row[i] * x[i];
-                u_dot += up_row[i] * x[i];
+                g_dot += self.shared_gate[j * n_embd + i] * x[i];
+                u_dot += self.shared_up[j * n_embd + i] * x[i];
             }
             shared_gated[j] = Self::swiglu(g_dot);
             shared_up_out[j] = u_dot;
@@ -637,15 +633,26 @@ impl MoeFFNLayer {
             shared_intermediate[j] = shared_gated[j] * shared_up_out[j];
         }
 
-        for i in 0..n_embd {
+        // Shared down projection — ML layout [n_embd][n_ff_exp]: out[j] = sum_i W[j*n_ff_exp + i] * x[i]
+        let mut shared_down_out = vec![0.0f32; n_embd];
+        for j in 0..n_embd {
             let mut dot = 0.0f32;
-            let down_row = &self.shared_down[i * n_ff_exp..(i + 1) * n_ff_exp];
-            for j in 0..n_ff_exp {
-                dot += down_row[j] * shared_intermediate[j];
+            for i in 0..n_ff_exp {
+                dot += self.shared_down[j * n_ff_exp + i] * shared_intermediate[i];
             }
-            // Apply sigmoid gate scale: output[i] += sigmoid(shexp_gate_scale @ x) * shared_out[i]
-            let gate_val = 1.0 / (1.0 + (-self.shexp_gate_scale[i]).exp());
-            output[i] += gate_val * dot;
+            shared_down_out[j] = dot;
+        }
+
+        // Apply sigmoid gate (scalar): gate_val = sigmoid(sum_i W[i] * x[i])
+        let mut gate_scalar = 0.0f32;
+        for i in 0..n_embd {
+            gate_scalar += self.shexp_gate_scale[i] * x[i];
+        }
+        let gate_val = 1.0 / (1.0 + (-gate_scalar).exp());
+
+        // Combine: routed experts + gated shared expert
+        for j in 0..n_embd {
+            output[j] += gate_val * shared_down_out[j];
         }
 
         output
