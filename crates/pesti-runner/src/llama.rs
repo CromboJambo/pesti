@@ -28,6 +28,7 @@
 //! println!("{}", result.text);
 //! ```
 
+pub mod batch_scheduler;
 pub mod context;
 pub mod model;
 pub mod sampler;
