@@ -1,9 +1,9 @@
 //! Per-layer divergence diagnostic: compare CPU vs GPU hidden states after each layer.
 
-use std::error::Error;
 use pesti_runner::transformer::{LlamaModel, SamplingConfig};
-use rand::rngs::StdRng;
 use rand::SeedableRng;
+use rand::rngs::StdRng;
+use std::error::Error;
 use std::path::Path;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -25,7 +25,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // Embed the token (identical in both paths)
     let hidden_in = cpu_model.embed(prompt_token, 0)?;
-    println!("\nInput embedding norm: {:.4}", hidden_in.iter().map(|v| v*v).sum::<f32>().sqrt());
+    println!(
+        "\nInput embedding norm: {:.4}",
+        hidden_in.iter().map(|v| v * v).sum::<f32>().sqrt()
+    );
 
     // === GPU PATH with per-layer capture ===
     gpu_model.capture_per_layer = Some(Vec::new());
@@ -63,34 +66,81 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("\n=== PER-LAYER COMPARISON ===");
     for (i, (cpu_h, gpu_h)) in cpu_layers.iter().zip(gpu_layers.iter()).enumerate() {
         if cpu_h.len() != gpu_h.len() {
-            println!("  Layer {:2}: LENGTH MISMATCH cpu={} gpu={}", i, cpu_h.len(), gpu_h.len());
+            println!(
+                "  Layer {:2}: LENGTH MISMATCH cpu={} gpu={}",
+                i,
+                cpu_h.len(),
+                gpu_h.len()
+            );
             continue;
         }
-        let max_diff = cpu_h.iter().zip(gpu_h.iter()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-        let mean_diff = cpu_h.iter().zip(gpu_h.iter()).map(|(a, b)| (a - b).abs()).sum::<f32>() / cpu_h.len() as f32;
+        let max_diff = cpu_h
+            .iter()
+            .zip(gpu_h.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        let mean_diff = cpu_h
+            .iter()
+            .zip(gpu_h.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f32>()
+            / cpu_h.len() as f32;
         let cpu_norm: f32 = cpu_h.iter().map(|v| v * v).sum::<f32>().sqrt();
         let gpu_norm: f32 = gpu_h.iter().map(|v| v * v).sum::<f32>().sqrt();
-        println!("  Layer {:2}: max_diff={:.6e} mean_diff={:.6e} cpu_norm={:.4} gpu_norm={:.4}", i, max_diff, mean_diff, cpu_norm, gpu_norm);
+        println!(
+            "  Layer {:2}: max_diff={:.6e} mean_diff={:.6e} cpu_norm={:.4} gpu_norm={:.4}",
+            i, max_diff, mean_diff, cpu_norm, gpu_norm
+        );
     }
 
     // Compare logits
-    let max_logit_diff = cpu_logits.iter().zip(gpu_logits.iter()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    let max_logit_diff = cpu_logits
+        .iter()
+        .zip(gpu_logits.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
     println!("\nLogits: max_diff={:.6e}", max_logit_diff);
 
     // Top-5 tokens
-    let mut cpu_top: Vec<(f32, usize)> = cpu_logits.iter().enumerate().map(|(i, &v)| (v, i)).collect();
-    let mut gpu_top: Vec<(f32, usize)> = gpu_logits.iter().enumerate().map(|(i, &v)| (v, i)).collect();
+    let mut cpu_top: Vec<(f32, usize)> = cpu_logits
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| (v, i))
+        .collect();
+    let mut gpu_top: Vec<(f32, usize)> = gpu_logits
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| (v, i))
+        .collect();
     cpu_top.sort_by(|a, b| b.0.total_cmp(&a.0));
     gpu_top.sort_by(|a, b| b.0.total_cmp(&a.0));
 
     let decode = |model: &LlamaModel, token: u32| -> String {
-        model.tokenizer.as_ref()
+        model
+            .tokenizer
+            .as_ref()
             .and_then(|t| t.decode(&[token]).ok())
             .unwrap_or_else(|| format!("<{}>", token))
     };
 
-    println!("\nCPU top-5:  {}", cpu_top.iter().take(5).map(|(v, i)| format!("{}({})", decode(&cpu_model, *i as u32), i)).collect::<Vec<_>>().join(", "));
-    println!("GPU top-5:  {}", gpu_top.iter().take(5).map(|(v, i)| format!("{}({})", decode(&gpu_model, *i as u32), i)).collect::<Vec<_>>().join(", "));
+    println!(
+        "\nCPU top-5:  {}",
+        cpu_top
+            .iter()
+            .take(5)
+            .map(|(v, i)| format!("{}({})", decode(&cpu_model, *i as u32), i))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    println!(
+        "GPU top-5:  {}",
+        gpu_top
+            .iter()
+            .take(5)
+            .map(|(v, i)| format!("{}({})", decode(&gpu_model, *i as u32), i))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
 
     Ok(())
 }

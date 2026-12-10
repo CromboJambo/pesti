@@ -92,14 +92,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let gen_time = t1.elapsed().as_secs_f64();
     let generated_text = tokenizer.decode(&generated_tokens)?;
-    println!("Generated {} tokens in {:.2}s", generated_tokens.len(), gen_time);
+    println!(
+        "Generated {} tokens in {:.2}s",
+        generated_tokens.len(),
+        gen_time
+    );
     println!("Output: \"{}\"", truncate(&generated_text, 200));
     println!();
 
     // Extract K vectors from delta cache for analysis layer
-    let cache = model.delta_kv_caches[layer_idx].as_ref()
+    let cache = model.delta_kv_caches[layer_idx]
+        .as_ref()
         .ok_or("No delta cache for analysis layer")?;
-    
+
     if !cache.is_gtd_aware() {
         return Err("GTD-aware mode not enabled".into());
     }
@@ -112,32 +117,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let metric_moments = k_metric.moments().to_vec();
     let head_dim = model.config.head_dim;
     let num_kv_heads = model.config.num_kv_heads;
-    
+
     println!("Metric tensor analysis (Layer {}):", layer_idx);
     println!("  Head dim: {}", head_dim);
     println!("  KV heads: {}", num_kv_heads);
-    println!("  Metric moments (first 8 dims): {:?}", &metric_moments[..8.min(metric_moments.len())]);
-    
+    println!(
+        "  Metric moments (first 8 dims): {:?}",
+        &metric_moments[..8.min(metric_moments.len())]
+    );
+
     let min_moment = metric_moments.iter().cloned().fold(f32::INFINITY, f32::min);
     let max_moment = metric_moments.iter().cloned().fold(0.0f32, f32::max);
-    println!("  Metric range: [{:.6}, {:.6}] (spread: {:.2}x)", 
-             min_moment.max(1e-10), max_moment, max_moment / min_moment.max(1e-10));
+    println!(
+        "  Metric range: [{:.6}, {:.6}] (spread: {:.2}x)",
+        min_moment.max(1e-10),
+        max_moment,
+        max_moment / min_moment.max(1e-10)
+    );
     println!();
 
     // Get K vectors for all positions from the delta cache
     let total_positions = prompt_tokens.len() + generated_tokens.len();
     println!("Total positions: {}", total_positions);
-    
+
     // Extract K vectors for head 0 (representative) - returns flat vec of seq_len * head_dim
     let k_head_0_flat = cache.k_head_all_positions(0);
     let num_positions = k_head_0_flat.len() / head_dim;
-    println!("Extracted {} positions x {} dims for head 0", num_positions, head_dim);
-    
+    println!(
+        "Extracted {} positions x {} dims for head 0",
+        num_positions, head_dim
+    );
+
     // Reshape into 2D: Vec<Vec<f32>> where each inner vec is one position's K vector
-    let k_head_0_all: Vec<Vec<f32>> = k_head_0_flat.chunks(head_dim)
+    let k_head_0_all: Vec<Vec<f32>> = k_head_0_flat
+        .chunks(head_dim)
         .map(|chunk| chunk.to_vec())
         .collect();
-    
+
     if num_positions < 4 {
         return Err("Not enough positions for analysis".into());
     }
@@ -147,7 +163,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("======================================================================");
     println!("Similarity Analysis: Consecutive Position Pairs");
     println!("======================================================================");
-    println!("{:<12} {:<14} {:<14} {:<14}", "Pair", "Euclidean Sim", "Geodesic Sim", "Delta");
+    println!(
+        "{:<12} {:<14} {:<14} {:<14}",
+        "Pair", "Euclidean Sim", "Geodesic Sim", "Delta"
+    );
     println!("{}", "-".repeat(56));
 
     let mut total_euclidean = 0.0f64;
@@ -171,7 +190,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let g_d = metric_moments[d] as f64;
             let ki_d = k_i[d] as f64;
             let kj_d = k_j[d] as f64;
-            
+
             geodesic_dot += g_d * ki_d * kj_d;
             geodesic_norm_i += g_d * ki_d * ki_d;
             geodesic_norm_j += g_d * kj_d * kj_d;
@@ -187,12 +206,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         total_geodesic += geodesic_sim;
         pairs_analyzed += 1;
 
-        if i < 5 || (i + 1) % 4 == 0 { // Show first 5 and every 4th after
-            println!("{:<12} {:<14.6} {:<14.6} {:<14.6}", 
-                     format!("{}->{}", i, i+1),
-                     euclidean_sim as f64,
-                     geodesic_sim,
-                     (geodesic_sim - euclidean_sim as f64));
+        if i < 5 || (i + 1) % 4 == 0 {
+            // Show first 5 and every 4th after
+            println!(
+                "{:<12} {:<14.6} {:<14.6} {:<14.6}",
+                format!("{}->{}", i, i + 1),
+                euclidean_sim as f64,
+                geodesic_sim,
+                (geodesic_sim - euclidean_sim as f64)
+            );
         }
     }
 
@@ -200,16 +222,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if pairs_analyzed > 0 {
         let avg_euclidean = total_euclidean / pairs_analyzed as f64;
         let avg_geodesic = total_geodesic / pairs_analyzed as f64;
-        
+
         println!("======================================================================");
         println!("SUMMARY");
         println!("======================================================================");
         println!("Pairs analyzed: {}", pairs_analyzed);
         println!("Average Euclidean similarity: {:.6}", avg_euclidean);
         println!("Average Geodesic similarity:  {:.6}", avg_geodesic);
-        println!("Difference (Geodesic - Euclidean): {:.6}", avg_geodesic - avg_euclidean);
+        println!(
+            "Difference (Geodesic - Euclidean): {:.6}",
+            avg_geodesic - avg_euclidean
+        );
         println!();
-        
+
         if (avg_geodesic - avg_euclidean).abs() > 0.01 {
             println!("INTERPRETATION: Significant difference between Euclidean and geodesic");
             println!("similarity. The metric tensor is capturing meaningful structure that");
@@ -225,28 +250,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("======================================================================");
         println!("Attention Pattern Impact Analysis");
         println!("======================================================================");
-        
+
         // Simulate attention from the last position to all previous positions
         let last_k = &k_head_0_all[k_head_0_all.len() - 1];
         let n_positions = k_head_0_all.len();
-        
+
         let mut euclidean_scores = Vec::with_capacity(n_positions);
         let mut geodesic_scores = Vec::with_capacity(n_positions);
-        
+
         for i in 0..n_positions {
             let k_i = &k_head_0_all[i];
-            
+
             // Euclidean score (dot product, like attention)
-            let euclidean_score: f64 = last_k.iter().zip(k_i.iter())
-                .map(|(a, b)| (*a as f64) * (*b as f64)).sum();
+            let euclidean_score: f64 = last_k
+                .iter()
+                .zip(k_i.iter())
+                .map(|(a, b)| (*a as f64) * (*b as f64))
+                .sum();
             euclidean_scores.push(euclidean_score);
-            
+
             // Geodesic score (metric-weighted dot product)
-            let geodesic_score: f64 = last_k.iter().zip(k_i.iter()).enumerate()
+            let geodesic_score: f64 = last_k
+                .iter()
+                .zip(k_i.iter())
+                .enumerate()
                 .map(|(d, (a, b))| {
-                    let g_d = metric_moments[d.min(metric_moments.len()-1)] as f64;
+                    let g_d = metric_moments[d.min(metric_moments.len() - 1)] as f64;
                     g_d * (*a as f64) * (*b as f64)
-                }).sum();
+                })
+                .sum();
             geodesic_scores.push(geodesic_score);
         }
 
@@ -261,29 +293,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .collect();
         let mut euclidean_sorted = euclidean_top;
         euclidean_sorted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
-        
-        let geodesic_top: Vec<(usize, f64)> = (0..n_positions)
-            .map(|i| (i, geodesic_weights[i]))
-            .collect();
+
+        let geodesic_top: Vec<(usize, f64)> =
+            (0..n_positions).map(|i| (i, geodesic_weights[i])).collect();
         let mut geodesic_sorted = geodesic_top;
         geodesic_sorted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
 
         println!("Top {} attention targets from last position:", top_k);
-        println!("{:<10} {:<20} {:<20}", "Rank", "Euclidean Target", "Geodesic Target");
+        println!(
+            "{:<10} {:<20} {:<20}",
+            "Rank", "Euclidean Target", "Geodesic Target"
+        );
         for rank in 0..top_k {
             let (e_pos, e_w) = euclidean_sorted[rank];
             let (g_pos, g_w) = geodesic_sorted[rank];
-            println!("{:<10} {:<20} {:<20}", 
-                     format!("#{}", rank+1),
-                     format!("pos {} ({:.4})", e_pos, e_w),
-                     format!("pos {} ({:.4})", g_pos, g_w));
+            println!(
+                "{:<10} {:<20} {:<20}",
+                format!("#{}", rank + 1),
+                format!("pos {} ({:.4})", e_pos, e_w),
+                format!("pos {} ({:.4})", g_pos, g_w)
+            );
         }
 
         // Compute KL divergence between attention distributions
         let kl_div = kl_divergence(&euclidean_weights, &geodesic_weights);
         println!();
         println!("KL Divergence (Euclidean || Geodesic): {:.6}", kl_div);
-        
+
         if kl_div > 0.1 {
             println!("Significant difference in attention patterns. Geodesic-aware");
             println!("scoring would redirect attention to different positions.");
@@ -317,15 +353,19 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() || a.is_empty() {
         return 0.0;
     }
-    
-    let dot: f64 = a.iter().zip(b.iter()).map(|(x, y)| (*x as f64) * (*y as f64)).sum();
+
+    let dot: f64 = a
+        .iter()
+        .zip(b.iter())
+        .map(|(x, y)| (*x as f64) * (*y as f64))
+        .sum();
     let norm_a: f64 = a.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
     let norm_b: f64 = b.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
-    
+
     if norm_a < 1e-10 || norm_b < 1e-10 {
         return 0.0;
     }
-    
+
     (dot / (norm_a * norm_b)) as f32
 }
 
@@ -333,11 +373,11 @@ fn softmax(scores: &[f64]) -> Vec<f64> {
     let max_score = scores.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     let exp_scores: Vec<f64> = scores.iter().map(|s| (s - max_score).exp()).collect();
     let sum: f64 = exp_scores.iter().sum();
-    
+
     if sum <= 0.0 {
         return vec![1.0 / scores.len() as f64; scores.len()];
     }
-    
+
     exp_scores.into_iter().map(|e| e / sum).collect()
 }
 

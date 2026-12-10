@@ -94,14 +94,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let gen_time = t1.elapsed().as_secs_f64();
     let generated_text = tokenizer.decode(&generated_tokens)?;
-    println!("Generated {} tokens in {:.2}s", generated_tokens.len(), gen_time);
+    println!(
+        "Generated {} tokens in {:.2}s",
+        generated_tokens.len(),
+        gen_time
+    );
     println!("Output: \"{}\"", truncate(&generated_text, 200));
     println!();
 
     // Get the delta cache for analysis
-    let cache = model.delta_kv_caches[layer_idx].as_ref()
+    let cache = model.delta_kv_caches[layer_idx]
+        .as_ref()
         .ok_or("No delta cache for analysis layer")?;
-    
+
     if !cache.is_gtd_aware() {
         return Err("GTD-aware mode not enabled".into());
     }
@@ -113,7 +118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let head_dim = model.config.head_dim;
     let total_positions = prompt_tokens.len() + generated_tokens.len();
-    
+
     println!("Metric tensor analysis (Layer {}):", layer_idx);
     println!("  Total positions: {}", total_positions);
     println!("  Head dim: {}", head_dim);
@@ -123,7 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let k_flat = cache.k_head_all_positions(0);
     let num_positions = k_flat.len() / head_dim;
     let k_all: Vec<Vec<f32>> = k_flat.chunks(head_dim).map(|c| c.to_vec()).collect();
-    
+
     if num_positions < 6 {
         return Err("Not enough positions for curvature analysis".into());
     }
@@ -131,28 +136,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Compute metric tensors at multiple positions using local delta statistics
     // The metric tensor G[i][j] = E[delta_k[i] * delta_k[j]] over a local window
     // For diagonal approximation: G[i][i] = E[delta_k[i]^2]
-    
+
     println!("Computing local metric tensors from K vector differences...");
     let window_size = 5;
     let mut metric_tensors: Vec<Vec<f32>> = Vec::new();
     let mut positions_analyzed: Vec<usize> = Vec::new();
 
     for start in 0..num_positions.saturating_sub(window_size) {
-        if start % 4 == 0 { // Sample every 4th position
+        if start % 4 == 0 {
+            // Sample every 4th position
             // Compute deltas over the window
             let mut metric = vec![0.0f32; head_dim];
             let mut count = 0;
-            
+
             for t in start..start + window_size - 1 {
                 if t + 1 < num_positions {
                     for d in 0..head_dim {
-                        let delta = k_all[t+1][d] - k_all[t][d];
+                        let delta = k_all[t + 1][d] - k_all[t][d];
                         metric[d] += delta * delta;
                     }
                     count += 1;
                 }
             }
-            
+
             if count > 0 {
                 for d in 0..head_dim {
                     metric[d] /= count as f32;
@@ -163,15 +169,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    println!("Analyzed {} metric tensors at positions: {:?}", 
-             metric_tensors.len(), &positions_analyzed[..8.min(positions_analyzed.len())]);
+    println!(
+        "Analyzed {} metric tensors at positions: {:?}",
+        metric_tensors.len(),
+        &positions_analyzed[..8.min(positions_analyzed.len())]
+    );
     println!();
 
     // Estimate curvature from metric tensor derivatives
     // For diagonal metric G = diag(g_1, ..., g_n), the Ricci scalar is approximately:
     // R ≈ -sum_i (g_i'' / (2 * g_i)) where g_i'' is the second derivative along position
     // This is a simplification - true curvature requires full tensor calculus
-    
+
     println!("======================================================================");
     println!("Curvature Estimation from Metric Tensor Derivatives");
     println!("======================================================================");
@@ -189,18 +198,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // Compute first and second derivatives of each metric component
         let mut ricci_scalar = 0.0f64;
-        
+
         for d in 0..head_dim {
             let g_prev = metric_tensors[i][d] as f64;
-            let g_curr = metric_tensors[i+1][d] as f64;
-            let g_next = metric_tensors[i+2][d] as f64;
-            
+            let g_curr = metric_tensors[i + 1][d] as f64;
+            let g_next = metric_tensors[i + 2][d] as f64;
+
             // First derivative (finite difference)
             _ = (g_next - g_prev) / 2.0;
-            
+
             // Second derivative (central difference)
             let g_double_prime = g_next - 2.0 * g_curr + g_prev;
-            
+
             // Contribution to Ricci scalar (simplified formula for diagonal metric)
             if g_curr > 1e-10 {
                 ricci_scalar += -g_double_prime / (2.0 * g_curr);
@@ -236,8 +245,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         if i < 5 || (i + 1) % 3 == 0 {
-            println!("Pos {}: Ricci={}  Linear bound={}  Curved bound={}  Actual RMSE={}",
-                     pos, ricci_normalized, linear_bound, curvature_bound, actual_errors.last().unwrap());
+            println!(
+                "Pos {}: Ricci={}  Linear bound={}  Curved bound={}  Actual RMSE={}",
+                pos,
+                ricci_normalized,
+                linear_bound,
+                curvature_bound,
+                actual_errors.last().unwrap()
+            );
         }
     }
 
@@ -246,12 +261,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("======================================================================");
     println!("SUMMARY: Error Bounds Comparison");
     println!("======================================================================");
-    
+
     if !curvatures.is_empty() {
         let avg_curvature = curvatures.iter().sum::<f64>() / curvatures.len() as f64;
         let min_curvature = curvatures.iter().cloned().fold(f64::INFINITY, f64::min);
         let max_curvature = curvatures.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-        
+
         println!("Curvature statistics (Ricci scalar, normalized):");
         println!("  Mean:   {}", avg_curvature);
         println!("  Min:    {}", min_curvature);
@@ -259,7 +274,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!();
 
         let avg_linear = linear_bounds.iter().sum::<f64>() / linear_bounds.len() as f64;
-        let avg_curved = curvature_aware_bounds.iter().sum::<f64>() / curvature_aware_bounds.len() as f64;
+        let avg_curved =
+            curvature_aware_bounds.iter().sum::<f64>() / curvature_aware_bounds.len() as f64;
         let avg_actual = actual_errors.iter().sum::<f64>() / actual_errors.len() as f64;
 
         println!("Error bound comparison (interval=8, step={}):", step);
@@ -275,11 +291,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else if avg_curvature > 0.0 {
             println!("INTERPRETATION: Positive curvature (spherical-like) detected.");
             println!("Errors amplify faster than linear prediction. The curvature-aware");
-            println!("bound ({}) is tighter than the linear bound ({}).", avg_curved, avg_linear);
+            println!(
+                "bound ({}) is tighter than the linear bound ({}).",
+                avg_curved, avg_linear
+            );
         } else {
             println!("INTERPRETATION: Negative curvature (hyperbolic-like) detected.");
             println!("Errors dampen faster than linear prediction. The curvature-aware");
-            println!("bound ({}) is looser than the linear bound ({}), indicating", avg_curved, avg_linear);
+            println!(
+                "bound ({}) is looser than the linear bound ({}), indicating",
+                avg_curved, avg_linear
+            );
             println!("the actual geometry is more forgiving than flat-space assumption.");
         }
 
@@ -294,13 +316,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 within_curved += 1;
             }
         }
-        
+
         println!();
         println!("Bound validity (fraction of positions where actual error ≤ bound):");
-        println!("  Linear bound:         {}/{} ({:.1})%", 
-                 within_linear, actual_errors.len(), within_linear as f64 / actual_errors.len() as f64 * 100.0);
-        println!("  Curvature-aware bound:{}/{} ({:.1})%", 
-                 within_curved, actual_errors.len(), within_curved as f64 / actual_errors.len() as f64 * 100.0);
+        println!(
+            "  Linear bound:         {}/{} ({:.1})%",
+            within_linear,
+            actual_errors.len(),
+            within_linear as f64 / actual_errors.len() as f64 * 100.0
+        );
+        println!(
+            "  Curvature-aware bound:{}/{} ({:.1})%",
+            within_curved,
+            actual_errors.len(),
+            within_curved as f64 / actual_errors.len() as f64 * 100.0
+        );
     }
 
     println!();

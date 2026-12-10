@@ -9,9 +9,9 @@ use std::time::Instant;
 
 #[cfg(feature = "cuda")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use cudarc::driver::{CudaContext, CudaStream};
     use pesti_runner::kernel::fused_decode_attention::build_fused_decode_attention_kernel;
     use pesti_runner::kernel::fused_decode_attention_delta::build_delta_fused_decode_attention_kernel;
-    use cudarc::driver::{CudaContext, CudaStream};
 
     println!("=== Route C Delta Attention Benchmark ===");
     println!();
@@ -36,24 +36,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let warmup_iters = 10;
     let measure_iters = 100;
 
-    println!("{:<8} {:<20} {:<20} {:<15}", "Seq Len", "Standard (us)", "Delta (us)", "Speedup");
+    println!(
+        "{:<8} {:<20} {:<20} {:<15}",
+        "Seq Len", "Standard (us)", "Delta (us)", "Speedup"
+    );
     println!("{}", "-".repeat(65));
 
     for seq_len in seq_lens {
         // Generate synthetic data
-        let q: Vec<f32> = (0..head_dim).map(|i| 0.1 * ((i as f32) % 7.0 - 3.5)).collect();
-        let k_base: Vec<f32> = (0..head_dim).map(|i| 0.5 * ((i as f32) % 5.0 - 2.5)).collect();
-        let v_base: Vec<f32> = (0..head_dim).map(|i| 0.3 * ((i as f32) % 9.0 - 4.5)).collect();
+        let q: Vec<f32> = (0..head_dim)
+            .map(|i| 0.1 * ((i as f32) % 7.0 - 3.5))
+            .collect();
+        let k_base: Vec<f32> = (0..head_dim)
+            .map(|i| 0.5 * ((i as f32) % 5.0 - 2.5))
+            .collect();
+        let v_base: Vec<f32> = (0..head_dim)
+            .map(|i| 0.3 * ((i as f32) % 9.0 - 4.5))
+            .collect();
 
         // Standard path: full K/V tensors [seq_len x head_dim]
-        let k_full: Vec<f32> = (0..seq_len * head_dim).map(|i| {
-            let base_val = k_base[i % head_dim];
-            base_val + 0.01 * ((i as f32) % 11.0 - 5.5)
-        }).collect();
-        let v_full: Vec<f32> = (0..seq_len * head_dim).map(|i| {
-            let base_val = v_base[i % head_dim];
-            base_val + 0.01 * ((i as f32) % 13.0 - 6.5)
-        }).collect();
+        let k_full: Vec<f32> = (0..seq_len * head_dim)
+            .map(|i| {
+                let base_val = k_base[i % head_dim];
+                base_val + 0.01 * ((i as f32) % 11.0 - 5.5)
+            })
+            .collect();
+        let v_full: Vec<f32> = (0..seq_len * head_dim)
+            .map(|i| {
+                let base_val = v_base[i % head_dim];
+                base_val + 0.01 * ((i as f32) % 13.0 - 6.5)
+            })
+            .collect();
 
         // Delta path: base + i8 deltas
         let k_step = 0.05f32;
@@ -112,10 +125,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // Warmup
         for _ in 0..warmup_iters {
-            std_kernel.launch(q_ptr, k_full_ptr, v_full_ptr, scale, seq_len, head_dim, out_std_ptr)?;
+            std_kernel.launch(
+                q_ptr,
+                k_full_ptr,
+                v_full_ptr,
+                scale,
+                seq_len,
+                head_dim,
+                out_std_ptr,
+            )?;
             delta_kernel.launch(
-                q_ptr, k_base_ptr, v_base_ptr, k_deltas_ptr, v_deltas_ptr,
-                k_step, v_step, scale, seq_len, head_dim, out_delta_ptr,
+                q_ptr,
+                k_base_ptr,
+                v_base_ptr,
+                k_deltas_ptr,
+                v_deltas_ptr,
+                k_step,
+                v_step,
+                scale,
+                seq_len,
+                head_dim,
+                out_delta_ptr,
             )?;
         }
 
@@ -123,7 +153,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         stream.synchronize()?;
         let start = Instant::now();
         for _ in 0..measure_iters {
-            std_kernel.launch(q_ptr, k_full_ptr, v_full_ptr, scale, seq_len, head_dim, out_std_ptr)?;
+            std_kernel.launch(
+                q_ptr,
+                k_full_ptr,
+                v_full_ptr,
+                scale,
+                seq_len,
+                head_dim,
+                out_std_ptr,
+            )?;
         }
         stream.synchronize()?;
         let std_time = start.elapsed().as_micros() as f64 / measure_iters as f64;
@@ -133,8 +171,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let start = Instant::now();
         for _ in 0..measure_iters {
             delta_kernel.launch(
-                q_ptr, k_base_ptr, v_base_ptr, k_deltas_ptr, v_deltas_ptr,
-                k_step, v_step, scale, seq_len, head_dim, out_delta_ptr,
+                q_ptr,
+                k_base_ptr,
+                v_base_ptr,
+                k_deltas_ptr,
+                v_deltas_ptr,
+                k_step,
+                v_step,
+                scale,
+                seq_len,
+                head_dim,
+                out_delta_ptr,
             )?;
         }
         stream.synchronize()?;
@@ -142,7 +189,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // Report
         let speedup = std_time / delta_time;
-        println!("{:<8} {:<20.1} {:<20.1} {:<15.2}x", seq_len, std_time, delta_time, speedup);
+        println!(
+            "{:<8} {:<20.1} {:<20.1} {:<15.2}x",
+            seq_len, std_time, delta_time, speedup
+        );
     }
 
     println!();

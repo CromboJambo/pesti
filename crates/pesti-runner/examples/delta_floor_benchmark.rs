@@ -73,10 +73,13 @@ fn main() {
     // Assumptions (conservative for LLaMA-style models):
     //   - K vectors have norm ≤ 1.0 per dimension after RMSNorm
     //   - Safety factor 2.0 accounts for unexpected variations
-    let k_norm_bound = 1.0;   // RMSNorm keeps K vectors near unit norm
-    let safety_factor = 2.0;  // Conservative margin
+    let k_norm_bound = 1.0; // RMSNorm keeps K vectors near unit norm
+    let safety_factor = 2.0; // Conservative margin
 
-    println!("Config: {} heads × dim={} → {} channels/position", num_kv_heads, head_dim, channels);
+    println!(
+        "Config: {} heads × dim={} → {} channels/position",
+        num_kv_heads, head_dim, channels
+    );
     println!("Max sequence length: {}", max_seq);
     println!("\n--- Prevention by Construction ---");
     println!("K norm bound (per dimension): {:.1}", k_norm_bound);
@@ -105,12 +108,28 @@ fn main() {
 
     println!("\nRoPE analysis:");
     println!("  Max rotation rate θ_0 = {:.3} rad/position", max_theta);
-    println!("  Max delta (exact, unit norm) = 2·sin(θ₀/2) = {:.4}", max_delta_exact);
-    println!("  Max delta (with safety ×{}) = {:.4}", safety_factor, max_delta_safe);
+    println!(
+        "  Max delta (exact, unit norm) = 2·sin(θ₀/2) = {:.4}",
+        max_delta_exact
+    );
+    println!(
+        "  Max delta (with safety ×{}) = {:.4}",
+        safety_factor, max_delta_safe
+    );
     println!("\nChosen K delta step δ_k = {:.6}", k_step);
-    println!("  → Max representable delta (127·δ): {:.4}", DeltaQuantizer::new(k_step).max_representable());
-    println!("  → Guarantees: all deltas ≤ {:.4} fit in i8 range", max_delta_safe);
-    println!("  → Open-loop error bound at pos {}: {:.3}", max_seq, k_step * max_seq as f32 / 2.0);
+    println!(
+        "  → Max representable delta (127·δ): {:.4}",
+        DeltaQuantizer::new(k_step).max_representable()
+    );
+    println!(
+        "  → Guarantees: all deltas ≤ {:.4} fit in i8 range",
+        max_delta_safe
+    );
+    println!(
+        "  → Open-loop error bound at pos {}: {:.3}",
+        max_seq,
+        k_step * max_seq as f32 / 2.0
+    );
 
     // Use same step for V (simplification)
     let v_step = k_step;
@@ -152,26 +171,40 @@ fn main() {
     }
 
     let fill_time = fill_start.elapsed();
-    println!("Filled {} positions in {:.3} ms", max_seq, fill_time.as_secs_f64() * 1000.0);
+    println!(
+        "Filled {} positions in {:.3} ms",
+        max_seq,
+        fill_time.as_secs_f64() * 1000.0
+    );
 
     // Report actual delta statistics
     let actual_max_delta = max_observed_deltas.iter().cloned().fold(0.0f32, f32::max);
-    let actual_mean_delta = max_observed_deltas.iter().sum::<f32>() / max_observed_deltas.len() as f32;
+    let actual_mean_delta =
+        max_observed_deltas.iter().sum::<f32>() / max_observed_deltas.len() as f32;
     println!("\nActual delta statistics (max per-position across channels):");
     println!("  Max observed delta: {:.6}", actual_max_delta);
     println!("  Mean observed delta: {:.6}", actual_mean_delta);
-    println!("  Max representable:   {:.6} (127·δ)", DeltaQuantizer::new(k_step).max_representable());
+    println!(
+        "  Max representable:   {:.6} (127·δ)",
+        DeltaQuantizer::new(k_step).max_representable()
+    );
 
     let clipped = delta_cache.clipped_k_deltas() + delta_cache.clipped_v_deltas();
     if clipped == 0 {
         println!("  ✓ ZERO CLIPPING — prevention by construction worked!");
     } else {
-        println!("  ⚠ Clipped deltas: {} (prevention failed — check assumptions)", clipped);
+        println!(
+            "  ⚠ Clipped deltas: {} (prevention failed — check assumptions)",
+            clipped
+        );
     }
 
     // === Error Bound Validation ===
     println!("\n=== Error Bound Validation (E(n) ≤ n·δ/2, no clipping term needed) ===");
-    println!("{:>6} {:>14} {:>14} {:>8}", "Pos", "K max err", "K bound", "Status");
+    println!(
+        "{:>6} {:>14} {:>14} {:>8}",
+        "Pos", "K max err", "K bound", "Status"
+    );
     println!("{}", "-".repeat(50));
 
     let mut all_bounds_held = true;
@@ -193,7 +226,13 @@ fn main() {
             all_bounds_held = false;
         }
 
-        println!("{:>6} {:>14.6} {:>14.6} {:>8}", pos, k_max_err, k_bound, if k_ok { "✓" } else { "✗" });
+        println!(
+            "{:>6} {:>14.6} {:>14.6} {:>8}",
+            pos,
+            k_max_err,
+            k_bound,
+            if k_ok { "✓" } else { "✗" }
+        );
     }
 
     // Full validation at every position (silent)
@@ -215,13 +254,19 @@ fn main() {
     } else {
         println!("✗ {} bound violations found", violations);
     }
-    println!("Max K error observed across all samples: {:.6}", max_k_error_observed);
-    println!("Note: actual error ≈ δ/2 = {:.6} (feedback encoding prevents accumulation)", k_step / 2.0);
+    println!(
+        "Max K error observed across all samples: {:.6}",
+        max_k_error_observed
+    );
+    println!(
+        "Note: actual error ≈ δ/2 = {:.6} (feedback encoding prevents accumulation)",
+        k_step / 2.0
+    );
 
     // === RoPE-Aware Per-Dimension Step Sizes ===
     println!("\n=== RoPE-Aware Per-Dimension Step Sizes (Option 3) ===");
     let rope_steps = DeltaQuantizer::rope_aware_step_sizes(head_dim, k_norm_bound, safety_factor);
-    
+
     println!("Using per-dimension δ_i sized to each dimension's rotation rate:");
     println!("{:>6} {:>12} {:>14}", "Dim", "θ (rad/pos)", "δ_i");
     println!("{}", "-".repeat(36));
@@ -231,19 +276,37 @@ fn main() {
     }
 
     let global_bound_per_dim = k_step * max_seq as f32 / 2.0;
-    let rope_total = DeltaQuantizer::rope_aware_error_bound(head_dim, k_norm_bound, safety_factor, max_seq);
+    let rope_total =
+        DeltaQuantizer::rope_aware_error_bound(head_dim, k_norm_bound, safety_factor, max_seq);
     let rope_avg_per_dim = rope_total / head_dim as f32;
     let rope_max_per_dim = max_seq as f32 * rope_steps[0] / 2.0; // Dim 0 dominates
-    
-    println!("\nError bound comparison at pos {} (per-dimension):", max_seq);
+
+    println!(
+        "\nError bound comparison at pos {} (per-dimension):",
+        max_seq
+    );
     println!("  Global δ (all dims same):  {:.4}", global_bound_per_dim);
-    println!("  RoPE-aware (dim 0, worst): {:.4} (same as global — dim 0 dominates)", rope_max_per_dim);
-    println!("  RoPE-aware (avg over dims): {:.4} ({:.1}% tighter than global)", 
-        rope_avg_per_dim, 100.0 * (1.0 - rope_avg_per_dim / global_bound_per_dim));
+    println!(
+        "  RoPE-aware (dim 0, worst): {:.4} (same as global — dim 0 dominates)",
+        rope_max_per_dim
+    );
+    println!(
+        "  RoPE-aware (avg over dims): {:.4} ({:.1}% tighter than global)",
+        rope_avg_per_dim,
+        100.0 * (1.0 - rope_avg_per_dim / global_bound_per_dim)
+    );
     println!("\n  Total L1 error bound at pos {}:", max_seq);
-    println!("    Global δ:  {:.4} ({} × {:.4})", head_dim as f32 * global_bound_per_dim, head_dim, global_bound_per_dim);
-    println!("    RoPE-aware: {:.4} ({:.1}% reduction in total error)", 
-        rope_total, 100.0 * (1.0 - rope_total / (head_dim as f32 * global_bound_per_dim)));
+    println!(
+        "    Global δ:  {:.4} ({} × {:.4})",
+        head_dim as f32 * global_bound_per_dim,
+        head_dim,
+        global_bound_per_dim
+    );
+    println!(
+        "    RoPE-aware: {:.4} ({:.1}% reduction in total error)",
+        rope_total,
+        100.0 * (1.0 - rope_total / (head_dim as f32 * global_bound_per_dim))
+    );
 
     // === Memory Comparison ===
     println!("\n=== Memory Comparison at seq_len = {} ===", max_seq);
@@ -259,9 +322,24 @@ fn main() {
     println!("{:<20} {:>12} {:>12}", "Format", "Bytes", "vs f32");
     println!("{}", "-".repeat(48));
     println!("{:<20} {:>12} {:>12}", "f32 (baseline)", f32_bytes, "100%");
-    println!("{:<20} {:>12} {:>12.1}%", "f16", f16_bytes, 100.0 * f16_bytes as f32 / f32_bytes as f32);
-    println!("{:<20} {:>12} {:>12.1}%", "Q4K (block)", q4k_bytes, 100.0 * q4k_bytes as f32 / f32_bytes as f32);
-    println!("{:<20} {:>12} {:>12.1}%", "Delta (i8 codes)", delta_bytes, 100.0 * delta_bytes as f32 / f32_bytes as f32);
+    println!(
+        "{:<20} {:>12} {:>12.1}%",
+        "f16",
+        f16_bytes,
+        100.0 * f16_bytes as f32 / f32_bytes as f32
+    );
+    println!(
+        "{:<20} {:>12} {:>12.1}%",
+        "Q4K (block)",
+        q4k_bytes,
+        100.0 * q4k_bytes as f32 / f32_bytes as f32
+    );
+    println!(
+        "{:<20} {:>12} {:>12.1}%",
+        "Delta (i8 codes)",
+        delta_bytes,
+        100.0 * delta_bytes as f32 / f32_bytes as f32
+    );
 
     let savings_vs_f32 = 100.0 * (1.0 - delta_bytes as f32 / f32_bytes as f32);
     let savings_vs_q4k = 100.0 * (1.0 - delta_bytes as f32 / q4k_bytes as f32);
@@ -269,9 +347,15 @@ fn main() {
     println!("\nDelta cache savings:");
     println!("  vs f32:  {:.1}% reduction", savings_vs_f32);
     if savings_vs_q4k > 0.0 {
-        println!("  vs Q4K:  {:.1}% reduction (delta wins at this seq_len)", savings_vs_q4k);
+        println!(
+            "  vs Q4K:  {:.1}% reduction (delta wins at this seq_len)",
+            savings_vs_q4k
+        );
     } else {
-        println!("  vs Q4K:  {:.1}% larger (Q4K wins for long sequences)", savings_vs_q4k.abs());
+        println!(
+            "  vs Q4K:  {:.1}% larger (Q4K wins for long sequences)",
+            savings_vs_q4k.abs()
+        );
     }
 
     // === Degradation Curve ===
@@ -285,7 +369,9 @@ fn main() {
         let exceed_pos = (2.0 * threshold / k_step).floor() as usize;
         println!(
             "  Threshold {:.3}: open-loop bound exceeds at position {} ({:.1}% of max_seq)",
-            threshold, exceed_pos, 100.0 * exceed_pos as f32 / max_seq as f32
+            threshold,
+            exceed_pos,
+            100.0 * exceed_pos as f32 / max_seq as f32
         );
     }
 

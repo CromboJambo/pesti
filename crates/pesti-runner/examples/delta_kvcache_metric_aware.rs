@@ -79,7 +79,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let gen_time = t1.elapsed().as_secs_f64();
 
-    println!("Generated {} tokens in {:.3}s ({:.2} tok/s)", generated.len(), gen_time, generated.len() as f64 / gen_time);
+    println!(
+        "Generated {} tokens in {:.3}s ({:.2} tok/s)",
+        generated.len(),
+        gen_time,
+        generated.len() as f64 / gen_time
+    );
 
     // Extract KV cache data from delta caches
     let total_positions = prompt_tokens.len() + generated.len();
@@ -87,7 +92,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("======================================================================");
     println!("COMPARING UNIFORM VS METRIC-AWARE QUANTIZATION");
     println!("======================================================================");
-    println!("Total positions: {} (prompt: {}, generated: {})", total_positions, prompt_tokens.len(), generated.len());
+    println!(
+        "Total positions: {} (prompt: {}, generated: {})",
+        total_positions,
+        prompt_tokens.len(),
+        generated.len()
+    );
 
     let num_layers = model.delta_kv_caches.len();
     let mut uniform_mse_sum = 0.0f64;
@@ -99,12 +109,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Test a subset of layers to stay within time budget
     let test_layers: Vec<usize> = (0..num_layers).step_by(3).collect();
     let head_to_test = 0;
-    let uniform_step = if args.len() > 4 { args[4].parse().unwrap_or(0.02) } else { 0.02f32 };
+    let uniform_step = if args.len() > 4 {
+        args[4].parse().unwrap_or(0.02)
+    } else {
+        0.02f32
+    };
 
     for layer_idx in &test_layers {
         if let Some(cache) = model.delta_kv_caches[*layer_idx].as_ref() {
             let seq_len = cache.seq_len();
-            if seq_len < 10 { continue; }
+            if seq_len < 10 {
+                continue;
+            }
 
             // Get num_heads and head_dim from the layer's attention config
             let num_heads = model.layers[*layer_idx].attention.num_kv_heads;
@@ -112,7 +128,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             // Extract K values for the test head across all positions
             let k_all_positions = cache.k_head_all_positions(head_to_test);
-            if k_all_positions.len() < seq_len * head_dim { continue; }
+            if k_all_positions.len() < seq_len * head_dim {
+                continue;
+            }
 
             // Split into positions
             let mut positions: Vec<Vec<f32>> = Vec::with_capacity(seq_len);
@@ -130,7 +148,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 deltas.push(delta);
             }
 
-            if deltas.is_empty() { continue; }
+            if deltas.is_empty() {
+                continue;
+            }
 
             // Build metric estimator from these deltas
             let mut estimator = MetricEstimator::new(head_dim).with_warmup(5);
@@ -190,8 +210,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let avg_uniform = if total_samples > 0 { uniform_mse_sum / (total_samples as f64 * 1000.0) } else { 0.0 };
-    let avg_metric = if total_samples > 0 { metric_mse_sum / (total_samples as f64 * 1000.0) } else { 0.0 };
+    let avg_uniform = if total_samples > 0 {
+        uniform_mse_sum / (total_samples as f64 * 1000.0)
+    } else {
+        0.0
+    };
+    let avg_metric = if total_samples > 0 {
+        metric_mse_sum / (total_samples as f64 * 1000.0)
+    } else {
+        0.0
+    };
     let improvement = if avg_uniform > 0.0 {
         (avg_uniform - avg_metric) / avg_uniform * 100.0
     } else {
@@ -211,7 +239,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("  Target was ≥5% MSE reduction — ACHIEVED");
     } else if improvement > 0.0 {
         println!();
-        println!("~ Metric-aware shows slight improvement ({:.2}%)", improvement);
+        println!(
+            "~ Metric-aware shows slight improvement ({:.2}%)",
+            improvement
+        );
         println!("  Below 5% target but in the right direction");
     } else {
         println!();

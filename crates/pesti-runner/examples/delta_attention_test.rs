@@ -71,7 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let k_step = DeltaQuantizer::step_size_prevent_clipping(
             head_dim,
             k_norm_bound,
-            2.0,    // safety factor
+            2.0, // safety factor
             seq_len,
             max_allowed_error,
         )
@@ -204,7 +204,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         println!("    L2 error (full vs delta): {:.8}", l2_error);
         println!("    Max abs diff:             {:.8}", max_abs_diff);
-        println!("    Relative L2 error:        {:.6} ({:.4}%)", rel_error, rel_error * 100.0);
+        println!(
+            "    Relative L2 error:        {:.6} ({:.4}%)",
+            rel_error,
+            rel_error * 100.0
+        );
 
         // --- Memory comparison ---
         let full_precision_bytes = seq_len * channels * 2; // f16 for K + V

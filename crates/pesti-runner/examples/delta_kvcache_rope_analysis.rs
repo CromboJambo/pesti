@@ -63,7 +63,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &[0],
     )?;
     let gen_time = t1.elapsed().as_secs_f64();
-    println!("Generated {} tokens in {:.3}s ({:.2} tok/s)", generated.len(), gen_time, generated.len() as f64 / gen_time);
+    println!(
+        "Generated {} tokens in {:.3}s ({:.2} tok/s)",
+        generated.len(),
+        gen_time,
+        generated.len() as f64 / gen_time
+    );
 
     // Extract K vectors and compute per-dimension delta stats
     let total_positions = prompt_tokens.len() + generated.len();
@@ -74,7 +79,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Sample a few layers and heads
     let sample_layers: Vec<usize> = if n_layers >= 5 {
-        vec![0, n_layers / 4, n_layers / 2, 3 * n_layers / 4, n_layers - 1]
+        vec![
+            0,
+            n_layers / 4,
+            n_layers / 2,
+            3 * n_layers / 4,
+            n_layers - 1,
+        ]
     } else {
         (0..n_layers).collect()
     };
@@ -89,7 +100,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut dim_deltas: Vec<Vec<f32>> = vec![Vec::new(); head_dim];
 
     for &layer_idx in &sample_layers {
-        let delta_cache = model.delta_kv_caches[layer_idx].as_ref().ok_or("No delta cache")?;
+        let delta_cache = model.delta_kv_caches[layer_idx]
+            .as_ref()
+            .ok_or("No delta cache")?;
         let seq_len = delta_cache.seq_len();
         let num_heads = model.layers[layer_idx].attention.num_kv_heads;
 
@@ -139,7 +152,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dim_stats.push((d, mean, median, p99));
 
         if d < 8 || d >= head_dim - 4 {
-            println!("  {:>6}   |   {:.6}   |    {:.6}    |  {:.6}  |  {:.8}", d, mean, median, p99, theta);
+            println!(
+                "  {:>6}   |   {:.6}   |    {:.6}    |  {:.6}  |  {:.8}",
+                d, mean, median, p99, theta
+            );
         } else if d == 8 {
             println!("  ...     |    ...    |     ...      |   ...   |  ...");
         }
@@ -155,10 +171,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("======================================================================");
     let max_mean = sorted_by_delta[0].1;
     let min_mean = sorted_by_delta.last().map(|x| x.1).unwrap_or(0.0);
-    let ratio = if min_mean > 0.0 { max_mean / min_mean } else { f32::MAX };
+    let ratio = if min_mean > 0.0 {
+        max_mean / min_mean
+    } else {
+        f32::MAX
+    };
 
-    println!("Fastest dimension (highest mean delta): dim {} with mean={:.6}", sorted_by_delta[0].0, max_mean);
-    println!("Slowest dimension (lowest mean delta):  dim {} with mean={:.6}", sorted_by_delta.last().unwrap().0, min_mean);
+    println!(
+        "Fastest dimension (highest mean delta): dim {} with mean={:.6}",
+        sorted_by_delta[0].0, max_mean
+    );
+    println!(
+        "Slowest dimension (lowest mean delta):  dim {} with mean={:.6}",
+        sorted_by_delta.last().unwrap().0,
+        min_mean
+    );
     println!("Ratio (fast/slow): {:.2}x", ratio);
 
     // Top 5 and bottom 5 dimensions by delta magnitude
@@ -189,7 +216,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if seq_len > 0 {
                 let k_data = dc.k_head_all_positions(0);
                 for pos in 0..std::cmp::min(seq_len, 10) {
-                    let norm: f32 = (0..head_dim).map(|d| k_data[pos * head_dim + d].powi(2)).sum::<f32>().sqrt();
+                    let norm: f32 = (0..head_dim)
+                        .map(|d| k_data[pos * head_dim + d].powi(2))
+                        .sum::<f32>()
+                        .sqrt();
                     if norm.is_finite() {
                         k_norms.push(norm);
                     }
@@ -197,44 +227,75 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    let k_norm_bound = if k_norms.is_empty() { 1.0 } else {
+    let k_norm_bound = if k_norms.is_empty() {
+        1.0
+    } else {
         let mut sorted = k_norms;
         sorted.sort_by(f32::total_cmp);
         sorted[(sorted.len() as f32 * 0.95) as usize] // 95th percentile
     };
-    println!("Estimated K norm bound (95th percentile): {:.4}", k_norm_bound);
+    println!(
+        "Estimated K norm bound (95th percentile): {:.4}",
+        k_norm_bound
+    );
 
     // Uniform step that prevents clipping at 128 positions with safety factor 2.0
     let max_seq = 128;
     let safety = 2.0;
-    let uniform_step = 2.0 * k_norm_bound * (std::f32::consts::PI / max_seq as f32) * safety / 126.0;
+    let uniform_step =
+        2.0 * k_norm_bound * (std::f32::consts::PI / max_seq as f32) * safety / 126.0;
     println!("Uniform step (no-clip, n={}): {:.8}", max_seq, uniform_step);
 
     // RoPE-aware steps
     let rope_steps = pesti_runner::kernel::delta_kvcache::DeltaQuantizer::rope_aware_step_sizes(
-        head_dim, k_norm_bound, safety
+        head_dim,
+        k_norm_bound,
+        safety,
     );
     println!("RoPE-aware steps (first 5): {:?}", &rope_steps[..5]);
-    println!("RoPE-aware steps (last 5):  {:?}", &rope_steps[head_dim-5..]);
-    let (min_idx, min_step) = rope_steps.iter().enumerate().min_by(|a, b| a.1.partial_cmp(b.1).unwrap()).unwrap();
-    let (max_idx, max_step) = rope_steps.iter().enumerate().max_by(|a, b| a.1.partial_cmp(b.1).unwrap()).unwrap();
+    println!(
+        "RoPE-aware steps (last 5):  {:?}",
+        &rope_steps[head_dim - 5..]
+    );
+    let (min_idx, min_step) = rope_steps
+        .iter()
+        .enumerate()
+        .min_by(|a, b| a.1.partial_cmp(b.1).unwrap())
+        .unwrap();
+    let (max_idx, max_step) = rope_steps
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
+        .unwrap();
     println!("Min RoPE step: {:.8} (dim {})", min_step, min_idx);
     println!("Max RoPE step: {:.8} (dim {})", max_step, max_idx);
 
     let avg_rope_step: f32 = rope_steps.iter().sum::<f32>() / head_dim as f32;
     println!("Average RoPE step: {:.8}", avg_rope_step);
-    let min_rope = rope_steps.iter().cloned().fold(f32::MAX, |m, x| if x < m { x } else { m });
-    println!("Uniform/Min-RoPE ratio: {:.2}x (uniform wastes this much precision on slow dims)", uniform_step / min_rope);
+    let min_rope = rope_steps
+        .iter()
+        .cloned()
+        .fold(f32::MAX, |m, x| if x < m { x } else { m });
+    println!(
+        "Uniform/Min-RoPE ratio: {:.2}x (uniform wastes this much precision on slow dims)",
+        uniform_step / min_rope
+    );
 
     println!();
     println!("======================================================================");
     println!("CONCLUSION");
     println!("======================================================================");
     if ratio > 2.0 {
-        println!("RoPE-aware steps would provide {:.1}x better precision distribution.", ratio);
+        println!(
+            "RoPE-aware steps would provide {:.1}x better precision distribution.",
+            ratio
+        );
         println!("RECOMMENDATION: Implement per-dimension step sizes.");
     } else {
-        println!("Dimension variation is modest ({:.1}x). Uniform steps are likely sufficient.", ratio);
+        println!(
+            "Dimension variation is modest ({:.1}x). Uniform steps are likely sufficient.",
+            ratio
+        );
         println!("RECOMMENDATION: Keep uniform steps for now; revisit with longer sequences.");
     }
 

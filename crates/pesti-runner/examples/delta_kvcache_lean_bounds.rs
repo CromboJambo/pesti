@@ -62,7 +62,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let gen_time = t1.elapsed().as_secs_f64();
     let total_positions = prompt_tokens.len() + generated.len();
-    println!("Generated {} tokens in {:.3}s ({:.2} tok/s)", generated.len(), gen_time, generated.len() as f64 / gen_time);
+    println!(
+        "Generated {} tokens in {:.3}s ({:.2} tok/s)",
+        generated.len(),
+        gen_time,
+        generated.len() as f64 / gen_time
+    );
     println!("Total positions: {}", total_positions);
 
     let head_dim = model.layers[0].attention.head_dim;
@@ -76,13 +81,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("ERROR BOUNDS VALIDATION (δ = {:.3})", delta_step);
     println!("======================================================================");
     println!();
-    println!("{:>15} | {:>12} | {:>12} | {:>10} | {:>8}", 
-             "Anchor Interval", "Lean Bound", "Measured Max", "Measured Avg", "Valid?");
+    println!(
+        "{:>15} | {:>12} | {:>12} | {:>10} | {:>8}",
+        "Anchor Interval", "Lean Bound", "Measured Max", "Measured Avg", "Valid?"
+    );
     println!("-------------|--------------|--------------|------------|--------");
 
     for anchor_interval in &anchor_intervals {
         let lean_bound = (*anchor_interval as f32 - 1.0) * delta_step / 2.0;
-        
+
         // Sample a few layers/heads to measure actual error
         let mut max_errors: Vec<f32> = Vec::new();
         let mut sum_errors: Vec<f32> = Vec::new();
@@ -93,7 +100,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if layer_idx >= model.delta_kv_caches.len() {
                 continue;
             }
-            let delta_cache = model.delta_kv_caches[layer_idx].as_ref().ok_or("No delta cache")?;
+            let delta_cache = model.delta_kv_caches[layer_idx]
+                .as_ref()
+                .ok_or("No delta cache")?;
             let seq_len = delta_cache.seq_len();
             let num_heads = model.layers[layer_idx].attention.num_kv_heads;
 
@@ -119,12 +128,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     for pos in (start_anchor + 1)..end {
                         for d in 0..head_dim {
                             let orig = k_data[pos * head_dim + d];
-                            
+
                             // Reconstruct from anchor by summing quantized deltas
                             let mut recon = k_data[start_anchor * head_dim + d];
                             for p in (start_anchor + 1)..=pos {
-                                let delta = k_data[p * head_dim + d] - k_data[(p - 1) * head_dim + d];
-                                let quantized = (delta / delta_step).round().clamp(-126.0, 126.0) * delta_step;
+                                let delta =
+                                    k_data[p * head_dim + d] - k_data[(p - 1) * head_dim + d];
+                                let quantized =
+                                    (delta / delta_step).round().clamp(-126.0, 126.0) * delta_step;
                                 recon += quantized;
                             }
 
@@ -141,18 +152,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         if max_errors.is_empty() {
-            println!("{:>15} | {:>12.6} | {:>12} | {:>10} | {:>8}", 
-                     anchor_interval, lean_bound, "N/A", "N/A", "N/A");
+            println!(
+                "{:>15} | {:>12.6} | {:>12} | {:>10} | {:>8}",
+                anchor_interval, lean_bound, "N/A", "N/A", "N/A"
+            );
             continue;
         }
 
-        let measured_max = *max_errors.iter().max_by(|a, b| f32::total_cmp(a, b)).unwrap();
+        let measured_max = *max_errors
+            .iter()
+            .max_by(|a, b| f32::total_cmp(a, b))
+            .unwrap();
         let measured_avg = sum_errors.iter().sum::<f32>() / count as f32;
         let within_bound = measured_max <= lean_bound + 1e-6; // Small epsilon for floating point
 
-        println!("{:>15} | {:>12.6} | {:>12.6} | {:>10.6} | {:>8}", 
-                 anchor_interval, lean_bound, measured_max, measured_avg,
-                 if within_bound { "YES" } else { "NO!" });
+        println!(
+            "{:>15} | {:>12.6} | {:>12.6} | {:>10.6} | {:>8}",
+            anchor_interval,
+            lean_bound,
+            measured_max,
+            measured_avg,
+            if within_bound { "YES" } else { "NO!" }
+        );
     }
 
     println!();
@@ -160,7 +181,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("CONCLUSION");
     println!("======================================================================");
     println!();
-    println!("The Lean bound max_error ≤ (anchor_interval - 1) · δ/2 is a THEORETICAL UPPER BOUND.");
+    println!(
+        "The Lean bound max_error ≤ (anchor_interval - 1) · δ/2 is a THEORETICAL UPPER BOUND."
+    );
     println!("It assumes worst-case: every delta quantizes to the maximum possible error (δ/2)");
     println!("in the same direction, accumulating linearly from the anchor.");
     println!();

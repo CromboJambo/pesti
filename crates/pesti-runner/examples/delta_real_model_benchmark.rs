@@ -25,10 +25,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Load tokenizer
     let backend = pesti_runner::transformer::TokenizerBackend::MistralRs;
-    let (_, tokenizer) = pesti_runner::transformer::load_tokenizer_from_gguf(
-        Path::new(&model_path),
-        backend,
-    )?;
+    let (_, tokenizer) =
+        pesti_runner::transformer::load_tokenizer_from_gguf(Path::new(&model_path), backend)?;
 
     // Set up CUDA and attach kernels (like runtime.rs does)
     setup_cuda_kernels(&mut model)?;
@@ -50,12 +48,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("\n--- Test 1: Standard Fused Decode ---");
     disable_delta_kernel(&mut model);
     let t1 = Instant::now();
-    let generated_standard = run_generation(&mut model, &prompt_tokens, max_tokens, &sampling_config)?;
+    let generated_standard =
+        run_generation(&mut model, &prompt_tokens, max_tokens, &sampling_config)?;
     let time_standard = t1.elapsed().as_secs_f64();
 
     let decoded_standard = tokenizer.decode(&generated_standard)?;
-    println!("Output: {}", &decoded_standard[..std::cmp::min(200, decoded_standard.len())]);
-    println!("Throughput: {:.2} tok/s", generated_standard.len() as f64 / time_standard);
+    println!(
+        "Output: {}",
+        &decoded_standard[..std::cmp::min(200, decoded_standard.len())]
+    );
+    println!(
+        "Throughput: {:.2} tok/s",
+        generated_standard.len() as f64 / time_standard
+    );
 
     // === Test 2: Delta decode (Route C) ===
     println!("\n--- Test 2: Route C Delta Decode ---");
@@ -65,16 +70,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let time_delta = t2.elapsed().as_secs_f64();
 
     let decoded_delta = tokenizer.decode(&generated_delta)?;
-    println!("Output: {}", &decoded_delta[..std::cmp::min(200, decoded_delta.len())]);
-    println!("Throughput: {:.2} tok/s", generated_delta.len() as f64 / time_delta);
+    println!(
+        "Output: {}",
+        &decoded_delta[..std::cmp::min(200, decoded_delta.len())]
+    );
+    println!(
+        "Throughput: {:.2} tok/s",
+        generated_delta.len() as f64 / time_delta
+    );
 
     // === Comparison ===
     println!("\n=== Comparison ===");
     let overlap = token_overlap(&generated_standard, &generated_delta);
-    println!("Token overlap: {}% ({}/{} tokens match)", 
+    println!(
+        "Token overlap: {}% ({}/{} tokens match)",
         (overlap * 100.0).round(),
         (overlap * generated_standard.len() as f64) as usize,
-        generated_standard.len());
+        generated_standard.len()
+    );
 
     if time_standard > 0.0 && time_delta > 0.0 {
         println!("Speedup: {:.2}x", time_standard / time_delta);
@@ -84,11 +97,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let identical = generated_standard == generated_delta;
     println!("Identical output: {}", if identical { "YES" } else { "NO" });
     if !identical {
-        for (i, (&a, &b)) in generated_standard.iter().zip(generated_delta.iter()).enumerate() {
+        for (i, (&a, &b)) in generated_standard
+            .iter()
+            .zip(generated_delta.iter())
+            .enumerate()
+        {
             if a != b {
                 let piece_a = tokenizer.decode(&[a])?;
                 let piece_b = tokenizer.decode(&[b])?;
-                println!("  First divergence at token {}: '{}' vs '{}'", i, piece_a, piece_b);
+                println!(
+                    "  First divergence at token {}: '{}' vs '{}'",
+                    i, piece_a, piece_b
+                );
                 break;
             }
         }
@@ -100,16 +120,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(feature = "cuda")]
 fn setup_cuda_kernels(model: &mut LlamaModel) -> Result<(), Box<dyn std::error::Error>> {
     use pesti_runner::cuda_runtime::CudaRuntime;
-    
+
     // Create CUDA runtime (like runtime.rs does)
     let cuda_rt = CudaRuntime::new(0)?;
     let context = cuda_rt.context().clone();
     let stream = cuda_rt.new_stream()?;
 
     // Attach standard fused decode kernel
-    if let Ok(fused_kernel) = pesti_runner::kernel::fused_decode_attention::build_fused_decode_attention_kernel(
-        context.clone(), stream.clone()
-    ) {
+    if let Ok(fused_kernel) =
+        pesti_runner::kernel::fused_decode_attention::build_fused_decode_attention_kernel(
+            context.clone(),
+            stream.clone(),
+        )
+    {
         println!("Attached CUDA fused decode attention kernel");
         if let Some(ref mut dispatch_layers) = model.dispatch_layers {
             for layer_dispatch in dispatch_layers.iter_mut() {
@@ -156,11 +179,11 @@ fn find_model() -> Result<String, Box<dyn std::error::Error>> {
             return Ok(path);
         }
     }
-    
+
     // Try known locations for Qwen models in HF cache
     let home = dirs_home();
     let hf_cache = home.join(".cache/huggingface/hub");
-    
+
     if hf_cache.exists() {
         for entry in walkdir_simple(&hf_cache)? {
             if let Some(name) = entry.file_name().and_then(|n| n.to_str()) {
@@ -170,7 +193,7 @@ fn find_model() -> Result<String, Box<dyn std::error::Error>> {
             }
         }
     }
-    
+
     Err(format!("No GGUF model found in HF cache. Pass a model path as argument.").into())
 }
 
@@ -182,7 +205,9 @@ fn dirs_home() -> std::path::PathBuf {
 }
 
 #[cfg(feature = "cuda")]
-fn walkdir_simple(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, Box<dyn std::error::Error>> {
+fn walkdir_simple(
+    dir: &std::path::Path,
+) -> Result<Vec<std::path::PathBuf>, Box<dyn std::error::Error>> {
     let mut results = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
@@ -210,7 +235,7 @@ fn run_generation(
         &mut rand::rngs::StdRng::seed_from_u64(42),
         &[0],
     )?;
-    
+
     Ok(generated)
 }
 

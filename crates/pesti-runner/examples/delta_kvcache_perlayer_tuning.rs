@@ -65,7 +65,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let gen_time = t1.elapsed().as_secs_f64();
     let total_positions = prompt_tokens.len() + generated.len();
-    println!("Generated {} tokens in {:.3}s ({:.2} tok/s)", generated.len(), gen_time, generated.len() as f64 / gen_time);
+    println!(
+        "Generated {} tokens in {:.3}s ({:.2} tok/s)",
+        generated.len(),
+        gen_time,
+        generated.len() as f64 / gen_time
+    );
     println!("Total positions: {}", total_positions);
 
     // Extract per-layer delta statistics to derive tuned steps
@@ -80,7 +85,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut layer_stats: Vec<(usize, f32, f32)> = Vec::new(); // (layer, mean_delta, p99_delta)
 
     for layer_idx in 0..n_layers {
-        let delta_cache = model.delta_kv_caches[layer_idx].as_ref().ok_or("No delta cache")?;
+        let delta_cache = model.delta_kv_caches[layer_idx]
+            .as_ref()
+            .ok_or("No delta cache")?;
         let seq_len = delta_cache.seq_len();
         let num_heads = model.layers[layer_idx].attention.num_kv_heads;
 
@@ -156,7 +163,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Compare on sampled layers/heads
     let sample_layers: Vec<usize> = (0..n_layers).step_by(3).collect();
     for &layer_idx in &sample_layers {
-        let delta_cache = model.delta_kv_caches[layer_idx].as_ref().ok_or("No delta cache")?;
+        let delta_cache = model.delta_kv_caches[layer_idx]
+            .as_ref()
+            .ok_or("No delta cache")?;
         let seq_len = delta_cache.seq_len();
         let num_heads = model.layers[layer_idx].attention.num_kv_heads;
 
@@ -180,8 +189,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         recon_uniform[pos * head_dim + d] = k_data[pos * head_dim + d];
                     } else {
                         let delta = k_data[pos * head_dim + d] - k_data[(pos - 1) * head_dim + d];
-                        let quantized = (delta / uniform_step).round().clamp(-126.0, 126.0) * uniform_step;
-                        recon_uniform[pos * head_dim + d] = recon_uniform[(pos - 1) * head_dim + d] + quantized;
+                        let quantized =
+                            (delta / uniform_step).round().clamp(-126.0, 126.0) * uniform_step;
+                        recon_uniform[pos * head_dim + d] =
+                            recon_uniform[(pos - 1) * head_dim + d] + quantized;
                     }
                 }
             }
@@ -194,8 +205,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         recon_tuned[pos * head_dim + d] = k_data[pos * head_dim + d];
                     } else {
                         let delta = k_data[pos * head_dim + d] - k_data[(pos - 1) * head_dim + d];
-                        let quantized = (delta / tuned_step).round().clamp(-126.0, 126.0) * tuned_step;
-                        recon_tuned[pos * head_dim + d] = recon_tuned[(pos - 1) * head_dim + d] + quantized;
+                        let quantized =
+                            (delta / tuned_step).round().clamp(-126.0, 126.0) * tuned_step;
+                        recon_tuned[pos * head_dim + d] =
+                            recon_tuned[(pos - 1) * head_dim + d] + quantized;
                     }
                 }
             }
@@ -226,28 +239,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!();
     println!("Metric              | Uniform (0.05)  | Per-Layer Tuned");
     println!("--------------------|-----------------|------------------");
-    println!("MAE per dim         | {:.8}        | {:.8}", mae_uniform, mae_tuned);
-    println!("Clipped deltas      | {}         | {}", total_clips_uniform, total_clips_tuned);
+    println!(
+        "MAE per dim         | {:.8}        | {:.8}",
+        mae_uniform, mae_tuned
+    );
+    println!(
+        "Clipped deltas      | {}         | {}",
+        total_clips_uniform, total_clips_tuned
+    );
 
     if mae_tuned < mae_uniform {
-        println!("Improvement: {:.1}% reduction in MAE", (1.0 - mae_tuned / mae_uniform) * 100.0);
+        println!(
+            "Improvement: {:.1}% reduction in MAE",
+            (1.0 - mae_tuned / mae_uniform) * 100.0
+        );
     } else if mae_uniform > 0.0 {
-        println!("Degradation: {:.1}% increase in MAE", (mae_tuned / mae_uniform - 1.0) * 100.0);
+        println!(
+            "Degradation: {:.1}% increase in MAE",
+            (mae_tuned / mae_uniform - 1.0) * 100.0
+        );
     } else {
         println!("Both are lossless at these steps");
     }
 
     // Memory comparison
-    let total_kvs = n_layers as u64 * model.layers[0].attention.num_kv_heads as u64 
-                   * head_dim as u64 * total_positions as u64 * 2u64; // K+V
+    let total_kvs = n_layers as u64
+        * model.layers[0].attention.num_kv_heads as u64
+        * head_dim as u64
+        * total_positions as u64
+        * 2u64; // K+V
     let fp32_bytes = total_kvs * 4;
-    let delta_uniform_bytes = (total_kvs / 4) + n_layers as u64 * model.layers[0].attention.num_kv_heads as u64 
-                              * head_dim as u64 * 2u64 * 4; // i8 deltas + FP32 anchors
+    let delta_uniform_bytes = (total_kvs / 4)
+        + n_layers as u64
+            * model.layers[0].attention.num_kv_heads as u64
+            * head_dim as u64
+            * 2u64
+            * 4; // i8 deltas + FP32 anchors
     let savings_uniform = 1.0 - delta_uniform_bytes as f32 / fp32_bytes as f32;
 
     println!();
-    println!("Memory: FP32={:.2}MB, Delta(uniform)={:.2}MB, Savings={:.1}%", 
-             fp32_bytes as f32 / 1e6, delta_uniform_bytes as f32 / 1e6, savings_uniform * 100.0);
+    println!(
+        "Memory: FP32={:.2}MB, Delta(uniform)={:.2}MB, Savings={:.1}%",
+        fp32_bytes as f32 / 1e6,
+        delta_uniform_bytes as f32 / 1e6,
+        savings_uniform * 100.0
+    );
 
     // Show tuned steps for a few layers
     println!();
@@ -255,7 +291,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for &(layer, mean, _) in &layer_stats {
         if layer % 4 == 0 || layer == n_layers - 1 {
             let step = tuned_steps.get(layer).copied().unwrap_or(0.0);
-            println!("  L{:>2}: mean_delta={:.6}, tuned_step={:.8}", layer, mean, step);
+            println!(
+                "  L{:>2}: mean_delta={:.6}, tuned_step={:.8}",
+                layer, mean, step
+            );
         }
     }
 
@@ -269,7 +308,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("RECOMMENDATION: Keep uniform steps for now; tune only if longer sequences or");
         println!("different models show clipping.");
     } else if total_clips_tuned < total_clips_uniform {
-        println!("Per-layer tuning reduces clipping by {} deltas.", total_clips_uniform - total_clips_tuned);
+        println!(
+            "Per-layer tuning reduces clipping by {} deltas.",
+            total_clips_uniform - total_clips_tuned
+        );
         println!("RECOMMENDATION: Implement per-layer step tuning.");
     } else {
         println!("No significant difference between uniform and tuned steps.");

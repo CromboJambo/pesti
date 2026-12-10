@@ -61,14 +61,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Set aggressive uniform steps for all layers
     let num_layers = model.config.num_layers;
     model.set_delta_steps(vec![[step, step]; num_layers]);
-    println!("Set delta_steps to [{}, {}] for {} layers", step, step, num_layers);
+    println!(
+        "Set delta_steps to [{}, {}] for {} layers",
+        step, step, num_layers
+    );
     println!();
 
     // --- Test 1: Uniform quantization (baseline) ---
     println!("--- Test 1: Uniform Quantization (baseline) ---");
     model.disable_gtd_aware();
     model.reset_cpu_kv_caches();
-    
+
     let sampling_config = SamplingConfig {
         temperature: 0.7,
         top_p: 0.9,
@@ -85,10 +88,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &[0],
     )?;
     let uniform_time = t1.elapsed().as_secs_f64();
-    
+
     let uniform_text = tokenizer.decode(&uniform_tokens)?;
-    println!("Generated {} tokens in {:.2}s ({:.1} tok/s)", 
-             uniform_tokens.len(), uniform_time, uniform_tokens.len() as f64 / uniform_time);
+    println!(
+        "Generated {} tokens in {:.2}s ({:.1} tok/s)",
+        uniform_tokens.len(),
+        uniform_time,
+        uniform_tokens.len() as f64 / uniform_time
+    );
     println!("Output: \"{}\"", truncate(&uniform_text, 300));
     println!();
 
@@ -96,7 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("--- Test 2: GTD-Aware Quantization (adapt_interval=16) ---");
     model.enable_gtd_aware(16); // Adapt every 16 positions
     model.reset_cpu_kv_caches();
-    
+
     let t2 = Instant::now();
     let gtd_tokens = model.generate(
         &prompt_tokens,
@@ -106,10 +113,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &[0],
     )?;
     let gtd_time = t2.elapsed().as_secs_f64();
-    
+
     let gtd_text = tokenizer.decode(&gtd_tokens)?;
-    println!("Generated {} tokens in {:.2}s ({:.1} tok/s)", 
-             gtd_tokens.len(), gtd_time, gtd_tokens.len() as f64 / gtd_time);
+    println!(
+        "Generated {} tokens in {:.2}s ({:.1} tok/s)",
+        gtd_tokens.len(),
+        gtd_time,
+        gtd_tokens.len() as f64 / gtd_time
+    );
     println!("Output: \"{}\"", truncate(&gtd_text, 300));
     println!();
 
@@ -117,10 +128,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("======================================================================");
     println!("COMPARISON");
     println!("======================================================================");
-    
+
     let identical = uniform_tokens == gtd_tokens;
     println!("Token sequences identical: {}", identical);
-    
+
     if !identical {
         // Find first difference
         for (i, (a, b)) in uniform_tokens.iter().zip(gtd_tokens.iter()).enumerate() {
@@ -133,10 +144,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
         }
-        
+
         // Token-level similarity
-        let common = uniform_tokens.iter().zip(gtd_tokens.iter())
-            .take_while(|(a, b)| a == b).count();
+        let common = uniform_tokens
+            .iter()
+            .zip(gtd_tokens.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
         let max_len = uniform_tokens.len().max(gtd_tokens.len());
         let similarity = common as f32 / max_len.max(1) as f32;
         println!("Token-level prefix similarity: {:.1}%", similarity * 100.0);
@@ -151,9 +165,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let min_step = steps.iter().cloned().fold(f32::INFINITY, f32::min);
                 let max_step = steps.iter().cloned().fold(0.0f32, f32::max);
                 let avg_step = steps.iter().sum::<f32>() / steps.len() as f32;
-                println!("  K per-dim steps: min={:.6}, max={:.6}, avg={:.6}", 
-                         min_step, max_step, avg_step);
-                println!("  Step spread (max/min): {:.2}x", max_step / min_step.max(1e-10));
+                println!(
+                    "  K per-dim steps: min={:.6}, max={:.6}, avg={:.6}",
+                    min_step, max_step, avg_step
+                );
+                println!(
+                    "  Step spread (max/min): {:.2}x",
+                    max_step / min_step.max(1e-10)
+                );
             }
             let k_metric = cache.k_metric();
             if k_metric.is_warm() {
@@ -171,14 +190,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("RESULT: PASS — GTD-aware and uniform produce identical outputs");
     } else {
         // Check if the difference is minor (first 50% of tokens match)
-        let common = uniform_tokens.iter().zip(gtd_tokens.iter())
-            .take_while(|(a, b)| a == b).count();
+        let common = uniform_tokens
+            .iter()
+            .zip(gtd_tokens.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
         let max_len = uniform_tokens.len().max(gtd_tokens.len());
         let similarity = common as f32 / max_len.max(1) as f32;
-        
+
         if similarity > 0.5 {
-            println!("RESULT: PASS — GTD-aware outputs are highly similar (prefix match: {:.1}%)", 
-                     similarity * 100.0);
+            println!(
+                "RESULT: PASS — GTD-aware outputs are highly similar (prefix match: {:.1}%)",
+                similarity * 100.0
+            );
         } else {
             println!("RESULT: WARN — Significant divergence between modes");
         }

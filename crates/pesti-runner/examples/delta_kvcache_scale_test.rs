@@ -8,14 +8,15 @@
 //     ... delta_kvcache_scale_test /home/crombo/models/gguf/qwen2.5-3b-instruct-q4_k_m.gguf 200
 //     ... delta_kvcache_scale_test conformance-corpus/qwen2.5-0.5b-instruct-q4_k_m.gguf 500 gpu
 
-use pesti_runner::transformer::{LlamaModel, SamplingConfig};
 use pesti_runner::transformer::tokenizer::TokenizerBackend;
+use pesti_runner::transformer::{LlamaModel, SamplingConfig};
 use rand::SeedableRng;
 use std::time::Instant;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let model_path = args.get(1)
+    let model_path = args
+        .get(1)
         .cloned()
         .unwrap_or_else(|| "conformance-corpus/qwen2.5-0.5b-instruct-q4_k_m.gguf".to_string());
     let context_tokens: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(100);
@@ -34,12 +35,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let weights = pesti_runner::load_gguf_weights(std::path::Path::new(&model_path))?;
     let mut model = LlamaModel::from_gguf_weights(weights)?;
     println!("Model loaded in {:.2}s", t0.elapsed().as_secs_f32());
-    println!("Config: {} layers, {} heads, {} kv_heads, head_dim={}, hidden={}",
+    println!(
+        "Config: {} layers, {} heads, {} kv_heads, head_dim={}, hidden={}",
         model.config.num_layers,
         model.config.num_heads,
         model.config.num_kv_heads,
         model.config.head_dim,
-        model.config.embed_dim);
+        model.config.embed_dim
+    );
 
     // Set device
     if use_gpu {
@@ -90,14 +93,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let time1 = t1.elapsed().as_secs_f64();
     let out1 = tokenizer.decode(&gen1)?;
 
-    println!("Generated {} tokens in {:.3}s ({:.2} tok/s)", gen1.len(), time1, gen1.len() as f64 / time1);
+    println!(
+        "Generated {} tokens in {:.3}s ({:.2} tok/s)",
+        gen1.len(),
+        time1,
+        gen1.len() as f64 / time1
+    );
     println!("Output: {}", &out1[..std::cmp::min(200, out1.len())]);
 
     // Calculate full precision KV cache size
     let total_positions = prompt_tokens.len() + gen1.len();
-    let kv_cache_bytes_full = model.config.num_layers * 2 * model.config.num_kv_heads
-        * model.config.head_dim * total_positions * 4; // K+V, f32
-    println!("\nKV cache size (full precision): {:.2} MB", kv_cache_bytes_full as f64 / 1e6);
+    let kv_cache_bytes_full = model.config.num_layers
+        * 2
+        * model.config.num_kv_heads
+        * model.config.head_dim
+        * total_positions
+        * 4; // K+V, f32
+    println!(
+        "\nKV cache size (full precision): {:.2} MB",
+        kv_cache_bytes_full as f64 / 1e6
+    );
     println!();
 
     // === TEST 2: Delta-KV cache ===
@@ -119,19 +134,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let time2 = t2.elapsed().as_secs_f64();
     let out2 = tokenizer.decode(&gen2)?;
 
-    println!("Generated {} tokens in {:.3}s ({:.2} tok/s)", gen2.len(), time2, gen2.len() as f64 / time2);
+    println!(
+        "Generated {} tokens in {:.3}s ({:.2} tok/s)",
+        gen2.len(),
+        time2,
+        gen2.len() as f64 / time2
+    );
     println!("Output: {}", &out2[..std::cmp::min(200, out2.len())]);
 
     // Estimate delta cache size (conservative: assume 1 delta per position)
-    let kv_cache_bytes_delta = model.config.num_layers * 2 * model.config.num_kv_heads
-        * model.config.head_dim * total_positions; // 1 byte per dim per position
-    println!("\nKV cache size (delta, est): {:.2} KB", kv_cache_bytes_delta as f64 / 1e3);
+    let kv_cache_bytes_delta = model.config.num_layers
+        * 2
+        * model.config.num_kv_heads
+        * model.config.head_dim
+        * total_positions; // 1 byte per dim per position
+    println!(
+        "\nKV cache size (delta, est): {:.2} KB",
+        kv_cache_bytes_delta as f64 / 1e3
+    );
     let savings = 100.0 * (1.0 - kv_cache_bytes_delta as f64 / kv_cache_bytes_full as f64);
     println!("Memory savings: {:.1}%", savings);
 
     // Quality check
     let consistent = out1 == out2;
-    println!("\nOutput identical to baseline: {}", if consistent { "YES" } else { "NO" });
+    println!(
+        "\nOutput identical to baseline: {}",
+        if consistent { "YES" } else { "NO" }
+    );
     if !consistent {
         println!("  Baseline: {}", &out1[..std::cmp::min(100, out1.len())]);
         println!("  Delta:    {}", &out2[..std::cmp::min(100, out2.len())]);
@@ -139,22 +168,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Speed comparison
     let speedup = time1 / time2;
-    println!("\nSpeed: baseline {:.2} tok/s vs delta {:.2} tok/s ({:.2}x)",
-        gen1.len() as f64 / time1, gen2.len() as f64 / time2, speedup);
+    println!(
+        "\nSpeed: baseline {:.2} tok/s vs delta {:.2} tok/s ({:.2}x)",
+        gen1.len() as f64 / time1,
+        gen2.len() as f64 / time2,
+        speedup
+    );
 
     println!();
     println!("======================================================================");
     println!("SUMMARY");
     println!("======================================================================");
     println!("  Model: {}", model_path);
-    println!("  Context: {} tokens + 32 generated = {} total positions", prompt_tokens.len(), total_positions);
+    println!(
+        "  Context: {} tokens + 32 generated = {} total positions",
+        prompt_tokens.len(),
+        total_positions
+    );
     println!("  Device: {}", if use_gpu { "GPU" } else { "CPU" });
-    println!("  Full precision KV cache: {:.2} MB", kv_cache_bytes_full as f64 / 1e6);
-    println!("  Delta KV cache (est): {:.2} KB", kv_cache_bytes_delta as f64 / 1e3);
+    println!(
+        "  Full precision KV cache: {:.2} MB",
+        kv_cache_bytes_full as f64 / 1e6
+    );
+    println!(
+        "  Delta KV cache (est): {:.2} KB",
+        kv_cache_bytes_delta as f64 / 1e3
+    );
     println!("  Memory savings: {:.1}%", savings);
     println!("  Baseline speed: {:.2} tok/s", gen1.len() as f64 / time1);
-    println!("  Delta speed: {:.2} tok/s ({:.2}x)", gen2.len() as f64 / time2, speedup);
-    println!("  Output quality: {}", if consistent { "identical" } else { "divergent (check above)" });
+    println!(
+        "  Delta speed: {:.2} tok/s ({:.2}x)",
+        gen2.len() as f64 / time2,
+        speedup
+    );
+    println!(
+        "  Output quality: {}",
+        if consistent {
+            "identical"
+        } else {
+            "divergent (check above)"
+        }
+    );
     println!();
     println!("SCALE TEST COMPLETE");
 

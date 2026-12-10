@@ -1,10 +1,10 @@
 //! Minimal GPU vs CPU comparison: load model once, switch modes.
 //! Uses much less memory than diagnose_gpu_cpu_divergence (one model instance).
 
-use pesti_runner::transformer::{LlamaModel, SamplingConfig};
 use pesti_runner::kernel::dispatch::DispatchContext;
-use rand::rngs::StdRng;
+use pesti_runner::transformer::{LlamaModel, SamplingConfig};
 use rand::SeedableRng;
+use rand::rngs::StdRng;
 use std::path::Path;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -33,7 +33,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Loading model...");
     let mut model = LlamaModel::load_gguf(model_path)?;
     println!("Dispatch available: {}", model.dispatch.is_some());
-    println!("Dispatch layers built: {}", model.dispatch_layers.as_ref().map(|l| l.len()).unwrap_or(0));
+    println!(
+        "Dispatch layers built: {}",
+        model.dispatch_layers.as_ref().map(|l| l.len()).unwrap_or(0)
+    );
 
     let prompt_tokens = if let Some(ref tokenizer) = model.tokenizer {
         tokenizer.encode(prompt_text)?
@@ -91,24 +94,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // === Comparison ===
     println!("\n=== COMPARISON ===");
-    let match_count = cpu_tokens.iter().zip(gpu_tokens.iter()).take_while(|(a, b)| a == b).count();
+    let match_count = cpu_tokens
+        .iter()
+        .zip(gpu_tokens.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
     println!("Matching prefix: {} / {} tokens", match_count, max_tokens);
 
     if !cpu_hidden_states.is_empty() && !gpu_hidden_states.is_empty() {
         println!("\n=== HIDDEN STATE COMPARISON ===");
-        for (i, ((cpu_pos, cpu_h), (gpu_pos, gpu_h))) in cpu_hidden_states.iter().zip(gpu_hidden_states.iter()).enumerate() {
+        for (i, ((cpu_pos, cpu_h), (gpu_pos, gpu_h))) in cpu_hidden_states
+            .iter()
+            .zip(gpu_hidden_states.iter())
+            .enumerate()
+        {
             if cpu_pos != gpu_pos {
-                println!("Position mismatch at step {}: CPU={} GPU={}", i, cpu_pos, gpu_pos);
+                println!(
+                    "Position mismatch at step {}: CPU={} GPU={}",
+                    i, cpu_pos, gpu_pos
+                );
                 break;
             }
             let dim = cpu_h.len().min(gpu_h.len());
             let max_diff = (0..dim)
                 .map(|j| (cpu_h[j] - gpu_h[j]).abs())
                 .fold(0.0f32, f32::max);
-            let mean_diff = (0..dim)
-                .map(|j| (cpu_h[j] - gpu_h[j]).abs())
-                .sum::<f32>() / dim as f32;
-            println!("  Step {} (pos {}): max_diff={:.6e} mean_diff={:.6e}", i, cpu_pos, max_diff, mean_diff);
+            let mean_diff = (0..dim).map(|j| (cpu_h[j] - gpu_h[j]).abs()).sum::<f32>() / dim as f32;
+            println!(
+                "  Step {} (pos {}): max_diff={:.6e} mean_diff={:.6e}",
+                i, cpu_pos, max_diff, mean_diff
+            );
         }
     }
 

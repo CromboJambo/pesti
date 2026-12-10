@@ -24,7 +24,9 @@ fn generate_rope_like_sequence(
 ) -> Vec<Vec<Vec<f32>>> {
     let mut state = seed;
     let mut rand_f32 = || -> f32 {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((state >> 33) as f32) / (u64::MAX as f32)
     };
 
@@ -92,7 +94,11 @@ fn compute_temporal_correlation(seq: &[Vec<f32>]) -> f32 {
         }
     }
 
-    if count > 0 { total_corr / count as f32 } else { 0.0 }
+    if count > 0 {
+        total_corr / count as f32
+    } else {
+        0.0
+    }
 }
 
 /// Compute delta magnitude statistics.
@@ -147,19 +153,35 @@ fn test_delta_compression(
 
     let mut rng_state = 42u64;
     let mut rand_f32 = || -> f32 {
-        rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        rng_state = rng_state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((rng_state >> 33) as f32) / (u64::MAX as f32)
     };
 
     let query: Vec<f32> = (0..head_dim).map(|_| rand_f32() * 2.0 - 1.0).collect();
     let scale = 1.0 / (head_dim as f32).sqrt();
 
-    let score_true: f32 = query.iter().zip(k_true.iter()).map(|(a, b)| a * b).sum::<f32>() * scale;
-    let score_recon: f32 = query.iter().zip(k_recon.iter()).map(|(a, b)| a * b).sum::<f32>() * scale;
+    let score_true: f32 = query
+        .iter()
+        .zip(k_true.iter())
+        .map(|(a, b)| a * b)
+        .sum::<f32>()
+        * scale;
+    let score_recon: f32 = query
+        .iter()
+        .zip(k_recon.iter())
+        .map(|(a, b)| a * b)
+        .sum::<f32>()
+        * scale;
 
     let attention_perturbation = (score_true - score_recon).abs();
 
-    (mean_abs_error, attention_perturbation, cache.total_clipped() as u64)
+    (
+        mean_abs_error,
+        attention_perturbation,
+        cache.total_clipped() as u64,
+    )
 }
 
 fn main() {
@@ -188,7 +210,10 @@ fn main() {
     let all_sequences = generate_rope_like_sequence(n_positions, head_dim, n_heads, 42);
     let gen_time = start.elapsed();
     println!();
-    println!("Generated {} heads x {} positions in {:?}", n_heads, n_positions, gen_time);
+    println!(
+        "Generated {} heads x {} positions in {:?}",
+        n_heads, n_positions, gen_time
+    );
 
     println!();
     println!("----------------------------------------------------------------------");
@@ -211,8 +236,14 @@ fn main() {
     }
 
     let mean_corr: f32 = correlations.iter().sum::<f32>() / correlations.len() as f32;
-    let min_corr = *correlations.iter().min_by(|a, b| a.partial_cmp(b).unwrap()).unwrap();
-    let max_corr = *correlations.iter().max_by(|a, b| a.partial_cmp(b).unwrap()).unwrap();
+    let min_corr = *correlations
+        .iter()
+        .min_by(|a, b| a.partial_cmp(b).unwrap())
+        .unwrap();
+    let max_corr = *correlations
+        .iter()
+        .max_by(|a, b| a.partial_cmp(b).unwrap())
+        .unwrap();
 
     let mean_delta: f32 = delta_means.iter().sum::<f32>() / delta_means.len() as f32;
     let median_delta: f32 = delta_medians.iter().sum::<f32>() / delta_medians.len() as f32;
@@ -234,7 +265,10 @@ fn main() {
     println!("DELTA COMPRESSION (CLOSED-LOOP FEEDBACK) - VARIOUS STEP SIZES");
     println!("----------------------------------------------------------------------");
     println!();
-    println!("{:<12} {:<18} {:<24} {:<14}", "Step", "Mean Abs Error", "Attn Score Perturb", "Clips");
+    println!(
+        "{:<12} {:<18} {:<24} {:<14}",
+        "Step", "Mean Abs Error", "Attn Score Perturb", "Clips"
+    );
     println!("{}", "-".repeat(70));
 
     let step_values = [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25];
@@ -255,7 +289,10 @@ fn main() {
         let avg_attn = total_attn / 3.0;
         let avg_clips = total_clips / 3;
 
-        println!("{:<12.4} {:<18.8} {:<24.8} {:<14}", step, avg_mae, avg_attn, avg_clips);
+        println!(
+            "{:<12.4} {:<18.8} {:<24.8} {:<14}",
+            step, avg_mae, avg_attn, avg_clips
+        );
     }
 
     let bytes_f32 = n_positions as f64 * head_dim as f64 * 4.0;
@@ -270,11 +307,20 @@ fn main() {
     println!("Sequence length: {} positions", n_positions);
     println!("  FP32 (baseline): {:>10.2} MB", bytes_f32 / 1_000_000.0);
     println!("  FP16:            {:>10.2} MB", bytes_f16 / 1_000_000.0);
-    println!("  Delta (int8):    {:>10.2} MB", bytes_delta_i8 / 1_000_000.0);
+    println!(
+        "  Delta (int8):    {:>10.2} MB",
+        bytes_delta_i8 / 1_000_000.0
+    );
     println!();
     println!("Savings vs FP32:");
-    println!("  FP16:  {:.1}% reduction", (1.0 - bytes_f16 / bytes_f32) * 100.0);
-    println!("  Delta: {:.1}% reduction", (1.0 - bytes_delta_i8 / bytes_f32) * 100.0);
+    println!(
+        "  FP16:  {:.1}% reduction",
+        (1.0 - bytes_f16 / bytes_f32) * 100.0
+    );
+    println!(
+        "  Delta: {:.1}% reduction",
+        (1.0 - bytes_delta_i8 / bytes_f32) * 100.0
+    );
 
     let total_kv_f32 = bytes_f32 * n_layers as f64 * n_heads as f64 * 2.0;
     let total_kv_delta = bytes_delta_i8 * n_layers as f64 * n_heads as f64 * 2.0;
@@ -295,9 +341,15 @@ fn main() {
     println!("======================================================================");
     println!();
     println!("Key findings:");
-    println!("1. Temporal correlation is HIGH (mean cosine sim: {:.4})", mean_corr);
+    println!(
+        "1. Temporal correlation is HIGH (mean cosine sim: {:.4})",
+        mean_corr
+    );
     println!("   Consecutive K vectors are very similar during coherent generation.");
-    println!("2. Delta magnitudes are small (median: {:.6}, P99: {:.6})", median_delta, p99_delta);
+    println!(
+        "2. Delta magnitudes are small (median: {:.6}, P99: {:.6})",
+        median_delta, p99_delta
+    );
     println!("   Most deltas fit comfortably in int8 range with reasonable step size.");
     println!("3. Closed-loop feedback keeps error bounded per step (<= step/2)");
     println!("   Does NOT accumulate like periodic anchors.");

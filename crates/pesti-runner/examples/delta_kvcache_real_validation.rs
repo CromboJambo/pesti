@@ -77,10 +77,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let gen_time = t1.elapsed().as_secs_f64();
 
-    println!("Generated {} tokens in {:.3}s ({:.2} tok/s)", generated.len(), gen_time, generated.len() as f64 / gen_time);
+    println!(
+        "Generated {} tokens in {:.3}s ({:.2} tok/s)",
+        generated.len(),
+        gen_time,
+        generated.len() as f64 / gen_time
+    );
 
     let decoded = tokenizer.decode(&generated)?;
-    println!("\nOutput (first 200 chars): {}", &decoded[..std::cmp::min(200, decoded.len())]);
+    println!(
+        "\nOutput (first 200 chars): {}",
+        &decoded[..std::cmp::min(200, decoded.len())]
+    );
 
     // Extract KV cache data from delta caches
     let total_positions = prompt_tokens.len() + generated.len();
@@ -88,7 +96,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("======================================================================");
     println!("EXTRACTING REAL KV CACHE DATA (from delta-encoded caches)");
     println!("======================================================================");
-    println!("Total positions: {} (prompt: {}, generated: {})", total_positions, prompt_tokens.len(), generated.len());
+    println!(
+        "Total positions: {} (prompt: {}, generated: {})",
+        total_positions,
+        prompt_tokens.len(),
+        generated.len()
+    );
 
     let n_layers = model.delta_kv_caches.len();
     if n_layers == 0 {
@@ -99,7 +112,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Analyze representative layers (first, quarter, half, three-quarter, last)
     let sample_layers: Vec<usize> = if n_layers >= 5 {
-        vec![0, n_layers / 4, n_layers / 2, 3 * n_layers / 4, n_layers - 1]
+        vec![
+            0,
+            n_layers / 4,
+            n_layers / 2,
+            3 * n_layers / 4,
+            n_layers - 1,
+        ]
     } else {
         (0..n_layers).collect()
     };
@@ -109,15 +128,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut total_clips = 0usize;
 
     for &layer_idx in &sample_layers {
-        let delta_cache = model.delta_kv_caches[layer_idx].as_ref().ok_or("No delta cache for layer")?;
+        let delta_cache = model.delta_kv_caches[layer_idx]
+            .as_ref()
+            .ok_or("No delta cache for layer")?;
         let seq_len = delta_cache.seq_len();
         let num_heads = model.layers[layer_idx].attention.num_kv_heads;
         let head_dim = model.layers[layer_idx].attention.head_dim;
 
         println!();
         println!("--- Layer {} ---", layer_idx);
-        println!("  Seq len: {}, Heads: {}, Head dim: {}", seq_len, num_heads, head_dim);
-        println!("  Total clips in this layer: {}", delta_cache.total_clipped());
+        println!(
+            "  Seq len: {}, Heads: {}, Head dim: {}",
+            seq_len, num_heads, head_dim
+        );
+        println!(
+            "  Total clips in this layer: {}",
+            delta_cache.total_clipped()
+        );
         total_clips += delta_cache.total_clipped();
 
         if seq_len < 2 {
@@ -140,7 +167,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Get reconstructed K vectors for all positions from delta cache
             let k_data = delta_cache.k_head_all_positions(head);
             if k_data.len() < seq_len * head_dim {
-                println!("  Head {}: insufficient data ({} expected, {} got)", head, seq_len * head_dim, k_data.len());
+                println!(
+                    "  Head {}: insufficient data ({} expected, {} got)",
+                    head,
+                    seq_len * head_dim,
+                    k_data.len()
+                );
                 continue;
             }
 
@@ -156,7 +188,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut total_corr = 0.0f32;
             let mut count = 0;
             for t in 1..seq_len {
-                let dot: f32 = k_vectors[t - 1].iter().zip(&k_vectors[t]).map(|(a, b)| a * b).sum();
+                let dot: f32 = k_vectors[t - 1]
+                    .iter()
+                    .zip(&k_vectors[t])
+                    .map(|(a, b)| a * b)
+                    .sum();
                 let norm_prev: f32 = k_vectors[t - 1].iter().map(|x| x * x).sum::<f32>().sqrt();
                 let norm_curr: f32 = k_vectors[t].iter().map(|x| x * x).sum::<f32>().sqrt();
                 if norm_prev > 1e-8 && norm_curr > 1e-8 {
@@ -164,7 +200,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     count += 1;
                 }
             }
-            let mean_corr = if count > 0 { total_corr / count as f32 } else { 0.0 };
+            let mean_corr = if count > 0 {
+                total_corr / count as f32
+            } else {
+                0.0
+            };
             all_corr_values.push(mean_corr);
 
             // Compute delta stats (absolute differences between consecutive positions)
@@ -187,7 +227,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 println!("  Head {}:", head);
                 println!("    Cosine sim (consecutive): {:.4}", mean_corr);
-                println!("    Delta stats: mean={:.6}, median={:.6}, p99={:.6}", mean_delta, median_delta, p99_delta);
+                println!(
+                    "    Delta stats: mean={:.6}, median={:.6}, p99={:.6}",
+                    mean_delta, median_delta, p99_delta
+                );
 
                 // Test delta compression at a few step sizes on the extracted data
                 for &step in &[0.01, 0.025, 0.05] {
@@ -208,16 +251,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         // Attention perturbation with a random query
                         let mut rng_state = 42u64 + head as u64;
                         let mut rand_f32 = || -> f32 {
-                            rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                            rng_state = rng_state
+                                .wrapping_mul(6364136223846793005)
+                                .wrapping_add(1442695040888963407);
                             ((rng_state >> 33) as f32) / (u64::MAX as f32)
                         };
-                        let query: Vec<f32> = (0..head_dim).map(|_| rand_f32() * 2.0 - 1.0).collect();
+                        let query: Vec<f32> =
+                            (0..head_dim).map(|_| rand_f32() * 2.0 - 1.0).collect();
                         let scale = 1.0 / (head_dim as f32).sqrt();
-                        let score_true: f32 = query.iter().zip(k_true.iter()).map(|(a, b)| a * b).sum::<f32>() * scale;
-                        let score_recon: f32 = query.iter().zip(k_recon.iter()).map(|(a, b)| a * b).sum::<f32>() * scale;
+                        let score_true: f32 = query
+                            .iter()
+                            .zip(k_true.iter())
+                            .map(|(a, b)| a * b)
+                            .sum::<f32>()
+                            * scale;
+                        let score_recon: f32 = query
+                            .iter()
+                            .zip(k_recon.iter())
+                            .map(|(a, b)| a * b)
+                            .sum::<f32>()
+                            * scale;
                         let attn_perturb = (score_true - score_recon).abs();
 
-                        println!("    step={:<6}: MAE={:.8}, attn_perturb={:.8}, clips={}", step, mae, attn_perturb, test_cache.total_clipped());
+                        println!(
+                            "    step={:<6}: MAE={:.8}, attn_perturb={:.8}, clips={}",
+                            step,
+                            mae,
+                            attn_perturb,
+                            test_cache.total_clipped()
+                        );
                     }
                 }
             }
@@ -229,20 +291,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mean_corr = all_corr_values.iter().sum::<f32>() / all_corr_values.len() as f32;
         println!();
         println!("======================================================================");
-        println!("SUMMARY ({} sampled heads across {} layers)", all_corr_values.len(), sample_layers.len());
+        println!(
+            "SUMMARY ({} sampled heads across {} layers)",
+            all_corr_values.len(),
+            sample_layers.len()
+        );
         println!("======================================================================");
         println!("Mean consecutive cosine similarity: {:.4}", mean_corr);
         if !all_mean_deltas.is_empty() {
             let mean_delta = all_mean_deltas.iter().sum::<f32>() / all_mean_deltas.len() as f32;
             println!("Mean absolute delta (per dim): {:.6}", mean_delta);
         }
-        println!("Total clipped deltas across sampled layers: {}", total_clips);
+        println!(
+            "Total clipped deltas across sampled layers: {}",
+            total_clips
+        );
     }
 
     // Memory comparison
     let avg_head_dim = 64; // Qwen2.5-0.5B default
     let avg_heads = if !model.layers.is_empty() {
-        model.layers.iter().map(|l| l.attention.num_kv_heads).sum::<usize>() / model.layers.len()
+        model
+            .layers
+            .iter()
+            .map(|l| l.attention.num_kv_heads)
+            .sum::<usize>()
+            / model.layers.len()
     } else {
         1
     };
@@ -253,12 +327,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!();
     println!("======================================================================");
-    println!("MEMORY COMPARISON (real model, {} positions)", total_positions);
+    println!(
+        "MEMORY COMPARISON (real model, {} positions)",
+        total_positions
+    );
     println!("======================================================================");
     println!("Full KV cache (all layers, all heads, K+V):");
     println!("  FP32:  {:>10.2} MB", total_kv_f32 / 1_000_000.0);
     println!("  Delta: {:>10.2} MB", total_kv_delta / 1_000_000.0);
-    println!("  Savings: {:.1}% ({:.2} MB)", (1.0 - total_kv_delta / total_kv_f32) * 100.0, (total_kv_f32 - total_kv_delta) / 1_000_000.0);
+    println!(
+        "  Savings: {:.1}% ({:.2} MB)",
+        (1.0 - total_kv_delta / total_kv_f32) * 100.0,
+        (total_kv_f32 - total_kv_delta) / 1_000_000.0
+    );
 
     println!();
     println!("======================================================================");

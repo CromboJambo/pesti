@@ -5,8 +5,8 @@
 //!
 //! Usage: cargo run --package pesti-runner --example delta_route_c_validation --features cuda
 
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::hash::{Hasher, Hash};
 
 #[cfg(feature = "cuda")]
 
@@ -31,7 +31,7 @@ fn naive_attention_reference(
     for pos in 1..seq_len {
         for i in 0..head_dim {
             let delta_idx = (pos - 1) * head_dim + i;
-            k_all[pos][i] = k_all[pos-1][i] + (k_deltas[delta_idx] as f32) * k_step;
+            k_all[pos][i] = k_all[pos - 1][i] + (k_deltas[delta_idx] as f32) * k_step;
         }
     }
 
@@ -43,7 +43,7 @@ fn naive_attention_reference(
     for pos in 1..seq_len {
         for i in 0..head_dim {
             let delta_idx = (pos - 1) * head_dim + i;
-            v_all[pos][i] = v_all[pos-1][i] + (v_deltas[delta_idx] as f32) * v_step;
+            v_all[pos][i] = v_all[pos - 1][i] + (v_deltas[delta_idx] as f32) * v_step;
         }
     }
 
@@ -61,7 +61,9 @@ fn naive_attention_reference(
     let max_score = scores.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
     let mut exps: Vec<f32> = scores.iter().map(|&s| (s - max_score).exp()).collect();
     let total: f32 = exps.iter().sum();
-    for e in exps.iter_mut() { *e /= total; }
+    for e in exps.iter_mut() {
+        *e /= total;
+    }
 
     // Weighted V sum
     let mut output = vec![0.0f32; head_dim];
@@ -74,11 +76,11 @@ fn naive_attention_reference(
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use cudarc::driver::CudaContext;
     use pesti_runner::kernel::delta_kvcache::{DeltaKvCache, DeltaQuantizer};
     use pesti_runner::kernel::device_buf::DeviceBuffer;
     use pesti_runner::kernel::fused_decode_attention_delta::build_delta_fused_decode_attention_kernel;
     use pesti_runner::kernel::memory::CudaMemoryBackend;
-    use cudarc::driver::CudaContext;
 
     println!("=== Route C: Delta Attention PTX Kernel Validation ===\n");
 
@@ -91,7 +93,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
 
     for (head_dim, seq_len, label) in configs {
-        println!("--- {} (head_dim={}, seq_len={}) ---", label, head_dim, seq_len);
+        println!(
+            "--- {} (head_dim={}, seq_len={}) ---",
+            label, head_dim, seq_len
+        );
 
         // Generate test data: smooth RoPE-like K and V sequences
         let k_data = generate_smooth_sequence(head_dim, seq_len, 0.1);
@@ -100,9 +105,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // Quantize to delta format
         let scale = 1.0 / (head_dim as f32).sqrt();
-        let k_step = DeltaQuantizer::step_size_prevent_clipping(
-            head_dim, 1.5, 2.0, seq_len, 8.0,
-        ).unwrap_or(0.01);
+        let k_step = DeltaQuantizer::step_size_prevent_clipping(head_dim, 1.5, 2.0, seq_len, 8.0)
+            .unwrap_or(0.01);
         let v_step = k_step;
 
         let mut delta_cache = DeltaKvCache::new(1, head_dim, seq_len, k_step, v_step);
@@ -121,14 +125,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // === CPU Reference Implementation ===
         let ref_output = cpu_reference_attention(
-            &q, &k_base, &v_base, &k_deltas, &v_deltas,
-            k_step, v_step, scale, seq_len, head_dim,
+            &q, &k_base, &v_base, &k_deltas, &v_deltas, k_step, v_step, scale, seq_len, head_dim,
         );
-        
+
         // Cross-validate: naive full-attention vs delta-based reference
         let naive_ref = naive_attention_reference(
-            &q, &k_base, &v_base, &k_deltas, &v_deltas,
-            k_step, v_step, scale, seq_len, head_dim,
+            &q, &k_base, &v_base, &k_deltas, &v_deltas, k_step, v_step, scale, seq_len, head_dim,
         );
         if head_dim == 64 && seq_len == 8 {
             let (naive_l2, _) = compare_vectors(&ref_output, &naive_ref);
@@ -138,8 +140,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // === GPU Kernel Execution ===
         let gpu_output = run_gpu_kernel(
-            &q, &k_base, &v_base, &k_deltas, &v_deltas,
-            k_step, v_step, scale, seq_len, head_dim,
+            &q, &k_base, &v_base, &k_deltas, &v_deltas, k_step, v_step, scale, seq_len, head_dim,
         )?;
 
         // Debug for tiny config
@@ -154,11 +155,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // === Compare ===
         let (l2_error, max_abs_diff) = compare_vectors(&ref_output, &gpu_output);
         let ref_norm: f32 = ref_output.iter().map(|x| x * x).sum::<f32>().sqrt();
-        let rel_error = if ref_norm > 0.0 { l2_error / ref_norm } else { 0.0 };
+        let rel_error = if ref_norm > 0.0 {
+            l2_error / ref_norm
+        } else {
+            0.0
+        };
 
         println!("  L2 error (ref vs GPU): {:.10}", l2_error);
         println!("  Max abs diff:          {:.10}", max_abs_diff);
-        println!("  Relative L2 error:     {:.8} ({:.6}%)", rel_error, rel_error * 100.0);
+        println!(
+            "  Relative L2 error:     {:.8} ({:.6}%)",
+            rel_error,
+            rel_error * 100.0
+        );
 
         if rel_error < 0.001 {
             println!("  ✅ PASS — relative error < 0.1%");
@@ -253,8 +262,8 @@ fn run_gpu_kernel(
     seq_len: usize,
     head_dim: usize,
 ) -> Result<Vec<f32>, Box<dyn std::error::Error>> {
-    use pesti_runner::kernel::fused_decode_attention_delta::build_delta_fused_decode_attention_kernel;
     use cudarc::driver::{CudaContext, CudaStream, DevicePtr, DevicePtrMut};
+    use pesti_runner::kernel::fused_decode_attention_delta::build_delta_fused_decode_attention_kernel;
 
     let context = CudaContext::new(0)?;
     let stream = context.default_stream();
@@ -301,7 +310,7 @@ fn run_gpu_kernel(
 
     // Synchronize and read back
     stream.synchronize()?;
-    
+
     let mut output = vec![0.0f32; head_dim];
     stream.memcpy_dtoh(&out_dev, &mut output)?;
 

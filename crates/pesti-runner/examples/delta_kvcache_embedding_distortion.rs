@@ -87,7 +87,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &mut rand::rngs::StdRng::seed_from_u64(42),
         &[0],
         |pos, hidden| {
-            if pos >= prompt_tokens.len() { // Only capture generated tokens
+            if pos >= prompt_tokens.len() {
+                // Only capture generated tokens
                 ref_hidden_states.push(hidden.to_vec());
             }
         },
@@ -96,8 +97,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ref_text = tokenizer.decode(&ref_tokens)?;
     println!("Generated {} tokens in {:.2}s", ref_tokens.len(), ref_time);
     println!("Reference: \"{}\"", truncate(&ref_text, 200));
-    println!("Captured {} hidden states (dim={})", 
-             ref_hidden_states.len(), ref_hidden_states.first().map(|v| v.len()).unwrap_or(0));
+    println!(
+        "Captured {} hidden states (dim={})",
+        ref_hidden_states.len(),
+        ref_hidden_states.first().map(|v| v.len()).unwrap_or(0)
+    );
     println!();
 
     // --- Test each compression level ---
@@ -126,14 +130,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let comp_text = tokenizer.decode(&comp_tokens)?;
 
         // Token-level comparison
-        let common = ref_tokens.iter().zip(comp_tokens.iter())
-            .take_while(|(a, b)| a == b).count();
+        let common = ref_tokens
+            .iter()
+            .zip(comp_tokens.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
         let token_sim = common as f32 / max(ref_tokens.len(), comp_tokens.len()).max(1) as f32;
 
         // Compare hidden states
         let (cos_sim, l2_dist) = compare_hidden_states(&ref_hidden_states, &comp_hidden_states);
 
-        println!("  Tokens: {} in {:.2}s (prefix match: {:.1}%)", comp_tokens.len(), comp_time, token_sim * 100.0);
+        println!(
+            "  Tokens: {} in {:.2}s (prefix match: {:.1}%)",
+            comp_tokens.len(),
+            comp_time,
+            token_sim * 100.0
+        );
         println!("  Hidden state cosine similarity: {:.6}", cos_sim);
         println!("  Hidden state L2 distance: {:.6}", l2_dist);
         println!("  Output: \"{}\"", truncate(&comp_text, 150));
@@ -164,13 +176,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gtd_time = t3.elapsed().as_secs_f64();
     let gtd_text = tokenizer.decode(&gtd_tokens)?;
 
-    let gtd_common = ref_tokens.iter().zip(gtd_tokens.iter())
-        .take_while(|(a, b)| a == b).count();
+    let gtd_common = ref_tokens
+        .iter()
+        .zip(gtd_tokens.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
     let gtd_token_sim = gtd_common as f32 / max(ref_tokens.len(), gtd_tokens.len()).max(1) as f32;
 
     let (gtd_cos_sim, gtd_l2_dist) = compare_hidden_states(&ref_hidden_states, &gtd_hidden_states);
 
-    println!("  Tokens: {} in {:.2}s (prefix match: {:.1}%)", gtd_tokens.len(), gtd_time, gtd_token_sim * 100.0);
+    println!(
+        "  Tokens: {} in {:.2}s (prefix match: {:.1}%)",
+        gtd_tokens.len(),
+        gtd_time,
+        gtd_token_sim * 100.0
+    );
     println!("  Hidden state cosine similarity: {:.6}", gtd_cos_sim);
     println!("  Hidden state L2 distance: {:.6}", gtd_l2_dist);
     println!("  Output: \"{}\"", truncate(&gtd_text, 150));
@@ -180,25 +200,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("======================================================================");
     println!("SUMMARY: Embedding Distortion vs Compression Level");
     println!("======================================================================");
-    println!("{:<12} {:<12} {:<18} {:<16}", "Mode", "Token Sim", "Hidden Cos Sim", "Hidden L2 Dist");
+    println!(
+        "{:<12} {:<12} {:<18} {:<16}",
+        "Mode", "Token Sim", "Hidden Cos Sim", "Hidden L2 Dist"
+    );
     println!("{}", "-".repeat(60));
-    
+
     // Reference row
-    println!("{:<12} {:<12} {:<18} {:<16}", "ref (0.001)", "100.0%", "1.000000", "0.000000");
-    
+    println!(
+        "{:<12} {:<12} {:<18} {:<16}",
+        "ref (0.001)", "100.0%", "1.000000", "0.000000"
+    );
+
     for &(step, token_sim, cos_sim, l2_dist) in &results {
-        println!("{:<12} {:<12} {:<18} {:<16}", 
-                 format!("uniform {}", step),
-                 format!("{:.1}%", token_sim * 100.0),
-                 format!("{:.6}", cos_sim),
-                 format!("{:.6}", l2_dist));
+        println!(
+            "{:<12} {:<12} {:<18} {:<16}",
+            format!("uniform {}", step),
+            format!("{:.1}%", token_sim * 100.0),
+            format!("{:.6}", cos_sim),
+            format!("{:.6}", l2_dist)
+        );
     }
-    
-    println!("{:<12} {:<12} {:<18} {:<16}", 
-             "GTD 0.02",
-             format!("{:.1}%", gtd_token_sim * 100.0),
-             format!("{:.6}", gtd_cos_sim),
-             format!("{:.6}", gtd_l2_dist));
+
+    println!(
+        "{:<12} {:<12} {:<18} {:<16}",
+        "GTD 0.02",
+        format!("{:.1}%", gtd_token_sim * 100.0),
+        format!("{:.6}", gtd_cos_sim),
+        format!("{:.6}", gtd_l2_dist)
+    );
 
     println!();
     println!("======================================================================");
@@ -219,10 +249,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Compare two sequences of hidden states.
-fn compare_hidden_states(
-    ref_states: &[Vec<f32>],
-    comp_states: &[Vec<f32>],
-) -> (f32, f32) {
+fn compare_hidden_states(ref_states: &[Vec<f32>], comp_states: &[Vec<f32>]) -> (f32, f32) {
     let n = ref_states.len().min(comp_states.len());
     if n == 0 {
         return (1.0, 0.0);
@@ -235,28 +262,43 @@ fn compare_hidden_states(
     for i in 0..n {
         let ref_vec = &ref_states[i];
         let comp_vec = &comp_states[i];
-        
+
         if ref_vec.len() != comp_vec.len() || ref_vec.is_empty() {
             continue;
         }
 
         // Cosine similarity
-        let dot: f64 = ref_vec.iter().zip(comp_vec.iter())
-            .map(|(a, b)| (*a as f64) * (*b as f64)).sum();
-        let ref_norm: f64 = ref_vec.iter().map(|v| (*v as f64).powi(2)).sum::<f64>().sqrt();
-        let comp_norm: f64 = comp_vec.iter().map(|v| (*v as f64).powi(2)).sum::<f64>().sqrt();
-        
+        let dot: f64 = ref_vec
+            .iter()
+            .zip(comp_vec.iter())
+            .map(|(a, b)| (*a as f64) * (*b as f64))
+            .sum();
+        let ref_norm: f64 = ref_vec
+            .iter()
+            .map(|v| (*v as f64).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let comp_norm: f64 = comp_vec
+            .iter()
+            .map(|v| (*v as f64).powi(2))
+            .sum::<f64>()
+            .sqrt();
+
         if ref_norm > 1e-10 && comp_norm > 1e-10 {
             total_cos_sim += dot / (ref_norm * comp_norm);
             count += 1;
         }
 
         // L2 distance
-        let l2: f64 = ref_vec.iter().zip(comp_vec.iter())
+        let l2: f64 = ref_vec
+            .iter()
+            .zip(comp_vec.iter())
             .map(|(a, b)| {
                 let d = (*a as f64) - (*b as f64);
                 d * d
-            }).sum::<f64>().sqrt();
+            })
+            .sum::<f64>()
+            .sqrt();
         total_l2_dist += l2;
     }
 
@@ -264,7 +306,10 @@ fn compare_hidden_states(
         return (1.0, 0.0);
     }
 
-    ((total_cos_sim / count as f64) as f32, (total_l2_dist / n as f64) as f32)
+    (
+        (total_cos_sim / count as f64) as f32,
+        (total_l2_dist / n as f64) as f32,
+    )
 }
 
 fn truncate(s: &str, max_len: usize) -> String {

@@ -29,10 +29,11 @@ fn main() {
     {
         use pesti_runner::kernel::cuda_bridge::get_bridge;
         let bridge = get_bridge();
-        
+
         // Build and attach fused decode attention kernel using bridge's context/stream
         match pesti_runner::kernel::fused_decode_attention::build_fused_decode_attention_kernel(
-            bridge.context().clone(), bridge.stream().clone()
+            bridge.context().clone(),
+            bridge.stream().clone(),
         ) {
             Ok(kernel) => {
                 model.set_fused_decode_kernel(kernel);
@@ -42,11 +43,14 @@ fn main() {
                 eprintln!("Warning: Failed to create fused decode kernel: {}", e);
             }
         }
-        
+
         // Build and attach GPU RoPE kernel (eliminates CPU RoPE fallback)
         match pesti_runner::kernel::rope::CudaRopeKernelBuilder::new(
-            bridge.context().clone(), bridge.stream().clone()
-        ).build() {
+            bridge.context().clone(),
+            bridge.stream().clone(),
+        )
+        .build()
+        {
             Ok(rope_kernel) => {
                 model.set_rope_kernel(std::sync::Arc::new(rope_kernel));
                 println!("Attached CUDA RoPE kernel");
