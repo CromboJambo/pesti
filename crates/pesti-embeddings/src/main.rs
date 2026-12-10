@@ -72,7 +72,7 @@ fn main() -> Result<()> {
                 max_seq_len: 512,
             };
 
-            let embedder = Embedder::load_with_config(&config)?;
+            let mut embedder = Embedder::load_with_config(&config)?;
             let embedding = embedder.embed(&text)?;
 
             println!("Embedding dimension: {}", embedding.len());
@@ -84,7 +84,7 @@ fn main() -> Result<()> {
             text1,
             text2,
         } => {
-            let embedder = Embedder::load(&model)?;
+            let mut embedder = Embedder::load(&model)?;
             let emb1 = embedder.embed(&text1)?;
             let emb2 = embedder.embed(&text2)?;
 
@@ -97,7 +97,7 @@ fn main() -> Result<()> {
             input,
             output,
         } => {
-            let embedder = Embedder::load(&model)?;
+            let mut embedder = Embedder::load(&model)?;
 
             let content = std::fs::read_to_string(input)?;
             let texts: Vec<&str> = content.lines().collect();

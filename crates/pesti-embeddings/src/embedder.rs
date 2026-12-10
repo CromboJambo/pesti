@@ -133,7 +133,7 @@ impl Embedder {
     }
 
     /// Embed a single text string.
-    pub fn embed(&self, text: &str) -> Result<Vec<f32>> {
+    pub fn embed(&mut self, text: &str) -> Result<Vec<f32>> {
         let token_ids = self
             .tokenizer
             .encode(text)
@@ -151,44 +151,25 @@ impl Embedder {
 
         // Embed each token using the model's learned token embeddings
         let seq_len = truncated.len();
-        let mut hidden_states = Vec::with_capacity(seq_len * self.embed_dim);
+        let mut token_states: Vec<Vec<f32>> = Vec::with_capacity(seq_len);
         for (pos, &token_id) in truncated.iter().enumerate() {
             let embedding = self
                 .model
                 .embed(token_id, pos)
                 .map_err(|e| anyhow!("Failed to embed token {}: {}", token_id, e))?;
-            hidden_states.extend(embedding);
+            token_states.push(embedding);
         }
 
-        // Pass through all transformer layers using layer.forward().
+        // Pass through all transformer layers using forward_batch().
         // pesti-runner's attention is already full (non-causal) attention,
         // which is correct for embedding models that need bidirectional context.
-        let mut output = hidden_states;
-        for layer in self.model.layers.iter() {
-            output = layer.forward(&output, 1, seq_len, 0);
+        let mut current = token_states;
+        for layer in self.model.layers.iter_mut() {
+            current = layer.forward_batch(&current);
         }
 
-        // Reshape to [seq_len, embed_dim] for pooling
-        let mut token_embeddings = Vec::with_capacity(seq_len);
-        for i in 0..seq_len {
-            let row_start = i * self.embed_dim;
-            let row_end = row_start + self.embed_dim;
-            if row_end > output.len() {
-                return Err(anyhow!(
-                    "Output too short: expected {} elements, got {}",
-                    seq_len * self.embed_dim,
-                    output.len()
-                ));
-            }
-            let mut row = Vec::with_capacity(self.embed_dim);
-            for j in row_start..row_end {
-                row.push(output[j]);
-            }
-            token_embeddings.push(row);
-        }
-
-        // Apply pooling strategy
-        let pooled = pool(&token_embeddings, self.config.pooling);
+        // Apply pooling strategy directly on per-token embeddings
+        let pooled = pool(&current, self.config.pooling);
 
         // Optionally normalize
         if self.config.normalize {
@@ -199,7 +180,7 @@ impl Embedder {
     }
 
     /// Embed multiple texts in a batch.
-    pub fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
+    pub fn embed_batch(&mut self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
         let mut embeddings = Vec::with_capacity(texts.len());
         for text in texts {
             embeddings.push(self.embed(text)?);
