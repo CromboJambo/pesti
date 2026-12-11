@@ -126,7 +126,8 @@ impl SpectralProfiler {
         // Compute A·Aᵀ (symmetric, positive semi-definite)
         // For softmax attention rows sum to 1, so A is row-stochastic.
         // A·Aᵀ eigenvalues tell us about the "spread" of attention patterns.
-        let a_at = &a_f64 * &a_f64.t();
+        // NOTE: must be .dot() — ndarray's `*` is elementwise (Hadamard), not matrix product.
+        let a_at = a_f64.dot(&a_f64.t());
 
         // Compute top-k eigenvalues using randomized SVD
         let top_eigenvalues = self.randomized_top_k_eigenvalues(&a_at);
@@ -206,21 +207,21 @@ impl SpectralProfiler {
             (-2.0_f64 * u1.ln()).sqrt() * (2.0_f64 * std::f64::consts::PI * u2).cos()
         });
 
-        // Y = A · Ω
-        let mut y = a * &omega;
+        // Y = A · Ω  (n×l; matrix product via .dot(), not elementwise `*`)
+        let mut y = a.dot(&omega);
 
         // Power iterations for better approximation of dominant subspace
         for _ in 0..self.power_iter {
             // Y = A · (Aᵀ · Y)  [for symmetric A, this amplifies large eigenvalues]
-            let at_y = &a.t() * &y;
-            y = a * &at_y;
+            let at_y = a.t().dot(&y);
+            y = a.dot(&at_y);
         }
 
         // QR decomposition of Y to get orthonormal basis Q
         let q = self.qr_orthonormalize(&y);
 
         // B = Qᵀ · A · Q  (small l×l matrix)
-        let b = &q.t() * a * &q;
+        let b = q.t().dot(a).dot(&q);
 
         // Full eigendecomposition of small matrix B
         let eigenvalues = self.symmetric_eigenvalues(&b);
