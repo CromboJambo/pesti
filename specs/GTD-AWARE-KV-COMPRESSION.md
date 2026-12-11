@@ -1,7 +1,7 @@
 # GTD-Aware KV Cache Compression — Geometric Quantization from Local Metric
 
 **Date:** December 6, 2026
-**Status:** Draft
+**Status:** Draft (rev 2026-12-10 — allocation claim corrected; see Theoretical Foundation)
 **Priority:** P2 (Quality Improvement)
 **North Star:** Quantize in the geometry of the data, not the geometry of the coordinates. The local metric tensor tells us which directions matter — spend bits where the manifold is expensive.
 
@@ -20,16 +20,22 @@ G_x ≈ (1 / (c_K · h²)) · Σ_i w_i · δ_i ⊗ δ_i    where δ_i = y_i - x,
 For KV cache compression:
 - Each delta δ_t = v[t] - v[t-1] is a displacement on the embedding manifold
 - The diagonal M_ii = (1/n) Σ_t δ_t[i]² gives per-direction variance
-- Dimensions with high M_ii are "expensive" directions — quantization error there hurts more
-- **Key insight**: uniform step δ wastes bits on low-variance dimensions and under-allocates to high-variance ones
+- Dimensions with high M_ii move more under natural dynamics. Whether quantization error there is *more damaging* is a hypothesis, not a fact — variance ≠ sensitivity (see correction below)
+- **Key insight**: uniform step δ ignores per-dimension scale; high-variance dimensions risk clipping while low-variance dimensions waste range
 
-**Optimal allocation** (under fixed total bit budget): set per-dimension step proportional to standard deviation:
+**What std-proportional steps actually do** (corrected 2026-12-10): set per-dimension *range* proportional to standard deviation:
 
 ```
 δ_i = c · sqrt(M_ii)    where c is chosen to meet target compression ratio
 ```
 
-This minimizes mean squared reconstruction error subject to fixed codebook size (classical rate-distortion result for Gaussian sources).
+At fixed bitwidth this is **range scaling, not bit allocation**: it prevents clipping in high-variance dimensions and equalizes relative resolution, but it does NOT give important dimensions more bits. Under no-clipping conditions the per-dimension MSE is δ_i²/12 regardless of σ_i. The classical rate-distortion "optimal allocation" result applies to *variable-rate* quantization: for a fixed total bit budget with approximately independent Gaussian dimensions and sensitivity weights s_i, the high-rate optimal bit allocation is water-filling
+
+```
+b_i = b_avg + (1/2) · log2( s_i · σ_i² / geometric_mean(s·σ²) )
+```
+
+where s_i is task sensitivity. What s_i should be — displacement variance, inverse variance, or an independent sensitivity geometry — is the open research question. Prior art: KVQuant (NeurIPS 2024) uses diagonal Fisher information for sensitivity-weighted non-uniform KV quantization; our question is whether displacement geometry predicts, approximates, supplements, or improves on that. See `LEARNED-RETENTION-FROM-DECAY.md` for the experimental design.
 
 ## Current State
 
@@ -45,7 +51,7 @@ Uniform quantization assumes all dimensions are equally important. In reality:
 - Others are relatively stable (low variance)
 - Quantizing both with the same step wastes precision where it matters and over-allocates where it doesn't
 
-**Hypothesis**: Metric-aware per-dimension steps will improve quality at fixed compression ratio by allocating bits according to local geometry.
+**Hypothesis (restated)**: metric-aware per-dimension *range* scaling improves quality at fixed compression ratio by preventing clipping in high-variance dimensions and equalizing relative resolution. True bit-allocation gains require sensitivity-weighted rates — an open question, not a premise.
 
 ## Architecture
 
@@ -177,23 +183,27 @@ With per-dimension step δ_i:
 |K̂[t][i] - K[t][i]| ≤ δ_i / 2    for each dimension i
 ```
 
-### Total MSE Comparison
+### Total MSE Comparison (corrected 2026-12-10)
 
-**Uniform steps** (δ for all dims):
+**Uniform steps** (δ for all dims, no clipping):
 ```
 MSE_uniform = D · (δ²/12)
 ```
 
-**Per-dimension steps** (δ_i = c·σ_i, where σ_i = sqrt(M_ii)):
+**Per-dimension steps** (δ_i = c·σ_i, where σ_i = sqrt(M_ii)), constrained to the same average step mean(δ_i) = δ:
 ```
-MSE_perdim = Σ_i (δ_i²/12) = (c²/12) · Σ_i σ_i² = (c²/12) · D · mean(σ²)
+MSE_perdim = Σ_i (δ_i²/12) = (c²/12) · Σ_i σ_i²
+           = MSE_uniform · mean(σ²)/mean(σ)²
+           = MSE_uniform · (1 + CV(σ)²)
 ```
 
-With the constraint that mean(δ_i) = δ (same average step):
-- Uniform: MSE = D·δ²/12
-- Per-dim: MSE = (D/12) · E[σ²] · (E[δ]/E[σ])²
+So at fixed bitwidth with no clipping, std-proportional steps do NOT reduce total MSE — they *increase* it by (1 + CV(σ)²). The earlier "~12% reduction" claim was directionally wrong.
 
-For non-uniform variance (which is the case in practice), per-dimension allocation reduces MSE by a factor related to the coefficient of variation of σ_i. If CV(σ) = 0.5 (moderate variation), expected MSE reduction is ~12%.
+The real benefits of std-proportional range scaling at fixed bitwidth:
+- **Clipping avoidance**: high-variance dims stay within the ±127·δ_i representable range instead of clamping; clipping error is unbounded and dominates MSE when it occurs
+- **Relative-resolution equalization**: per-dimension quantization noise scales with that dimension's signal scale
+
+Whether these benefits outweigh the MSE increase is empirical — Phase 1 must measure perplexity delta and top-1 agreement, not MSE alone. Genuine bit-allocation gains require variable-rate / sensitivity-weighted schemes (see Theoretical Foundation).
 
 ### Attention Score Perturbation
 
@@ -201,7 +211,7 @@ For non-uniform variance (which is the case in practice), per-dimension allocati
 |score(q, K̂) - score(q, K)| ≤ s · Σ_i |q[i]| · δ_i/2
 ```
 
-With per-dimension steps aligned to variance, this bound is tighter in high-variance dimensions (where q[i] tends to be larger in magnitude for informative queries).
+**Hypothesis (unverified)**: q[i] tends to be larger in high-variance dimensions for informative queries, so variance-aligned steps could tighten the *effective* bound. Do not rely on this — measure query statistics against M_ii empirically in Phase 1 before claiming alignment.
 
 ## Implementation Phases
 
@@ -245,7 +255,9 @@ With per-dimension steps aligned to variance, this bound is tighter in high-vari
 
 **Deliverables**:
 - Extend `KvCacheCompress.lean` with per-dimension error bounds
-- Prove MSE optimality of variance-proportional allocation under fixed bit budget
+- Prove clipping/range bounds for variance-proportional steps at fixed bitwidth (the MSE-optimality claim is false as originally stated — see Theoretical Foundation correction)
+- Prove distortion-optimality of sensitivity-weighted allocation under an explicitly stated source model and bit budget (high-rate scalar quantization, water-filling)
+- Do NOT attempt to prove that displacement geometry predicts task sensitivity unconditionally; prove what follows from the calibration assumptions, test the rest
 - Connect to GTD Theorem 2 (curvature bias) for tighter bounds
 
 ## Parameter Selection
@@ -286,7 +298,8 @@ Per-dimension steps add minimal overhead:
 
 ## References
 
-- Puy & Rolet, "Geodesic Tensor Diffusion for Local Riemannian Metric Estimation," arXiv:2612.02345, Dec 2026
+- Levada, "Geodesic Diffusion Tensor for Estimation of the Local Riemannian Metric in Machine Learning," arXiv:2612.02345, Dec 2026 (author corrected 2026-12-10; reference implementation: github.com/alexandrelevada/GDTML)
+- KVQuant (NeurIPS 2024) — prior art: diagonal-Fisher sensitivity-weighted non-uniform KV quantization; independent baseline for the displacement-geometry experiments
 - `lean/KvCacheCompress.lean` — existing formalization with GTD connection section
 - `specs/KV-CACHE-COMPRESSION.md` — parent spec for temporal KV compression
 - `compression_results/phase0b_real_validation.json` — empirical baseline (uniform δ=0.05)
