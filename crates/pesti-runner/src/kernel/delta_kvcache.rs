@@ -41,6 +41,8 @@
 //! Memory per position per channel: 1 byte (i8) vs 4 bytes (f32) or 2 bytes (f16).
 //! Compression ratio: 4x vs f32, 2x vs f16, with a known error bound.
 
+use crate::kernel::decay_trace::DecayTracer;
+
 /// Delta quantizer with configurable step size.
 ///
 /// Quantizes a delta value to the nearest multiple of δ, represented as i8.
@@ -113,8 +115,10 @@ impl DeltaQuantizer {
 /// Per-dimension delta quantizer for GTD-aware compression.
 ///
 /// Uses per-dimension step sizes δ_i derived from the local metric tensor diagonal.
-/// Dimensions with higher variance get finer steps (more bits), low-variance dimensions
-/// get coarser steps (fewer bits). This minimizes MSE under fixed average bit budget.
+/// Dimensions with higher variance get finer steps, low-variance dimensions get
+/// coarser steps. NOTE: at fixed bitwidth this is *range scaling* (clipping
+/// avoidance + relative-resolution equalization), not MSE-optimal bit allocation —
+/// see specs/GTD-AWARE-KV-COMPRESSION.md §"What std-proportional steps actually do".
 #[derive(Debug, Clone)]
 pub struct PerDimQuantizer {
     /// Per-dimension step sizes. Length = head_dim * num_kv_heads.
@@ -151,17 +155,27 @@ impl PerDimQuantizer {
 
     /// Minimum step size (finest quantization).
     pub fn min_step(&self) -> f32 {
-        *self.steps.iter().min_by(|a, b| a.partial_cmp(b).unwrap()).unwrap_or(&0.0)
+        *self
+            .steps
+            .iter()
+            .min_by(|a, b| a.partial_cmp(b).unwrap())
+            .unwrap_or(&0.0)
     }
 
     /// Maximum step size (coarsest quantization).
     pub fn max_step(&self) -> f32 {
-        *self.steps.iter().max_by(|a, b| a.partial_cmp(b).unwrap()).unwrap_or(&0.0)
+        *self
+            .steps
+            .iter()
+            .max_by(|a, b| a.partial_cmp(b).unwrap())
+            .unwrap_or(&0.0)
     }
 
     /// Step size ratio (max/min). Indicates how non-uniform the allocation is.
     pub fn step_ratio(&self) -> f32 {
-        if self.min_step() < 1e-8 { return f32::INFINITY; }
+        if self.min_step() < 1e-8 {
+            return f32::INFINITY;
+        }
         self.max_step() / self.min_step()
     }
 
@@ -184,13 +198,21 @@ impl PerDimQuantizer {
     /// Quantize an entire delta vector.
     pub fn quantize(&self, deltas: &[f32]) -> Vec<(i8, f32, bool)> {
         assert_eq!(deltas.len(), self.steps.len(), "dimension mismatch");
-        deltas.iter().enumerate().map(|(i, &d)| self.quantize_dim(i, d)).collect()
+        deltas
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| self.quantize_dim(i, d))
+            .collect()
     }
 
     /// Dequantize an entire code vector.
     pub fn dequantize(&self, codes: &[i8]) -> Vec<f32> {
         assert_eq!(codes.len(), self.steps.len(), "dimension mismatch");
-        codes.iter().enumerate().map(|(i, &c)| self.dequantize_dim(i, c)).collect()
+        codes
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| self.dequantize_dim(i, c))
+            .collect()
     }
 
     /// Error bound after n steps from anchor in dimension i: n · δ_i/2.
@@ -288,8 +310,13 @@ impl MetricEstimator {
     /// Compute per-dimension quantization steps for a target average step size.
     ///
     /// Sets δ_i = c·√(M_ii) where c is chosen so that mean(δ_i) = target_avg_step.
-    /// This minimizes MSE under the constraint of fixed average bit budget
-    /// (classical rate-distortion result for Gaussian sources).
+    ///
+    /// NOTE (rev 2026-12-10): at fixed bitwidth this is *range scaling*, not bit
+    /// allocation — per-dim MSE is δ_i²/12 regardless of σ_i, so std-proportional
+    /// steps actually raise total MSE by (1 + CV(σ)²) absent clipping. The real
+    /// benefit is clipping avoidance and relative-resolution equalization; true
+    /// allocation needs task sensitivity under a bit budget (water-filling).
+    /// See specs/GTD-AWARE-KV-COMPRESSION.md §"What std-proportional steps actually do".
     ///
     /// Returns None if not yet warm or if moments are too small to be reliable.
     pub fn get_steps(&self, target_avg_step: f32) -> Option<Vec<f32>> {
@@ -299,14 +326,19 @@ impl MetricEstimator {
 
         let std_devs = self.std_devs();
         let mean_std: f32 = std_devs.iter().sum::<f32>() / std_devs.len() as f32;
-        
+
         // If all dimensions have near-zero variance, metric is unreliable
         if mean_std < 1e-8 {
             return None;
         }
 
         let scale = target_avg_step / mean_std;
-        Some(std_devs.into_iter().map(|s| (s * scale).max(1e-6)).collect())
+        Some(
+            std_devs
+                .into_iter()
+                .map(|s| (s * scale).max(1e-6))
+                .collect(),
+        )
     }
 
     /// Get the coefficient of variation of standard deviations.
@@ -314,10 +346,15 @@ impl MetricEstimator {
     /// and thus more potential benefit from per-dimension quantization.
     pub fn std_cv(&self) -> f32 {
         let std_devs = self.std_devs();
-        if std_devs.is_empty() { return 0.0; }
+        if std_devs.is_empty() {
+            return 0.0;
+        }
         let mean: f32 = std_devs.iter().sum::<f32>() / std_devs.len() as f32;
-        if mean < 1e-8 { return 0.0; }
-        let variance: f32 = std_devs.iter().map(|s| (s - mean).powi(2)).sum::<f32>() / std_devs.len() as f32;
+        if mean < 1e-8 {
+            return 0.0;
+        }
+        let variance: f32 =
+            std_devs.iter().map(|s| (s - mean).powi(2)).sum::<f32>() / std_devs.len() as f32;
         (variance.sqrt()) / mean
     }
 
@@ -368,7 +405,7 @@ pub struct DeltaKvCache {
     k_anchors: Vec<(usize, Vec<f32>)>,
     /// Full-precision V anchors at periodic positions. Layout: [(position, values)].
     v_anchors: Vec<(usize, Vec<f32>)>,
-    
+
     // GTD-Aware fields (optional)
     /// Per-dimension quantizer for K values (None = use uniform k_quantizer).
     k_perdim_quantizer: Option<PerDimQuantizer>,
@@ -380,6 +417,11 @@ pub struct DeltaKvCache {
     v_metric: MetricEstimator,
     /// How often to adapt per-dimension steps (in positions). 0 = never adapt.
     adapt_interval: usize,
+
+    // Decay-trace capture (Phase A of LEARNED-RETENTION-FROM-DECAY.md):
+    // snapshots the metric diagonals over time so the TAF tier can anchor
+    // corrections to the fast estimator. None = zero-cost, no tracing.
+    decay_tracer: Option<DecayTracer>,
 }
 
 impl DeltaKvCache {
@@ -422,7 +464,11 @@ impl DeltaKvCache {
             max_seq,
             clipped_k_deltas: 0,
             clipped_v_deltas: 0,
-            anchor_interval: if anchor_interval < 2 { usize::MAX } else { anchor_interval },
+            anchor_interval: if anchor_interval < 2 {
+                usize::MAX
+            } else {
+                anchor_interval
+            },
             k_anchors: Vec::new(),
             v_anchors: Vec::new(),
             k_perdim_quantizer: None,
@@ -430,6 +476,7 @@ impl DeltaKvCache {
             k_metric: MetricEstimator::new(channels),
             v_metric: MetricEstimator::new(channels),
             adapt_interval: 0,
+            decay_tracer: None,
         }
     }
 
@@ -444,6 +491,43 @@ impl DeltaKvCache {
         self.k_perdim_quantizer = Some(PerDimQuantizer::from_uniform(target_avg_step, channels));
         self.v_perdim_quantizer = Some(PerDimQuantizer::from_uniform(target_avg_step, channels));
         self.adapt_interval = adapt_interval;
+    }
+
+    /// Enable decay-trace capture (Phase A instrumentation for the TAF tier).
+    ///
+    /// Snapshots the K and V metric diagonals every `sample_interval` metric
+    /// updates, keeping at most `max_snapshots` per tensor in a ring buffer.
+    /// After decode, extract records via [`DeltaKvCache::decay_tracer`] and
+    /// export with `decay_trace::append_jsonl` (gym-compatible format).
+    pub fn enable_decay_tracing(&mut self, sample_interval: usize, max_snapshots: usize) {
+        self.decay_tracer = Some(DecayTracer::new(sample_interval, max_snapshots));
+    }
+
+    /// Borrow the decay tracer, if enabled.
+    pub fn decay_tracer(&self) -> Option<&DecayTracer> {
+        self.decay_tracer.as_ref()
+    }
+
+    /// Mutably borrow the decay tracer, if enabled.
+    pub fn decay_tracer_mut(&mut self) -> Option<&mut DecayTracer> {
+        self.decay_tracer.as_mut()
+    }
+
+    /// Snapshot metric diagonals into the decay tracer when enabled and the
+    /// update count lands on the sampling grid. Called from `append`.
+    fn trace_metrics(&mut self) {
+        let Some(tracer) = self.decay_tracer.as_mut() else {
+            return;
+        };
+        let count = self.k_metric.count();
+        if count == 0 || count % tracer.sample_interval() != 0 {
+            return;
+        }
+        // Clone first: keep the tracer borrow independent of the metric fields.
+        let k_moments = self.k_metric.moments().to_vec();
+        let v_moments = self.v_metric.moments().to_vec();
+        tracer.record("k", count, &k_moments);
+        tracer.record("v", count, &v_moments);
     }
 
     /// Get the K metric estimator (for diagnostics).
@@ -502,7 +586,14 @@ impl DeltaKvCache {
         };
         let k_step = DeltaQuantizer::step_size_for_bound(effective_steps, k_max_error);
         let v_step = DeltaQuantizer::step_size_for_bound(effective_steps, v_max_error);
-        Self::with_anchor_interval(num_kv_heads, head_dim, max_seq, k_step, v_step, anchor_interval)
+        Self::with_anchor_interval(
+            num_kv_heads,
+            head_dim,
+            max_seq,
+            k_step,
+            v_step,
+            anchor_interval,
+        )
     }
 
     /// Number of positions currently cached.
@@ -556,7 +647,8 @@ impl DeltaKvCache {
         } else {
             // Uniform: use single step
             if self.anchor_interval < 2 || self.anchor_interval == usize::MAX {
-                self.k_quantizer.error_bound_at(self.seq_len.saturating_sub(1))
+                self.k_quantizer
+                    .error_bound_at(self.seq_len.saturating_sub(1))
             } else {
                 let max_dist = (self.seq_len % self.anchor_interval).max(1);
                 self.k_quantizer.error_bound_at(max_dist)
@@ -575,7 +667,8 @@ impl DeltaKvCache {
             }
         } else {
             if self.anchor_interval < 2 || self.anchor_interval == usize::MAX {
-                self.v_quantizer.error_bound_at(self.seq_len.saturating_sub(1))
+                self.v_quantizer
+                    .error_bound_at(self.seq_len.saturating_sub(1))
             } else {
                 let max_dist = (self.seq_len % self.anchor_interval).max(1);
                 self.v_quantizer.error_bound_at(max_dist)
@@ -635,11 +728,11 @@ impl DeltaKvCache {
     /// Only called if GTD-aware mode is enabled and adapt_interval > 0.
     fn maybe_adapt_steps(&mut self, target_avg_step: f32) {
         let channels = self.num_kv_heads * self.head_dim;
-        
+
         if let Some(steps) = self.k_metric.get_steps(target_avg_step) {
             self.k_perdim_quantizer = Some(PerDimQuantizer::new(steps));
         }
-        
+
         if let Some(steps) = self.v_metric.get_steps(target_avg_step) {
             self.v_perdim_quantizer = Some(PerDimQuantizer::new(steps));
         }
@@ -672,9 +765,8 @@ impl DeltaKvCache {
         }
 
         let pos = self.seq_len;
-        let is_anchor = pos > 0 
-            && self.anchor_interval != usize::MAX 
-            && pos % self.anchor_interval == 0;
+        let is_anchor =
+            pos > 0 && self.anchor_interval != usize::MAX && pos % self.anchor_interval == 0;
 
         if pos == 0 {
             // Store full-precision base values
@@ -686,13 +778,13 @@ impl DeltaKvCache {
             // Store full-precision anchor and reset prev to true value
             self.k_anchors.push((pos, k.to_vec()));
             self.v_anchors.push((pos, v.to_vec()));
-            
+
             let mut k_delta_codes = vec![0i8; channels];
             let mut v_delta_codes = vec![0i8; channels];
 
             let mut k_deltas_vec = vec![0.0f32; channels];
             let mut v_deltas_vec = vec![0.0f32; channels];
-            
+
             for i in 0..channels {
                 k_deltas_vec[i] = k[i] - self.k_prev[i];
                 v_deltas_vec[i] = v[i] - self.v_prev[i];
@@ -736,7 +828,7 @@ impl DeltaKvCache {
 
             let mut k_deltas_vec = vec![0.0f32; channels];
             let mut v_deltas_vec = vec![0.0f32; channels];
-            
+
             for i in 0..channels {
                 k_deltas_vec[i] = k[i] - self.k_prev[i];
                 v_deltas_vec[i] = v[i] - self.v_prev[i];
@@ -777,6 +869,9 @@ impl DeltaKvCache {
             self.maybe_adapt_steps(target_step);
         }
 
+        // Decay-trace capture (TAF anchor log): no-op unless enabled.
+        self.trace_metrics();
+
         self.seq_len += 1;
         Ok(pos)
     }
@@ -793,11 +888,12 @@ impl DeltaKvCache {
         }
 
         let channels = self.num_kv_heads * self.head_dim;
-        
+
         let anchor_idx = self.nearest_anchor_pos(pos);
-        let (anchor_pos, k_start, v_start) = if self.k_anchors.is_empty() 
+        let (anchor_pos, k_start, v_start) = if self.k_anchors.is_empty()
             || anchor_idx >= self.k_anchors.len()
-            || self.k_anchors[anchor_idx].0 > pos {
+            || self.k_anchors[anchor_idx].0 > pos
+        {
             (0usize, self.k_base.clone(), self.v_base.clone())
         } else {
             let (ap, kv) = &self.k_anchors[anchor_idx];
@@ -930,10 +1026,16 @@ impl DeltaKvCache {
         self.v_metric.reset();
         // Reset per-dim quantizers to uniform if enabled
         if let Some(q) = &self.k_perdim_quantizer {
-            self.k_perdim_quantizer = Some(PerDimQuantizer::from_uniform(self.k_quantizer.delta, q.num_dims()));
+            self.k_perdim_quantizer = Some(PerDimQuantizer::from_uniform(
+                self.k_quantizer.delta,
+                q.num_dims(),
+            ));
         }
         if let Some(q) = &self.v_perdim_quantizer {
-            self.v_perdim_quantizer = Some(PerDimQuantizer::from_uniform(self.v_quantizer.delta, q.num_dims()));
+            self.v_perdim_quantizer = Some(PerDimQuantizer::from_uniform(
+                self.v_quantizer.delta,
+                q.num_dims(),
+            ));
         }
     }
 }
@@ -953,4 +1055,54 @@ pub enum DeltaKvError {
 
     #[error("sequence length exceeded: current={current}, max={max}")]
     SeqLenExceeded { current: usize, max: usize },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Phase A wiring: enable_decay_tracing → append → snapshot on grid.
+    #[test]
+    fn decay_tracing_captures_snapshots_during_append() {
+        let mut cache = DeltaKvCache::with_anchor_interval(2, 4, 64, 0.1, 0.1, usize::MAX);
+        cache.enable_decay_tracing(10, 32);
+
+        let channels = 8;
+        // 30 appends: pos 0 stores the base (no metric update), pos 1..29 update it.
+        for t in 0..30u64 {
+            let k: Vec<f32> = (0..channels)
+                .map(|i| (t as f32 * 0.01 + i as f32) % 1.0)
+                .collect();
+            let v: Vec<f32> = (0..channels)
+                .map(|i| ((t as f32 + i as f32) * 0.02) % 1.0)
+                .collect();
+            cache.append(&k, &v).unwrap();
+        }
+
+        let tracer = cache.decay_tracer().expect("tracer enabled");
+        // Metric updates happen at pos >= 1, so count after 30 appends is 29;
+        // grid hits are counts 10 and 20.
+        let snaps = tracer.snapshots("k");
+        assert_eq!(snaps.len(), 2);
+        assert_eq!(snaps[0].update_count, 10);
+        assert_eq!(snaps[1].update_count, 20);
+        assert_eq!(snaps[0].moments.len(), channels);
+
+        let records = tracer.to_records(0.95);
+        assert_eq!(records.len(), 2); // one per tensor (k and v)
+        assert!(records.iter().all(|r| r.station == "pesti_decay_trace"));
+    }
+
+    /// Tracing is off by default: zero-cost path, no snapshots captured.
+    #[test]
+    fn tracing_disabled_by_default() {
+        let mut cache = DeltaKvCache::with_anchor_interval(1, 4, 64, 0.1, 0.1, usize::MAX);
+        assert!(cache.decay_tracer().is_none());
+        for t in 0..5u64 {
+            let k = vec![0.1 * t as f32; 4];
+            let v = vec![0.2 * t as f32; 4];
+            cache.append(&k, &v).unwrap();
+        }
+        assert!(cache.decay_tracer().is_none());
+    }
 }

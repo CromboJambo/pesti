@@ -110,6 +110,7 @@ pub mod mistralrs_backend;
 #[cfg(feature = "cuda")]
 pub mod q4k_kvcache; // Q4_K quantized KV cache for reduced memory bandwidth
 pub mod delta_kvcache; // Delta-encoded KV cache with provable error bounds E(n) ≤ n·δ/2
+pub mod decay_trace; // Phase A: temporal metric snapshots + decay-rate traces (TAF anchor log)
 pub mod q4k_quantize; // Q4_K quantization (inverse of dequantization)
 pub mod rope;
 pub mod selector;
