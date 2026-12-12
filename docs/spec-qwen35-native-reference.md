@@ -162,6 +162,10 @@ new readout kernel as a later increment).
    wiring deferred to stage 5.**
 3. **Correct attention CPU reference** — interleaved Q+gate, q/k norms,
    output gate, RoPE-64. Gate: unit tests + single-layer comparison.
+   **DONE — `transformer/qwen35_attn.rs`, 10/10 unit tests green (QG
+   interleave split, per-head RMSNorm, half-split RoPE cross-checked against
+   pesti's `RopeConfig`, GQA tiling, gated output); single-layer comparison
+   vs llama.cpp deferred to stage 4 conformance.**
 4. **End-to-end conformance vs llama.cpp** — greedy decode ≥64 tokens on a
    fixed prompt through pesti native and `LlamaRunner` (llama.cpp FFI) on the
    same GGUF; compare top-1 token agreement (target ≥95%; exact match not

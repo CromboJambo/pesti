@@ -27,6 +27,7 @@ pub mod sampling;
 pub mod tokenizer;
 pub mod gated_deltanet;
 pub mod hybrid_block;
+pub mod qwen35_attn;
 pub mod qwen35_deltanet;
 pub mod qwen35_gdn;
 
