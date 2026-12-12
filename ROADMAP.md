@@ -20,6 +20,7 @@ This document is the top-level project roadmap. Detailed implementation plans li
 | [pesti-runner/ROADMAP.md](pesti-runner/ROADMAP.md) | Inference engine module: GPU dispatch, transformer layers, kernel integration |
 | [docs/REFACTOR_SPEC.md](docs/REFACTOR_SPEC.md) | Architecture refactor plan (fused attention, GEMM integration, KV cache quantization) |
 | [docs/spec-gpu-optimization-phases.md](docs/spec-gpu-optimization-phases.md) | GPU optimization phase specifications |
+| [docs/spec-qwen35-native-reference.md](docs/spec-qwen35-native-reference.md) | Correct Qwen3.5 native reference (Phase 3 prerequisite): exact llama.cpp semantics, gap analysis, staged plan |
 | [docs/SPEC_LLM_RUNNER_TRAINING.md](docs/SPEC_LLM_RUNNER_TRAINING.md) | LLM runner, tuning, and safetensors track |
 | [docs/specs/WEIGHTSPACE_SPEC.md](docs/specs/WEIGHTSPACE_SPEC.md) | Weight-space programming: runtime weight editing API |
 | [specs/PESTI_STATE_SPEC.md](specs/PESTI_STATE_SPEC.md) | Persistence and provenance for weight-space operations |
@@ -46,6 +47,19 @@ This document is the top-level project roadmap. Detailed implementation plans li
 - ✅ **HybridBlock dispatch** — runtime layer routing between attention and linear-attention blocks
 - ✅ **Qwen3.5-4B inference verified** — coherent text generation on ftw3 (RTX 3070 Ti), ~12.5 tok/s CPU path
 - ✅ **pesti-cli binary** — CLI interface for inference with GPU layer control (`--gpu-layers`)
+
+> **Correction (2026-09-12):** The Qwen3.5-4B claims above predate a direct
+> gap analysis against the unsloth `Qwen3.5-4B-MTP-GGUF` conversion and
+> llama.cpp's `qwen35.cpp`. Findings: pesti's native DeltaNet reference is
+> missing conv1d+SiLU, L2 q/k norms, the delta correction term (`d = β(v−Sᵀk)`),
+> per-head gated RMSNorm, and the output gate; config parsing mis-derived
+> head_dim/ffn size and included the MTP block. The ~12.5 tok/s figure is the
+> llama.cpp-FFI baseline, not evidence of native-path correctness. Phase 3 is
+> re-scoped: correct native reference first (stages 1–4), GPU dispatch second
+> (stage 5). See [docs/spec-qwen35-native-reference.md](docs/spec-qwen35-native-reference.md).
+> Stage 1 (config + loader fixes) landed and verified via
+> `examples/probe_qwen35_native_load.rs` — Qwen3.5-4B now loads natively
+> (32 layers, head_dim=256, ffn=9216, MTP excluded).
 
 ### Llama.cpp Replacement Track
 - ✅ Phase 1: `pesti` CLI binary with llama.cpp-compatible argument parsing

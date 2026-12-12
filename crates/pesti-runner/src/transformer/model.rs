@@ -115,7 +115,7 @@ impl LlamaConfig {
         let num_heads = kv_u32("attention.head_count").unwrap_or(32) as usize;
 
         let num_kv_heads = match arch {
-            ModelArch::Qwen2 | ModelArch::Qwen3 => {
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35 => {
                 let arch_key = format!("{}.attention.head_count_kv", arch_str);
                 header
                     .get_kv_u32(&arch_key)
@@ -127,12 +127,28 @@ impl LlamaConfig {
             _ => header.attention_head_count_kv().unwrap_or(num_heads as u32) as usize,
         };
 
-        let num_layers = header.block_count().unwrap_or(32) as usize;
+        let mut num_layers = header.block_count().unwrap_or(32) as usize;
+        // Qwen3.5 MTP checkpoints ship one extra `nextn` block (blk.N with
+        // nextn.* tensors) that is not part of the main stack; exclude it.
+        if arch == ModelArch::Qwen35 {
+            if let Some(nextn) = header.get_kv_u32(&format!("{arch_str}.nextn_predict_layers")) {
+                num_layers = num_layers.saturating_sub(nextn as usize);
+            }
+        }
         let mut head_dim = if num_heads > 0 {
             embed_dim / num_heads
         } else {
             64
         };
+        // Qwen3.5 attention heads are wider than embed_dim / num_heads
+        // (key_length=256 vs 2560/16=160); trust the metadata key when present.
+        if arch == ModelArch::Qwen35 {
+            if let Some(key_len) = header.get_kv_u32(&format!("{arch_str}.attention.key_length"))
+                && key_len > 0
+            {
+                head_dim = key_len as usize;
+            }
+        }
         // For GQA models (num_kv_heads < num_heads), the correct head_dim
         // comes from the KV weight shape, not embed_dim / num_heads.
         // Try to infer from K weight tensor: shape is [embed_dim, kv_dim].
@@ -160,7 +176,7 @@ impl LlamaConfig {
             }
         }
         let intermediate_dim = match arch {
-            ModelArch::Qwen2 | ModelArch::Qwen3 => header
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35 => header
                 .get_kv_u32(&format!("{arch_str}.feed_forward_length"))
                 .unwrap_or(11008) as usize,
             _ => header
@@ -823,19 +839,23 @@ impl LlamaModel {
 
                 let attention_norm_name = match config.arch {
                     ModelArch::Gemma => format!("{prefix}input_layernorm.weight"),
-                    ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama => {
-                        format!("{prefix}attn_norm.weight")
-                    }
+                    ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama
+                    | ModelArch::Qwen35 => format!("{prefix}attn_norm.weight"),
                     _ => format!("{prefix}attention_norm.weight"),
                 };
 
                 let attention_norm_data = weights.tensors.get(&attention_norm_name)
                     .ok_or_else(|| RunnerError::ModelLoad(format!(
-                        "missing attention norm for DeltaNet layer {}", layer_idx
+                        "missing attention norm for DeltaNet layer {} (tried {attention_norm_name})", layer_idx
                     )))?;
                 let attention_norm = RmsNorm::new(bytes_to_f32_vec(attention_norm_data), config.rms_norm_eps);
 
-                let ffn_norm_name = format!("{prefix}ffn_norm.weight");
+                // Qwen3.5 names the post-attention norm `post_attention_norm`;
+                // llama-style hybrids use `ffn_norm`.
+                let ffn_norm_name = match config.arch {
+                    ModelArch::Qwen35 => format!("{prefix}post_attention_norm.weight"),
+                    _ => format!("{prefix}ffn_norm.weight"),
+                };
                 let ffn_norm_data = weights.tensors.get(&ffn_norm_name)
                     .ok_or_else(|| RunnerError::ModelLoad(format!(
                         "missing ffn_norm for DeltaNet layer {}", layer_idx
@@ -1797,7 +1817,8 @@ impl LlamaModel {
 
         // FFN weights — architecture-dependent naming
         let (w1_data, w2_data, w3_data) = match config.arch {
-            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama => {
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama
+            | ModelArch::Qwen35 => {
                 let w1 = read_tensor_f32_bytes(&format!("{prefix}ffn_gate.weight")).ok_or_else(
                     || RunnerError::ModelLoad("missing ffn_gate.weight in store".into()),
                 )?;
@@ -1835,7 +1856,10 @@ impl LlamaModel {
 
         // Use explicit Qwen2/Qwen3 dimensions from config
         let (w1_in, w1_out, w2_in, w2_out, w3_in, w3_out) =
-            if matches!(config.arch, ModelArch::Qwen2 | ModelArch::Qwen3) {
+            if matches!(
+                config.arch,
+                ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35
+            ) {
                 let hidden = config.embed_dim;
                 let intermediate = config.intermediate_dim;
                 (
@@ -1906,9 +1930,8 @@ impl LlamaModel {
         // RMSNorm weights — architecture-dependent names (with fallbacks)
         let attention_norm_name = match config.arch {
             ModelArch::Gemma => format!("{prefix}input_layernorm.weight"),
-            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama => {
-                format!("{prefix}attn_norm.weight")
-            }
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama
+            | ModelArch::Qwen35 => format!("{prefix}attn_norm.weight"),
             _ => format!("{prefix}attention_norm.weight"),
         };
 
@@ -1920,6 +1943,7 @@ impl LlamaModel {
                 if matches!(
                     config.arch,
                     ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama
+                        | ModelArch::Qwen35
                 ) {
                     weights.tensors.get(&format!("{prefix}attn_norm.weight"))
                 } else {
@@ -1943,6 +1967,8 @@ impl LlamaModel {
             ModelArch::Gemma => format!("{prefix}post_attention_layernorm.weight"),
             ModelArch::Qwen2 | ModelArch::Qwen3 => format!("{prefix}ffn_norm.weight"),
             ModelArch::Llama => format!("{prefix}ffn_norm.weight"),
+            // Qwen3.5 names it post_attention_norm (llama.cpp qwen35.cpp:56).
+            ModelArch::Qwen35 => format!("{prefix}post_attention_norm.weight"),
             _ => format!("{prefix}ffn_norm.weight"),
         };
         let ffn_norm_data = weights
@@ -2056,8 +2082,8 @@ impl LlamaModel {
                 .ok_or_else(|| RunnerError::ModelLoad("missing attn_output.weight".to_string())),
             ModelArch::Qwen35 => weights
                 .tensors
-                .get(&format!("{prefix}attn_out.weight"))
-                .ok_or_else(|| RunnerError::ModelLoad("missing attn_out.weight".to_string())),
+                .get(&format!("{prefix}attn_output.weight"))
+                .ok_or_else(|| RunnerError::ModelLoad("missing attn_output.weight".to_string())),
             _ => weights
                 .tensors
                 .get(&format!("{prefix}attention.wo.weight"))
@@ -2068,9 +2094,18 @@ impl LlamaModel {
 
         // Use explicit dimensions from config for Qwen2/Qwen3/Llama to avoid
         // shape-metadata inconsistencies in GGUF K-family quantizations.
-        let (wq_in, wq_out, wk_in, wk_out, wv_in, wv_out, wo_in, wo_out) = if matches!(
+        let (wq_in, wq_out, wk_in, wk_out, wv_in, wv_out, wo_in, wo_out) = if config.arch == ModelArch::Qwen35 {
+            let hidden = config.embed_dim;
+            let kv = config.num_kv_heads * config.head_dim;
+            // attn_q packs Q and the output gate interleaved per head:
+            // [n_heads * head_dim * 2]. Gate splitting happens in the forward
+            // reference (docs/spec-qwen35-native-reference.md stage 3).
+            let q_full = config.num_heads * config.head_dim * 2;
+            let q_dim = config.num_heads * config.head_dim;
+            (hidden, q_full, hidden, kv, hidden, kv, q_dim, hidden)
+        } else if matches!(
             config.arch,
-            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama | ModelArch::Qwen35
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama
         ) {
             let hidden = config.embed_dim;
             let kv = config.num_kv_heads * config.head_dim;
@@ -2150,7 +2185,8 @@ impl LlamaModel {
 
         // FFN weights — architecture-dependent naming
         let (w1_data, w2_data, w3_data) = match config.arch {
-            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama => {
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama
+            | ModelArch::Qwen35 => {
                 let w1 = weights
                     .tensors
                     .get(&format!("{prefix}ffn_gate.weight"))
