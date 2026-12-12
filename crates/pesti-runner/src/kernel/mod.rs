@@ -97,6 +97,8 @@ pub mod gemm_stub;
 pub mod gpu_decode_session;
 pub mod helper_kernels; // GPU-resident decode session: eliminates H2D/D2H round-trips between layers
 #[cfg(feature = "cuda")]
+pub mod qwen35_gpu_ffn; // Stage 5a: device-resident f16 FFN + LM head for the native Qwen3.5 engine
+#[cfg(feature = "cuda")]
 pub mod kvcache;
 #[cfg(not(feature = "cuda"))]
 pub mod kvcache_stub;

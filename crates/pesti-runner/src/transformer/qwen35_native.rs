@@ -180,6 +180,9 @@ pub struct Qwen35NativeModel {
     cache_lens: Vec<usize>,
     /// Position of the next token to process.
     pos: usize,
+    /// Stage 5a: device-resident f16 FFN + LM head session (None = pure CPU).
+    #[cfg(feature = "cuda")]
+    gpu_ffn: Option<crate::kernel::qwen35_gpu_ffn::Qwen35GpuFfn>,
 }
 
 impl Qwen35NativeModel {
@@ -296,11 +299,41 @@ impl Qwen35NativeModel {
             v_caches,
             cache_lens,
             pos: 0,
+            #[cfg(feature = "cuda")]
+            gpu_ffn: None,
         })
     }
 
     pub fn config(&self) -> &Qwen35NativeConfig {
         &self.cfg
+    }
+
+    /// Borrowed FFN weights for layer `li` in GGUF layout:
+    /// `(gate [n_embd, ffn_dim], up [n_embd, ffn_dim], down [ffn_dim, n_embd])`.
+    /// Used to build device-resident GPU sessions without copying.
+    pub fn layer_ffn(&self, li: usize) -> (&[f32], &[f32], &[f32]) {
+        let lw = &self.layers[li];
+        (&lw.ffn_gate, &lw.ffn_up, &lw.ffn_down)
+    }
+
+    /// LM head weights `[vocab_size, n_embd]` (tied embeddings when no
+    /// separate `output.weight` is present).
+    pub fn lm_head_weights(&self) -> &[f32] {
+        self.output_head.as_deref().unwrap_or(&self.tok_embd)
+    }
+
+    /// Attach a device-resident f16 FFN + LM head session (stage 5a). While
+    /// attached, `forward_step` routes the FFN sublayers and LM head through
+    /// the GPU; norms, attention, and GDN state updates stay on CPU.
+    #[cfg(feature = "cuda")]
+    pub fn attach_gpu_ffn(&mut self, session: crate::kernel::qwen35_gpu_ffn::Qwen35GpuFfn) {
+        self.gpu_ffn = Some(session);
+    }
+
+    /// Whether a GPU FFN session is attached.
+    #[cfg(feature = "cuda")]
+    pub fn gpu_ffn_attached(&self) -> bool {
+        self.gpu_ffn.is_some()
     }
 
     /// Position of the next token to process.
@@ -418,16 +451,13 @@ impl Qwen35NativeModel {
             // --- FFN sublayer (pre-norm SwiGLU, residual out) ---
             let t_ffn = std::time::Instant::now();
             let x2 = rms_norm(&h, &layer.post_attn_norm, cfg.eps);
-            let gate = matvec(&layer.ffn_gate, cfg.n_embd, cfg.ffn_dim, &x2);
-            let up = matvec(&layer.ffn_up, cfg.n_embd, cfg.ffn_dim, &x2);
-            let act: Vec<f32> = gate
-                .iter()
-                .zip(up.iter())
-                .map(|(g, u)| silu(*g) * u)
-                .collect();
-            drop(gate);
-            drop(up);
-            let y2 = matvec(&layer.ffn_down, cfg.ffn_dim, cfg.n_embd, &act);
+            #[cfg(feature = "cuda")]
+            let y2 = match self.gpu_ffn.as_mut() {
+                Some(gpu) => gpu.ffn_sublayer(li, &x2).expect("stage 5a GPU FFN failed"),
+                None => cpu_ffn_sublayer(&layer, cfg, &x2),
+            };
+            #[cfg(not(feature = "cuda"))]
+            let y2 = cpu_ffn_sublayer(&layer, cfg, &x2);
             if let Some(t) = timing.as_deref_mut() {
                 t.ffn_ns += t_ffn.elapsed().as_nanos();
             }
@@ -446,8 +476,19 @@ impl Qwen35NativeModel {
         // Final norm + LM head (tied to token_embd unless output.weight given).
         let t_head = std::time::Instant::now();
         let h = rms_norm(&h, &self.output_norm, cfg.eps);
-        let head: &[f32] = self.output_head.as_deref().unwrap_or(&self.tok_embd);
-        let logits = matvec(head, cfg.n_embd, cfg.vocab_size, &h);
+        #[cfg(feature = "cuda")]
+        let logits = match self.gpu_ffn.as_mut() {
+            Some(gpu) => gpu.lm_head(&h).expect("stage 5a GPU LM head failed"),
+            None => {
+                let head: &[f32] = self.output_head.as_deref().unwrap_or(&self.tok_embd);
+                matvec(head, cfg.n_embd, cfg.vocab_size, &h)
+            }
+        };
+        #[cfg(not(feature = "cuda"))]
+        let logits = {
+            let head: &[f32] = self.output_head.as_deref().unwrap_or(&self.tok_embd);
+            matvec(head, cfg.n_embd, cfg.vocab_size, &h)
+        };
         if let Some(t) = timing.as_deref_mut() {
             t.head_ns += t_head.elapsed().as_nanos();
         }
@@ -573,6 +614,19 @@ fn attn_sublayer(
 // ---------------------------------------------------------------------------
 // Numeric helpers
 // ---------------------------------------------------------------------------
+
+/// CPU FFN sublayer: `y2 = down(silu(gate(x2)) * up(x2))` (SwiGLU).
+/// Extracted so the GPU-routed path and the pure-CPU path share one body.
+fn cpu_ffn_sublayer(layer: &LayerWeights, cfg: &Qwen35NativeConfig, x2: &[f32]) -> Vec<f32> {
+    let gate = matvec(&layer.ffn_gate, cfg.n_embd, cfg.ffn_dim, x2);
+    let up = matvec(&layer.ffn_up, cfg.n_embd, cfg.ffn_dim, x2);
+    let act: Vec<f32> = gate
+        .iter()
+        .zip(up.iter())
+        .map(|(g, u)| silu(*g) * u)
+        .collect();
+    matvec(&layer.ffn_down, cfg.ffn_dim, cfg.n_embd, &act)
+}
 
 /// `y[o] = Σ_i W[i + o*ne0] * x[i]` for a GGUF-layout weight `[in=ne0, out=ne1]`
 /// (input dim fastest). Parallelized over output rows for large matvecs.
