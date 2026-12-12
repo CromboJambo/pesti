@@ -741,7 +741,7 @@ fn dequantize_q8_k(data: &[u8], element_count: usize) -> Result<Vec<f32>> {
 fn half_f32(bytes: &[u8]) -> Vec<f32> {
     bytes
         .chunks_exact(2)
-        .map(|b| f16::from_be_bytes([b[0], b[1]]).to_f32())
+        .map(|b| f16::from_le_bytes([b[0], b[1]]).to_f32())
         .collect()
 }
 
@@ -779,6 +779,20 @@ pub fn transpose_weight(weight: &[f32], in_features: usize, out_features: usize)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_f32_decodes_little_endian() {
+        // GGUF/GGML stores f16 little-endian. Regression: this decoder used
+        // to read big-endian, byte-swapping every F16 tensor.
+        // -0.0f16 = 0x8000 → LE bytes [0x00, 0x80].
+        assert_eq!(half_f32(&[0x00, 0x80]), vec![-0.0f32]);
+        // 1.0f16 = 0x3C00 → LE bytes [0x00, 0x3C].
+        assert_eq!(half_f32(&[0x00, 0x3C]), vec![1.0f32]);
+        // -2.5f16 = 0xC100 → LE bytes [0x00, 0xC1].
+        assert_eq!(half_f32(&[0x00, 0xC1]), vec![-2.5f32]);
+        // Smallest positive subnormal: 0x0001 → 2^-24 = f32 0x33800000.
+        assert_eq!(half_f32(&[0x01, 0x00]), vec![f32::from_bits(0x33800000)]);
+    }
 
     #[test]
     fn bf16_f32_decodes_little_endian_top_half() {
