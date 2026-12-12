@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use pesti_gguf::types::GgufDtype;
 use pesti_runner::gguf_weight_loader::GgufWeights;
 use pesti_runner::safetensors_weight_loader::SafetensorsWeights;
 
@@ -62,6 +63,21 @@ impl WeightBackend {
                 .find(|t| t.name == name)
                 .map(|t| t.shape.iter().map(|&d| d as usize).collect()),
             Self::Safetensors(s) => s.metadata.get(name).map(|(shape, _, _)| shape.clone()),
+        }
+    }
+
+    /// Source dtype label for a tensor (e.g. "BF16", "Q4_K", "F32"),
+    /// or `None` if the tensor is unknown. Reports the dtype in the *source
+    /// file* — in-memory data is always normalized to f32.
+    pub fn dtype(&self, name: &str) -> Option<String> {
+        match self {
+            Self::Gguf(g) => g
+                .header
+                .tensors
+                .iter()
+                .find(|t| t.name == name)
+                .map(|t| format!("{:?}", GgufDtype::from_u32(t.dtype))),
+            Self::Safetensors(s) => s.metadata.get(name).map(|(_, dt, _)| dt.clone()),
         }
     }
 

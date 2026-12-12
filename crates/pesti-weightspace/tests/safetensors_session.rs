@@ -134,6 +134,57 @@ fn safetensors_session_edit_snapshot_save_roundtrip() {
 }
 
 #[test]
+fn write_tensor_bulk_replacement_and_dtype_report() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let model = dir.path().join("model.safetensors");
+    build_synthetic_model(&model);
+
+    let mut session = WeightSpaceSession::open_safetensors(&model).expect("open safetensors");
+
+    // Source dtype is reported from file metadata (in-memory data is f32).
+    assert_eq!(
+        session.weights().dtype("block.0.weight").as_deref(),
+        Some("F32")
+    );
+
+    // Bulk typed write-back replaces the whole tensor.
+    let replacement: Vec<f32> = (0..16).map(|v| v as f32 * 0.5).collect();
+    session
+        .write_tensor("block.0.weight", &replacement)
+        .expect("write_tensor");
+    assert_eq!(session.read_value("block.0.weight", &[3, 3]).unwrap(), 7.5);
+
+    // Length mismatch is rejected atomically — tensor unchanged.
+    let err = session
+        .write_tensor("block.0.weight", &[1.0; 8])
+        .expect_err("length mismatch must fail");
+    assert!(
+        matches!(err, pesti_weightspace::WeightSpaceError::InvalidEdit { .. }),
+        "got {err:?}"
+    );
+    assert_eq!(
+        session.read_value("block.0.weight", &[3, 3]).unwrap(),
+        7.5,
+        "rejected write changed nothing"
+    );
+
+    // Non-finite values are rejected.
+    let err = session
+        .write_tensor("block.0.weight", &[f32::NAN; 16])
+        .expect_err("NaN must fail");
+    assert!(matches!(
+        err,
+        pesti_weightspace::WeightSpaceError::InvalidEdit { .. }
+    ));
+
+    // Control tensor untouched throughout.
+    assert_eq!(
+        session.read_value("control.weight", &[0, 1]).unwrap(),
+        -3.25
+    );
+}
+
+#[test]
 fn tracked_safetensors_session_registers_model() {
     let dir = tempfile::tempdir().expect("tempdir");
     let model = dir.path().join("model.safetensors");

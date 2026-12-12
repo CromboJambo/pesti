@@ -551,6 +551,61 @@ impl WeightSpaceSession {
         Ok(())
     }
 
+    /// Replace an entire tensor with new f32 values (bulk write-back).
+    ///
+    /// The typed counterpart of [`read_tensor`](Self::read_tensor) for
+    /// whole-tensor operators (normalization, equalization, ...). Atomic:
+    /// nothing is written unless the length matches the stored tensor and
+    /// every value is finite. Shape and source-dtype metadata are unchanged.
+    pub fn write_tensor(&mut self, param: &str, values: &[f32]) -> Result<()> {
+        let elem = std::mem::size_of::<f32>();
+        let current_len = self
+            .weights
+            .tensors()
+            .get(param)
+            .map(|d| d.len())
+            .ok_or_else(|| WeightSpaceError::TensorNotFound(param.to_string()))?;
+
+        if values.len() * elem != current_len {
+            return Err(WeightSpaceError::InvalidEdit {
+                param: param.to_string(),
+                reason: format!(
+                    "tensor holds {} f32 elements, got {}",
+                    current_len / elem,
+                    values.len()
+                ),
+            });
+        }
+
+        if let Some(&bad) = values.iter().find(|v| !v.is_finite()) {
+            return Err(WeightSpaceError::InvalidEdit {
+                param: param.to_string(),
+                reason: format!("value {} is not finite", bad),
+            });
+        }
+
+        let mut bytes = Vec::with_capacity(values.len() * elem);
+        for &v in values {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+
+        self.weights
+            .tensors_mut()
+            .get_mut(param)
+            .expect("tensor validated above")
+            .copy_from_slice(&bytes);
+
+        self.total_edits += values.len();
+
+        let _ = self._log_operation(OperationDetails::Edit {
+            edit_count: values.len(),
+            tensors_modified: vec![param.to_string()],
+            snapshot_taken: false,
+        });
+
+        Ok(())
+    }
+
     /// Create a snapshot of current weights for later rollback.
     pub fn snapshot(&mut self) {
         let snap = Snapshot::new(&self.weights);
@@ -590,8 +645,11 @@ impl WeightSpaceSession {
 
         let mut writer = SafetensorsWriter::new();
 
-        for (name, data) in self.weights.tensors() {
-            let shape = self.weights.shape(name).unwrap_or_default();
+        // Deterministic tensor order: sorted by name, so repeated saves of the
+        // same weights produce byte-identical files.
+        for name in self.weights.sorted_names() {
+            let data = &self.weights.tensors()[&name];
+            let shape = self.weights.shape(&name).unwrap_or_default();
             let tensor = SafetensorTensor {
                 name: name.clone(),
                 dtype: "F32".to_string(),
