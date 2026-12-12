@@ -109,6 +109,31 @@ pub fn load_gguf_weights(gguf_path: &Path) -> Result<GgufWeights> {
     })
 }
 
+/// Load all tensors as dequantized f32 **without** retaining the raw quantized
+/// bytes (`raw_tensors` comes back empty).
+///
+/// Use when only f32 weights are needed (e.g. the native Qwen3.5 reference
+/// forward): peak resident memory is the f32 map alone instead of f32 + raw,
+/// which matters for multi-GB models on memory-constrained hosts.
+pub fn load_gguf_weights_f32_only(gguf_path: &Path) -> Result<GgufWeights> {
+    let header = parse_gguf(gguf_path)?;
+    let mut tensors = HashMap::with_capacity(header.tensors.len());
+
+    for tensor in &header.tensors {
+        let stored_size = tensor.stored_size()? as usize;
+        let file_offset = header.data_section_start + tensor.offset;
+        let raw_data = extract_tensor_bytes_from_path(gguf_path, file_offset, stored_size)?;
+        let dequantized = dequantize_tensor(tensor, &raw_data)?;
+        tensors.insert(tensor.name.clone(), dequantized);
+    }
+
+    Ok(GgufWeights {
+        header,
+        tensors,
+        raw_tensors: HashMap::new(),
+    })
+}
+
 /// Load a single tensor from a GGUF file.
 pub fn load_gguf_tensor(gguf_path: &Path, tensor_name: &str) -> Result<(GgufHeader, Vec<u8>)> {
     let header = parse_gguf(gguf_path)?;
@@ -724,8 +749,10 @@ fn bf16_f32(bytes: &[u8]) -> Vec<f32> {
     bytes
         .chunks_exact(2)
         .map(|b| {
-            let bits = (b[0] as u32) << 16 | (b[1] as u32);
-            f32::from_bits(bits)
+            // BF16 is the top 16 bits of an f32, stored little-endian:
+            // byte[0] = low mantissa byte, byte[1] = sign/exponent/high-mantissa.
+            let bits = u16::from_le_bytes([b[0], b[1]]);
+            f32::from_bits((bits as u32) << 16)
         })
         .collect()
 }
@@ -747,4 +774,41 @@ pub fn transpose_weight(weight: &[f32], in_features: usize, out_features: usize)
         }
     }
     transposed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bf16_f32_decodes_little_endian_top_half() {
+        // 1.0f32 = 0x3F800000 → bf16 0x3F80 → LE bytes [0x80, 0x3F].
+        let bytes = [0x80u8, 0x3F];
+        assert_eq!(bf16_f32(&bytes), vec![1.0f32]);
+
+        // -2.5f32 = 0xC0200000 → bf16 0xC020 → LE bytes [0x20, 0xC0].
+        let bytes = [0x20u8, 0xC0];
+        assert_eq!(bf16_f32(&bytes), vec![-2.5f32]);
+
+        // Zero and a small normal value (0x0010 bf16 → 2^-119 ≈ 1.5e-36... use
+        // exact patterns instead): 0x3C00 bf16 = 0x3C000000 f32 ≈ 0.0078125.
+        let bytes = [0x00u8, 0x3C];
+        let out = bf16_f32(&bytes);
+        assert!((out[0] - 0.0078125f32).abs() < 1e-9, "got {}", out[0]);
+
+        // Multi-element: the historical bug placed byte[1] in the f32 low
+        // mantissa byte, producing denormal-scale garbage for typical weights.
+        let bytes = [0xCBu8, 0x3C, 0x2A, 0x3C]; // bf16 0x3CCB, 0x3C2A
+        let out = bf16_f32(&bytes);
+        assert_eq!(out.len(), 2);
+        for v in &out {
+            assert!(
+                v.abs() > 1e-4 && v.abs() < 1.0,
+                "denormal-scale garbage: {v}"
+            );
+        }
+        // Exact expected values.
+        assert!((out[0] - f32::from_bits(0x3CCB0000)).abs() < 1e-12);
+        assert!((out[1] - f32::from_bits(0x3C2A0000)).abs() < 1e-12);
+    }
 }

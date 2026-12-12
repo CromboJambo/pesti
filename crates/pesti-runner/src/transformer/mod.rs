@@ -30,6 +30,7 @@ pub mod hybrid_block;
 pub mod qwen35_attn;
 pub mod qwen35_deltanet;
 pub mod qwen35_gdn;
+pub mod qwen35_native;
 
 pub use kv_cache::LayerKvCache;
 pub use model::{LlamaConfig, LlamaModel, ModelArch};

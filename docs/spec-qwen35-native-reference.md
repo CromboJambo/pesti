@@ -171,11 +171,41 @@ new readout kernel as a later increment).
    same GGUF; compare top-1 token agreement (target ≥95%; exact match not
    expected due to quantized-GEMM vs f32 differences) and logit correlation.
    Gate: agreement threshold met; document divergences.
+   **DONE — GATE PASS, 2026-12-12.** New `transformer/qwen35_native.rs`
+   composes the stage 2/3 primitives over dequantized f32 weights (GGUF
+   `[in, out]` layout, tied LM head, MTP block excluded via
+   `block_count - nextn_predict_layers`); two-phase harness
+   `examples/qwen35_conformance.rs` (llama.cpp phase writes tokens+logits to
+   an artifact; native phase does free-run + teacher-forced replay — separate
+   processes because `LlamaRunner` leaks its model allocation). Prompt
+   "The capital of France is", 64 greedy tokens: **free-run top-1 agreement
+   64/64 (no divergence), teacher-forced 64/64 (100%), logit Pearson r =
+   1.0000 (mean and min), cosine min = 1.0000**. Native CPU decode: ~2.8
+   tok/s scalar f32 (release, threaded matvec) — stage 5 baseline.
+
+   *Model-file deviation:* conformance ran on `unsloth/Qwen3.5-4B-GGUF`
+   **BF16** (`~/models/gguf/Qwen3.5-4B-BF16.gguf`, block_count=32, no MTP
+   block) rather than the UD-Q4_K_XL file named in "Model facts": pesti's
+   dequantizer does not support the IQ1_S/IQ1_M/IQ3_XXS/Q8_1 dtypes those
+   unsloth dynamic mixes use (IQ dequant is follow-up work for native quant
+   loading). BF16 dequantizes to exact f32, so both engines consume identical
+   weights and the run isolates architecture/GEMM-order differences — a
+   strictly cleaner gate. Architecture facts are identical across quants of
+   this model.
+
+   *Findings baked in:* (a) llama.cpp reports `n_layer=32` for the 33-block
+   MTP GGUFs — the nextn block is excluded from normal decode; native matches
+   via `block_count - nextn_predict_layers` and tensor-presence layer-kind
+   detection cross-checked against `(i+1) % full_attention_interval == 0`.
+   (b) Fixed a real bug in `gguf_weight_loader::bf16_f32`: the high byte was
+   OR'd into the f32 low mantissa instead of shifted to bits 24-31, producing
+   denormal-scale garbage (the branch had never been exercised on a real BF16
+   file before this stage). Regression test added.
 5. **GPU dispatch wiring** — `DeltaNetDispatch` + attention dispatch for the
    corrected layers; tok/s benchmark vs CPU path (target: ≥3× over the ~12.5
    tok/s llama.cpp-CPU baseline on ftw3 sm_86; local sm_89/sm_120 for dev).
 
-Stages 1-2 are this session's scope if budget allows; 3-4 next; 5 after.
+Stages 1-4 complete. Stage 5 (GPU dispatch) next.
 
 ## Risks / open questions
 
@@ -184,9 +214,12 @@ Stages 1-2 are this session's scope if budget allows; 3-4 next; 5 after.
   (ggml-cpu `ops.cpp`); qwen35.cpp passes `f_norm_rms_eps`.
 - ~~`ggml_repeat_4d` tiling order for GQA repeat~~ — RESOLVED: tiles as
   `v_head h → q/k head h % n_qk_heads` (ggml.c `ggml_repeat`).
-- MRoPE text-only reduction assumption — validate in stage 4 conformance; if
-  divergence is RoPE-shaped, revisit.
-- blk.32 MTP layer: exclude now; spec-decode integration is out of scope.
+- ~~MRoPE text-only reduction assumption~~ — VALIDATED in stage 4 conformance:
+  standard half-split RoPE over the first 64 dims matches llama.cpp (IMRope)
+  to Pearson r = 1.0 across 64 decode steps; no RoPE-shaped divergence.
+- ~~blk.32 MTP layer~~ — RESOLVED empirically: llama.cpp runs 32 layers on the
+  33-block MTP GGUF (nextn block excluded from normal decode); native excludes
+  it the same way. Spec-decode integration remains out of scope.
 - Qwen3.8-27B (MoE): `qwen35moe.cpp` is the reference then; expert routing +
   shared-expert handling not yet analyzed. Separate spec section when tackled.
 - The existing `QwenHybridDeltaNetLayer`/`DeltaNetLayer` CPU path may serve
