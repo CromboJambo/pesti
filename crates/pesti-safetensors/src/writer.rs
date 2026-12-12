@@ -39,36 +39,31 @@ impl SafetensorsWriter {
 
     /// Write the SafeTensors file to disk.
     ///
-    /// Format:
-    /// - Header length (u64 LE)
-    /// - JSON header with metadata
-    /// - Padding to 8-byte alignment
-    /// - Tensor data (raw bytes, no headers per tensor)
+    /// Format contract (safetensors 0.7):
+    /// - Header length (u64 LE) = length of the *space-padded* JSON header only
+    /// - JSON header padded with spaces to an 8-byte boundary
+    /// - Tensor data follows immediately; `data_offsets` in the header are
+    ///   relative to the data-section start (first tensor at offset 0)
     pub fn write<P: AsRef<Path>>(&self, path: P) -> Result<(), SafetensorsSchemaError> {
         let file = File::create(path)?;
         let mut writer = BufWriter::new(file);
 
-        // Build JSON header
-        let header_json = self.build_header_json()?;
-
-        // Calculate sizes
-        let header_len = header_json.len() as u64;
-        let total_header = header_len + 8; // Header len + JSON
-        let padding = (8 - (total_header % 8)) % 8;
-        let final_header_len = total_header + padding;
+        // Build JSON header, padded with spaces to an 8-byte boundary.
+        // The reader slices tensor data from `8 + N`, so N must be the padded
+        // JSON length alone — not including the u64 length field itself.
+        let mut header_json = self.build_header_json()?;
+        let aligned_len = (header_json.len() + 7) & !7;
+        if aligned_len > header_json.len() {
+            header_json.push_str(&" ".repeat(aligned_len - header_json.len()));
+        }
 
         // 1. Write header length (u64 LE)
-        writer.write_all(&final_header_len.to_le_bytes())?;
+        writer.write_all(&(aligned_len as u64).to_le_bytes())?;
 
-        // 2. Write JSON header
+        // 2. Write space-padded JSON header
         writer.write_all(header_json.as_bytes())?;
 
-        // 3. Write padding
-        let pad_size = padding as usize;
-        let pad = vec![0u8; pad_size];
-        writer.write_all(&pad)?;
-
-        // 4. Write tensor data
+        // 3. Write tensor data
         for tensor in &self.tensors {
             writer.write_all(&tensor.data)?;
         }
@@ -92,8 +87,9 @@ impl SafetensorsWriter {
             }),
         );
 
-        // Add each tensor with sequential offsets
-        let mut current_offset: u64 = 8 + 8; // Header length field + JSON header placeholder
+        // Add each tensor with sequential offsets.
+        // data_offsets are relative to the data-section start: first tensor at 0.
+        let mut current_offset: u64 = 0;
 
         for tensor in &self.tensors {
             let mut tensor_info = serde_json::Map::new();
