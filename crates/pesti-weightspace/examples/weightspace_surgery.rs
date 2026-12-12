@@ -226,11 +226,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ~2 GB for this model; the hand-rolled version only cloned one.)
     session.snapshot();
 
-    // Fault via apply_edits: zero the first 64 elements of row 0.
+    // Fault via apply_edits: zero an entire row of q_proj — one dead output
+    // channel. Structurally meaningful (a killed attention head direction),
+    // and large enough to show up clearly in the energy accounting.
     // (q_proj is rank-2 [out, in] for this model family.)
     let qproj_cols = session.tensor_shape(QPROJ)?[1];
-    let fault_len = 64.min(qproj_cols);
-    let edits: Vec<WeightEdit> = (0..fault_len)
+    let row0_l2_before = row_l2(&original_qproj[..qproj_cols]);
+    let edits: Vec<WeightEdit> = (0..qproj_cols)
         .map(|c| WeightEdit {
             param: QPROJ.to_string(),
             index: vec![0, c],
@@ -240,12 +242,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     session.apply_edits(edits)?;
 
     let l2_faulted = stat(&session, QPROJ, StatType::L2Norm);
+    let row0_l2_after = {
+        let q = session.read_tensor(QPROJ)?;
+        row_l2(&q[..qproj_cols])
+    };
+    // One row of 896 is a tiny slice of the Frobenius energy, so report the
+    // damage relative to the faulted row (100% by construction) and keep the
+    // tensor-level Δ for scale. Adaptive precision: small-but-real percentages
+    // must not render as "0.00%".
     println!(
-        "      faulted L2: {:.3} → {:.3} (Δ {:+.4}, {:.2}% of tensor energy)",
+        "      faulted L2: {:.3} → {:.3} (Δ {:+.4}, {:.4}% of tensor energy)",
         l2_before,
         l2_faulted,
         l2_faulted - l2_before,
         100.0 * (l2_before - l2_faulted) / l2_before
+    );
+    println!(
+        "      row-0 L2: {:.4} → {:.4} — {:.1}% of the faulted row's energy destroyed ({} elements zeroed via apply_edits)",
+        row0_l2_before,
+        row0_l2_after,
+        100.0 * (row0_l2_before - row0_l2_after) / row0_l2_before,
+        qproj_cols
     );
 
     // Rollback restores the snapshot point — bit-exact by construction.
