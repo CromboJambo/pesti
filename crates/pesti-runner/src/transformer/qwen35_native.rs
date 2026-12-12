@@ -127,6 +127,41 @@ pub struct Qwen35DecodeOutput {
     pub logits: Vec<Vec<f32>>,
 }
 
+/// Per-op-class wall-clock accumulation for one decode step (stage 5
+/// profiling). All fields are nanoseconds; sum across steps for a profile.
+#[derive(Debug, Clone, Default)]
+pub struct StepTiming {
+    /// Attention sublayers (incl. q/k/v/o projections), all layers summed.
+    pub attn_ns: u128,
+    /// GDN sublayers (incl. in_proj/out_proj), all layers summed.
+    pub gdn_ns: u128,
+    /// FFN sublayers: 3 matvecs + SwiGLU activation, all layers summed.
+    pub ffn_ns: u128,
+    /// RMSNorm calls (pre-sublayer norms; FFN pre-norm is inside `ffn_ns`).
+    pub norm_ns: u128,
+    /// Final norm + LM head matvec.
+    pub head_ns: u128,
+    /// Embedding gather, residual adds, misc overhead.
+    pub other_ns: u128,
+}
+
+impl StepTiming {
+    /// Total measured nanoseconds for the step.
+    pub fn total_ns(&self) -> u128 {
+        self.attn_ns + self.gdn_ns + self.ffn_ns + self.norm_ns + self.head_ns + self.other_ns
+    }
+
+    /// Merge another step's timing into this one (in place).
+    pub fn accumulate(&mut self, other: &StepTiming) {
+        self.attn_ns += other.attn_ns;
+        self.gdn_ns += other.gdn_ns;
+        self.ffn_ns += other.ffn_ns;
+        self.norm_ns += other.norm_ns;
+        self.head_ns += other.head_ns;
+        self.other_ns += other.other_ns;
+    }
+}
+
 /// Native Qwen3.5 reference model with persistent decode state.
 pub struct Qwen35NativeModel {
     cfg: Qwen35NativeConfig,
@@ -290,7 +325,7 @@ impl Qwen35NativeModel {
 
     /// One decode step: consume `token` at the current position, return logits.
     pub fn forward_step(&mut self, token: u32) -> Vec<f32> {
-        self.forward_step_inner(token, None)
+        self.forward_step_inner(token, None, None)
     }
 
     /// Diagnostic forward: identical to [`Self::forward_step`] but also
@@ -299,11 +334,26 @@ impl Qwen35NativeModel {
     /// localize numerical divergence against llama.cpp.
     pub fn forward_step_with_trace(&mut self, token: u32) -> (Vec<f32>, Vec<f32>) {
         let mut trace = Vec::new();
-        let logits = self.forward_step_inner(token, Some(&mut trace));
+        let logits = self.forward_step_inner(token, Some(&mut trace), None);
         (logits, trace)
     }
 
-    fn forward_step_inner(&mut self, token: u32, mut trace: Option<&mut Vec<f32>>) -> Vec<f32> {
+    /// Decode step with per-op-class wall-clock accumulation — the stage 5
+    /// profiling entry point. Classes: attention sublayer (incl. its
+    /// projections), GDN sublayer (incl. its projections), FFN (3 matvecs +
+    /// SwiGLU), norms, LM head, and residual/misc overhead.
+    pub fn forward_step_timed(&mut self, token: u32) -> (Vec<f32>, StepTiming) {
+        let mut timing = StepTiming::default();
+        let logits = self.forward_step_inner(token, None, Some(&mut timing));
+        (logits, timing)
+    }
+
+    fn forward_step_inner(
+        &mut self,
+        token: u32,
+        mut trace: Option<&mut Vec<f32>>,
+        mut timing: Option<&mut StepTiming>,
+    ) -> Vec<f32> {
         let cfg = &self.cfg;
         let pos = self.pos;
         assert!((token as usize) < cfg.vocab_size, "token id out of vocab");
@@ -317,14 +367,23 @@ impl Qwen35NativeModel {
         let cache_lens = &mut self.cache_lens;
 
         // Token embedding.
+        let t_emb = std::time::Instant::now();
         let mut h: Vec<f32> =
             self.tok_embd[token as usize * cfg.n_embd..(token + 1) as usize * cfg.n_embd].to_vec();
+        if let Some(t) = timing.as_deref_mut() {
+            t.other_ns += t_emb.elapsed().as_nanos();
+        }
 
         for li in 0..cfg.n_layer {
             let layer = &layers[li];
 
             // --- attention / GDN sublayer (pre-norm, residual out) ---
+            let t_norm = std::time::Instant::now();
             let x = rms_norm(&h, &layer.attn_norm, cfg.eps);
+            if let Some(t) = timing.as_deref_mut() {
+                t.norm_ns += t_norm.elapsed().as_nanos();
+            }
+            let t_sub = std::time::Instant::now();
             let y = match layer.kind {
                 LayerKind::Gdn => {
                     let state = gdn_states[li].as_mut().expect("GDN layer without state");
@@ -340,12 +399,24 @@ impl Qwen35NativeModel {
                     pos,
                 ),
             };
+            if let Some(t) = timing.as_deref_mut() {
+                let dt = t_sub.elapsed().as_nanos();
+                match layer.kind {
+                    LayerKind::Gdn => t.gdn_ns += dt,
+                    LayerKind::Attn => t.attn_ns += dt,
+                }
+            }
+            let t_add = std::time::Instant::now();
             add_in_place(&mut h, &y);
+            if let Some(t) = timing.as_deref_mut() {
+                t.other_ns += t_add.elapsed().as_nanos();
+            }
             if let Some(t) = trace.as_deref_mut() {
                 t.push(l2_norm(&h));
             }
 
             // --- FFN sublayer (pre-norm SwiGLU, residual out) ---
+            let t_ffn = std::time::Instant::now();
             let x2 = rms_norm(&h, &layer.post_attn_norm, cfg.eps);
             let gate = matvec(&layer.ffn_gate, cfg.n_embd, cfg.ffn_dim, &x2);
             let up = matvec(&layer.ffn_up, cfg.n_embd, cfg.ffn_dim, &x2);
@@ -357,7 +428,14 @@ impl Qwen35NativeModel {
             drop(gate);
             drop(up);
             let y2 = matvec(&layer.ffn_down, cfg.ffn_dim, cfg.n_embd, &act);
+            if let Some(t) = timing.as_deref_mut() {
+                t.ffn_ns += t_ffn.elapsed().as_nanos();
+            }
+            let t_add2 = std::time::Instant::now();
             add_in_place(&mut h, &y2);
+            if let Some(t) = timing.as_deref_mut() {
+                t.other_ns += t_add2.elapsed().as_nanos();
+            }
             if let Some(t) = trace.as_deref_mut() {
                 t.push(l2_norm(&h));
             }
@@ -366,9 +444,14 @@ impl Qwen35NativeModel {
         self.pos += 1;
 
         // Final norm + LM head (tied to token_embd unless output.weight given).
+        let t_head = std::time::Instant::now();
         let h = rms_norm(&h, &self.output_norm, cfg.eps);
         let head: &[f32] = self.output_head.as_deref().unwrap_or(&self.tok_embd);
-        matvec(head, cfg.n_embd, cfg.vocab_size, &h)
+        let logits = matvec(head, cfg.n_embd, cfg.vocab_size, &h);
+        if let Some(t) = timing.as_deref_mut() {
+            t.head_ns += t_head.elapsed().as_nanos();
+        }
+        logits
     }
 
     /// Greedy decode: consume `prompt` token-by-token, then generate up to
