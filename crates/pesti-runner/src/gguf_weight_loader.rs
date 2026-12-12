@@ -346,7 +346,7 @@ fn dequantize_tensor(tensor: &GgufTensorInfo, raw_data: &[u8]) -> Result<Vec<u8>
 
 /// Extract a 6-bit scale and 6-bit min from the 12-byte K-scale field.
 /// Mirrors ggml `get_scale_min_k4`.
-fn get_scale_min_k4(j: usize, scales: &[u8]) -> (u8, u8) {
+pub(crate) fn get_scale_min_k4(j: usize, scales: &[u8]) -> (u8, u8) {
     if j < 4 {
         (scales[j] & 63, scales[j + 4] & 63)
     } else {

@@ -27,7 +27,11 @@ fn pack_scale_min_k4(j: usize, scales: &mut [u8], sc: u8, m: u8) {
         let idx = j - 4;
         // For j >= 4: sc uses scales[8+idx] (lower nibble) and scales[idx] (high bits)
         //             m uses scales[8+idx] (upper nibble) and scales[4+idx] (high bits)
-        scales[8 + idx] = (sc & 0x0F) | (((m >> 4) & 0x0F) << 4);
+        // The upper nibble of scales[8+idx] holds the LOW 4 bits of m — matching
+        // get_scale_min_k4, which reads `(q[j+4] >> 4)` as m's low bits. Packing
+        // `(m >> 4)` here instead silently zeroes m for groups 4-7 whenever
+        // m >= 16 and corrupts it otherwise (regression: q4k_pack_get_inverse).
+        scales[8 + idx] = (sc & 0x0F) | ((m & 0x0F) << 4);
         scales[idx] |= ((sc >> 4) & 0x03) << 6;
         scales[4 + idx] |= ((m >> 4) & 0x03) << 6;
     }
@@ -197,7 +201,76 @@ pub fn quantize_q4k(input: &[f32]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gguf_weight_loader::dequantize_q4_k;
+    use crate::gguf_weight_loader::{dequantize_q4_k, get_scale_min_k4};
+
+    /// Exhaustive pack/get inverse check across the full 6-bit range.
+    /// Regression for the j>=4 packing bug: `(m >> 4)` was written into the
+    /// nibble that `get_scale_min_k4` reads as m's LOW 4 bits, silently
+    /// corrupting min offsets for groups 4-7 (drift >200% on real weights).
+    #[test]
+    fn q4k_pack_get_inverse() {
+        for j in 0..Q4K_GROUPS {
+            for sc in 0..=63u8 {
+                for m in 0..=63u8 {
+                    let mut scales = [0u8; 12];
+                    pack_scale_min_k4(j, &mut scales, sc, m);
+                    let (got_sc, got_m) = get_scale_min_k4(j, &scales);
+                    assert_eq!(
+                        (got_sc, got_m),
+                        (sc, m),
+                        "pack/get mismatch at j={j}, sc={sc}, m={m}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// All eight groups packed simultaneously — checks nibble slots don't
+    /// cross-talk between groups sharing a byte.
+    #[test]
+    fn q4k_pack_all_groups_no_crosstalk() {
+        let mut scales = [0u8; 12];
+        let pairs: [(u8, u8); 8] = [(3, 7), (61, 2), (12, 45), (0, 63), (28, 13), (17, 12), (5, 58), (63, 0)];
+        for (j, &(sc, m)) in pairs.iter().enumerate() {
+            pack_scale_min_k4(j, &mut scales, sc, m);
+        }
+        for (j, &(sc, m)) in pairs.iter().enumerate() {
+            let (got_sc, got_m) = get_scale_min_k4(j, &scales);
+            assert_eq!((got_sc, got_m), (sc, m), "crosstalk at group {j}");
+        }
+    }
+
+    /// Round-trip with negative values in the SECOND half of the block —
+    /// the exact regime the old tests missed (ramp/KV-cache inputs left
+    /// groups 4-7 all-positive, so their min offsets were zero and the
+    /// packing bug was invisible).
+    #[test]
+    fn q4k_roundtrip_negative_second_half() {
+        let mut input = Vec::with_capacity(Q4K_BLOCK_ELEMS);
+        for i in 0..Q4K_BLOCK_ELEMS {
+            // First half ramps up through positive values, second half is
+            // negative with varied magnitudes (forces m > 0 in groups 4-7).
+            let x = if i < 128 {
+                (i as f32 / 128.0) * 0.5
+            } else {
+                -((i as f32 % 32.0) / 32.0 * 0.4 + 0.05)
+            };
+            input.push(x);
+        }
+        let mut block = vec![0u8; Q4K_BLOCK_SIZE];
+        quantize_q4k_block(&input, &mut block);
+        let dequantized = dequantize_q4_k(&block, Q4K_BLOCK_ELEMS).unwrap();
+
+        let mut max_error = 0.0f32;
+        for i in 0..Q4K_BLOCK_ELEMS {
+            max_error = max_error.max((input[i] - dequantized[i]).abs());
+        }
+        // Q4_K step for a ~0.5 range is ~0.033; half-step bound is generous.
+        assert!(
+            max_error < 0.05,
+            "negative-second-half roundtrip error too large: {max_error}"
+        );
+    }
 
     #[test]
     fn test_quantize_dequantize_roundtrip() {
