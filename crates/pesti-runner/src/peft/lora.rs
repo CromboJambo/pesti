@@ -30,11 +30,11 @@ use rand::{Rng, SeedableRng};
 /// LoRA adapter with low-rank decomposition matrices A and B.
 #[derive(Debug, Clone)]
 pub struct LoRAAdapter {
-    /// Matrix A: projects from input space to latent space [in_features x rank]
+    /// Matrix A: input → latent projection [rank x in_features]
     pub matrix_a: MatA,
-    /// Matrix B: projects from latent space to output space [rank x out_features]
+    /// Matrix B: latent → output projection [out_features x rank]
     pub matrix_b: MatB,
-    /// Scaling factor (typically rank * alpha)
+    /// Alpha factor (HF `lora_alpha`); effective scale = scaling / rank
     pub scaling: f32,
     /// Rank of the adapter
     pub rank: usize,
