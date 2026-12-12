@@ -153,11 +153,13 @@ new readout kernel as a later increment).
 
 1. **Config/loader fixes** — head_dim=256 (key_length), ffn=9216, exclude MTP
    block, load `attn_gate`/`ssm_conv1d`, correct norm dims. Gate: model loads
-   without error on CPU build.
+   without error on CPU build. **DONE (commit 4b67ee7).**
 2. **Correct DeltaNet CPU reference** — new module (e.g.
    `transformer/qwen35_gdn.rs`) implementing the semantics above exactly;
    pure-slice functions; unit tests with hand-computed vectors (conv, L2 norm,
-   delta update, gated norm). Gate: unit tests pass.
+   delta update, gated norm). Gate: unit tests pass. **DONE — 12/12 unit
+   tests green (decode-step reference + GQA tiling proof); loader/dispatch
+   wiring deferred to stage 5.**
 3. **Correct attention CPU reference** — interleaved Q+gate, q/k norms,
    output gate, RoPE-64. Gate: unit tests + single-layer comparison.
 4. **End-to-end conformance vs llama.cpp** — greedy decode ≥64 tokens on a
@@ -173,8 +175,11 @@ Stages 1-2 are this session's scope if budget allows; 3-4 next; 5 after.
 
 ## Risks / open questions
 
-- `ggml_l2_norm` exact formula (eps placement) — check ggml source during impl.
-- `ggml_repeat_4d` tiling order for GQA repeat — confirm `h % 16` vs interleaved.
+- ~~`ggml_l2_norm` exact formula (eps placement)~~ — RESOLVED:
+  `scale = 1/max(||x||₂, eps)`; eps is a norm floor, not added under the root
+  (ggml-cpu `ops.cpp`); qwen35.cpp passes `f_norm_rms_eps`.
+- ~~`ggml_repeat_4d` tiling order for GQA repeat~~ — RESOLVED: tiles as
+  `v_head h → q/k head h % n_qk_heads` (ggml.c `ggml_repeat`).
 - MRoPE text-only reduction assumption — validate in stage 4 conformance; if
   divergence is RoPE-shaped, revisit.
 - blk.32 MTP layer: exclude now; spec-decode integration is out of scope.
