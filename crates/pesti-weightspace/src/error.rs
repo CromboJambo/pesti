@@ -48,6 +48,10 @@ pub enum WeightSpaceError {
     #[error("GGUF error: {0}")]
     Gguf(String),
 
+    /// Safetensors parsing or I/O error from underlying loader.
+    #[error("safetensors error: {0}")]
+    Safetensors(String),
+
     /// Serialization/deserialization error.
     #[error("serialization error: {0}")]
     Serde(String),

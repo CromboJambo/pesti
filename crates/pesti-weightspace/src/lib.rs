@@ -26,11 +26,13 @@
 //! # Ok::<(), pesti_weightspace::WeightSpaceError>(())
 //! ```
 
+pub mod backend;
 pub mod error;
 pub mod peft;
 pub mod session;
 pub mod stats;
 
+pub use backend::WeightBackend;
 pub use error::{Result, WeightSpaceError};
 pub use peft::{apply_lora_adapter, lora_delta_to_edits, unmerge_lora_adapter};
 pub use session::{Snapshot, WeightEdit, WeightOp, WeightSpaceSession};

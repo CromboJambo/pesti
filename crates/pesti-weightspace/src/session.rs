@@ -1,19 +1,22 @@
 //! Weight-space session manager.
 //!
 //! Provides atomic read/edit/snapshot/rollback operations on model weights
-//! loaded from GGUF files. All edits are validated before application to
-//! guarantee atomicity — either all edits in a patch succeed or none do.
+//! loaded from GGUF or HF safetensors files. All edits are validated before
+//! application to guarantee atomicity — either all edits in a patch succeed
+//! or none do.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
-use pesti_gguf::types::{GgufHeader, GgufKvValue};
-use pesti_runner::gguf_weight_loader::{GgufWeights, load_gguf_weights};
+use pesti_gguf::types::GgufKvValue;
+use pesti_runner::gguf_weight_loader::load_gguf_weights;
+use pesti_runner::safetensors_weight_loader::load_safetensors_weights;
 use pesti_state::model::ModelRecord;
 use pesti_state::operation::{OperationDetails, OperationLog, OperationType};
-use pesti_state::{PestiState, gguf_header_hash};
+use pesti_state::{PestiState, gguf_header_hash, sha256_hex};
 use serde::{Deserialize, Serialize};
 
+use crate::backend::WeightBackend;
 use crate::error::{Result, WeightSpaceError};
 use crate::stats::{StatType, WeightStatOp, WeightStatResult};
 
@@ -51,17 +54,18 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    fn new(weights: &GgufWeights) -> Self {
-        let mut tensors = HashMap::with_capacity(weights.tensors.len());
-        for (name, data) in &weights.tensors {
+    fn new(weights: &WeightBackend) -> Self {
+        let mut tensors = HashMap::with_capacity(weights.tensors().len());
+        for (name, data) in weights.tensors() {
             tensors.insert(name.clone(), data.clone());
         }
         Self { tensors }
     }
 
-    fn apply_to(&self, weights: &mut GgufWeights) {
+    fn apply_to(&self, weights: &mut WeightBackend) {
+        let map = weights.tensors_mut();
         for (name, data) in &self.tensors {
-            if let Some(slot) = weights.tensors.get_mut(name) {
+            if let Some(slot) = map.get_mut(name) {
                 *slot = data.clone();
             }
         }
@@ -70,13 +74,15 @@ impl Snapshot {
 
 /// Weight-space session manager.
 ///
-/// Opens a GGUF model file, provides typed access to weight tensors, and
-/// supports atomic edits with snapshot/rollback for safe experimentation.
+/// Opens a GGUF or HF safetensors model file, provides typed access to weight
+/// tensors, and supports atomic edits with snapshot/rollback for safe
+/// experimentation. Both formats are normalized to f32 bytes in memory, so
+/// every operation below is format-agnostic.
 pub struct WeightSpaceSession {
     /// Original model path (for provenance).
     model_path: PathBuf,
     /// Loaded model weights (mutable — edits modify this in place).
-    weights: GgufWeights,
+    weights: WeightBackend,
     /// Snapshot stack for rollback.
     snapshots: VecDeque<Snapshot>,
 
@@ -113,7 +119,7 @@ impl WeightSpaceSession {
             });
         }
 
-        let weights = load_gguf_weights(path)?;
+        let weights = WeightBackend::Gguf(load_gguf_weights(path)?);
         Ok(Self {
             model_path: path.to_path_buf(),
             weights,
@@ -145,14 +151,14 @@ impl WeightSpaceSession {
             });
         }
 
-        let weights = load_gguf_weights(path)?;
+        let gguf = load_gguf_weights(path)?;
         let session_id = uuid::Uuid::new_v4().to_string();
 
         // Compute model ID from GGUF header
-        let model_id = gguf_header_hash(&weights.header);
+        let model_id = gguf_header_hash(&gguf.header);
 
-        // Register model in state database
-        let arch = weights
+        // Extract architecture from GGUF metadata
+        let arch = gguf
             .header
             .kv_pairs
             .iter()
@@ -166,7 +172,7 @@ impl WeightSpaceSession {
             })
             .unwrap_or_else(|| "unknown".to_string());
 
-        let quant = weights
+        let quant = gguf
             .header
             .kv_pairs
             .iter()
@@ -180,7 +186,7 @@ impl WeightSpaceSession {
             })
             .unwrap_or_else(|| "unknown".to_string());
 
-        let param_count: Option<u64> = weights
+        let param_count: Option<u64> = gguf
             .header
             .kv_pairs
             .iter()
@@ -199,7 +205,7 @@ impl WeightSpaceSession {
             architecture: arch,
             quantization: quant,
             param_count,
-            tensor_count: weights.header.tensors.len(),
+            tensor_count: gguf.header.tensors.len(),
             first_seen: None,
             last_verified: None,
         };
@@ -210,7 +216,7 @@ impl WeightSpaceSession {
 
         let session = Self {
             model_path: path.to_path_buf(),
-            weights,
+            weights: WeightBackend::Gguf(gguf),
             snapshots: VecDeque::new(),
             session_id: Some(session_id),
             model_id: Some(model_id),
@@ -224,7 +230,144 @@ impl WeightSpaceSession {
         session._log_operation(OperationDetails::Open {
             session_id: session.session_id.clone().unwrap(),
             model_path: session.model_path.to_string_lossy().to_string(),
-            tensor_count: session.weights.header.tensors.len(),
+            tensor_count: session.weights.tensor_count(),
+        })?;
+
+        Ok(session)
+    }
+
+    /// Open a weight-space session on an HF safetensors model file.
+    ///
+    /// All tensors are upcast to f32 in memory (BF16/F16 sources included),
+    /// so edits and stats operate in full precision regardless of source dtype.
+    pub fn open_safetensors(model_path: impl AsRef<Path>) -> Result<Self> {
+        let path = model_path.as_ref();
+
+        if !path.exists() {
+            return Err(WeightSpaceError::ModelFile {
+                path: path.to_path_buf(),
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "model file not found"),
+            });
+        }
+
+        let weights = load_safetensors_weights(path)
+            .map_err(|e| WeightSpaceError::Safetensors(e.to_string()))?;
+
+        Ok(Self {
+            model_path: path.to_path_buf(),
+            weights: WeightBackend::Safetensors(weights),
+            snapshots: VecDeque::new(),
+            session_id: None,
+            model_id: None,
+            state: None,
+            opened_at: std::time::Instant::now(),
+            total_edits: 0,
+            rollbacks_performed: 0,
+        })
+    }
+
+    /// Open a safetensors session with pesti-state tracking.
+    ///
+    /// Model identity is the SHA-256 of the file contents — stronger than the
+    /// GGUF path's header hash, since two models with identical structure but
+    /// different weights get distinct IDs. Architecture comes from a sibling
+    /// `config.json` when present; quantization is the majority tensor dtype.
+    pub fn open_tracked_safetensors(
+        model_path: impl AsRef<Path>,
+        state: PestiState,
+    ) -> Result<Self> {
+        let path = model_path.as_ref();
+
+        if !path.exists() {
+            return Err(WeightSpaceError::ModelFile {
+                path: path.to_path_buf(),
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "model file not found"),
+            });
+        }
+
+        let file_bytes = std::fs::read(path).map_err(|e| WeightSpaceError::ModelFile {
+            path: path.to_path_buf(),
+            source: e,
+        })?;
+        let model_id = sha256_hex(&file_bytes);
+
+        let weights = load_safetensors_weights(path)
+            .map_err(|e| WeightSpaceError::Safetensors(e.to_string()))?;
+
+        // Architecture from sibling config.json (HF convention), if present.
+        let config_path = path
+            .parent()
+            .map(|p| p.join("config.json"))
+            .unwrap_or_else(|| PathBuf::from("config.json"));
+        let arch = std::fs::read_to_string(&config_path)
+            .ok()
+            .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
+            .and_then(|v| {
+                v.get("architectures")?
+                    .get(0)?
+                    .as_str()
+                    .map(String::from)
+                    .or_else(|| {
+                        v.get("model_type")
+                            .and_then(|m| m.as_str())
+                            .map(String::from)
+                    })
+            })
+            .unwrap_or_else(|| "unknown".to_string());
+
+        // Quantization = majority tensor dtype (e.g. "BF16").
+        let quant = {
+            let mut counts: std::collections::BTreeMap<&str, usize> = Default::default();
+            for (_, (_, dtype, _)) in &weights.metadata {
+                *counts.entry(dtype.as_str()).or_default() += 1;
+            }
+            counts
+                .into_iter()
+                .max_by_key(|(_, c)| *c)
+                .map(|(d, _)| d.to_string())
+                .unwrap_or_else(|| "unknown".to_string())
+        };
+
+        let param_count: u64 = weights
+            .metadata
+            .values()
+            .map(|(shape, _, _)| shape.iter().product::<usize>() as u64)
+            .sum();
+        let tensor_count = weights.tensors.len();
+
+        let model_record = ModelRecord {
+            id: model_id.clone(),
+            path: path.to_string_lossy().to_string(),
+            architecture: arch,
+            quantization: quant,
+            param_count: Some(param_count),
+            tensor_count,
+            first_seen: None,
+            last_verified: None,
+        };
+
+        state
+            .register_model(&model_record)
+            .map_err(|e| WeightSpaceError::State(e.to_string()))?;
+
+        let session_id = uuid::Uuid::new_v4().to_string();
+
+        let session = Self {
+            model_path: path.to_path_buf(),
+            weights: WeightBackend::Safetensors(weights),
+            snapshots: VecDeque::new(),
+            session_id: Some(session_id.clone()),
+            model_id: Some(model_id),
+            state: Some(state),
+            opened_at: std::time::Instant::now(),
+            total_edits: 0,
+            rollbacks_performed: 0,
+        };
+
+        session._log_operation(OperationDetails::Open {
+            session_id,
+            model_path: session.model_path.to_string_lossy().to_string(),
+            tensor_count,
         })?;
 
         Ok(session)
@@ -287,27 +430,26 @@ impl WeightSpaceSession {
 
     /// List all tensor names in the model.
     pub fn tensor_names(&self) -> Vec<String> {
-        self.weights.tensors.keys().cloned().collect()
+        self.weights.tensors().keys().cloned().collect()
     }
 
     /// Get the shape of a tensor as a vector of dimensions.
     pub fn tensor_shape(&self, name: &str) -> Result<Vec<usize>> {
-        let shape = tensor_shape_from_header(&self.weights.header, name);
-        if shape.is_empty() {
-            return Err(WeightSpaceError::TensorNotFound(name.to_string()));
-        }
-        Ok(shape)
+        self.weights
+            .shape(name)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| WeightSpaceError::TensorNotFound(name.to_string()))
     }
 
     /// Read a single f32 value from a tensor at the given multi-dimensional index.
     pub fn read_value(&self, param: &str, index: &[usize]) -> Result<f32> {
         let data = self
             .weights
-            .tensors
+            .tensors()
             .get(param)
             .ok_or_else(|| WeightSpaceError::TensorNotFound(param.to_string()))?;
 
-        let shape = tensor_shape_from_header(&self.weights.header, param);
+        let shape = self.weights.shape(param).unwrap_or_default();
         let flat_idx = multi_to_flat_index(index, &shape, param)?;
 
         // Data is f32 bytes (4 bytes per element)
@@ -333,12 +475,13 @@ impl WeightSpaceSession {
     pub fn read_tensor(&self, param: &str) -> Result<&[f32]> {
         let data = self
             .weights
-            .tensors
+            .tensors()
             .get(param)
             .ok_or_else(|| WeightSpaceError::TensorNotFound(param.to_string()))?;
 
         // Safety: data is always f32 bytes (4-byte aligned, length multiple of 4)
-        // because load_gguf_weights dequantizes everything to f32.
+        // because both loaders normalize to f32 — GGUF dequantized at load,
+        // safetensors upcast from the source dtype.
         let ptr = data.as_ptr() as *const f32;
         let len = data.len() / std::mem::size_of::<f32>();
         Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
@@ -361,11 +504,11 @@ impl WeightSpaceSession {
 
             let data = self
                 .weights
-                .tensors
+                .tensors()
                 .get(&edit.param)
                 .ok_or_else(|| WeightSpaceError::TensorNotFound(edit.param.clone()))?;
 
-            let shape = tensor_shape_from_header(&self.weights.header, &edit.param);
+            let shape = self.weights.shape(&edit.param).unwrap_or_default();
             let flat_idx = multi_to_flat_index(&edit.index, &shape, &edit.param)?;
 
             let byte_start = flat_idx * 4;
@@ -381,13 +524,14 @@ impl WeightSpaceSession {
         // Phase 2: Apply all edits (validation passed, this can't fail)
         let tensors_modified: Vec<String> = edits.iter().map(|e| e.param.clone()).collect();
         for edit in &edits {
+            // Shape first (immutable borrow ends), then the mutable data borrow.
+            let shape = self.weights.shape(&edit.param).unwrap_or_default();
             let data = self
                 .weights
-                .tensors
+                .tensors_mut()
                 .get_mut(&edit.param)
                 .expect("validated above");
 
-            let shape = tensor_shape_from_header(&self.weights.header, &edit.param);
             let flat_idx =
                 multi_to_flat_index(&edit.index, &shape, &edit.param).expect("validated above");
 
@@ -446,8 +590,8 @@ impl WeightSpaceSession {
 
         let mut writer = SafetensorsWriter::new();
 
-        for (name, data) in &self.weights.tensors {
-            let shape = tensor_shape_from_header(&self.weights.header, name);
+        for (name, data) in self.weights.tensors() {
+            let shape = self.weights.shape(name).unwrap_or_default();
             let tensor = SafetensorTensor {
                 name: name.clone(),
                 dtype: "F32".to_string(),
@@ -457,9 +601,9 @@ impl WeightSpaceSession {
             writer.add_tensor(tensor);
         }
 
-        writer
-            .write(path)
-            .map_err(|e| WeightSpaceError::Gguf(format!("failed to write safetensors: {}", e)))?;
+        writer.write(path).map_err(|e| {
+            WeightSpaceError::Safetensors(format!("failed to write safetensors: {e}"))
+        })?;
 
         // Log the save operation with actual path
         let _ = self._log_operation(OperationDetails::Save {
@@ -571,8 +715,11 @@ impl WeightSpaceSession {
         })
     }
 
-    /// Get the underlying GgufWeights for advanced access.
-    pub fn weights(&self) -> &GgufWeights {
+    /// Get the underlying weight backend for advanced access.
+    ///
+    /// Use [`WeightBackend::format`] to dispatch on source format when touching
+    /// format-specific metadata (e.g., the GGUF header).
+    pub fn weights(&self) -> &WeightBackend {
         &self.weights
     }
 
@@ -581,7 +728,7 @@ impl WeightSpaceSession {
     /// # Safety
     /// The caller must maintain the invariant that tensor data remains
     /// valid f32 byte arrays with length matching the original element count.
-    pub fn weights_mut(&mut self) -> &mut GgufWeights {
+    pub fn weights_mut(&mut self) -> &mut WeightBackend {
         &mut self.weights
     }
 }
@@ -627,16 +774,6 @@ pub(crate) fn multi_to_flat_index(
     }
 
     Ok(flat)
-}
-
-/// Extract tensor shape from GGUF header.
-fn tensor_shape_from_header(header: &GgufHeader, name: &str) -> Vec<usize> {
-    header
-        .tensors
-        .iter()
-        .find(|t| t.name == name)
-        .map(|t| t.shape.iter().map(|&d| d as usize).collect())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
