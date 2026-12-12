@@ -207,6 +207,47 @@ new readout kernel as a later increment).
 
 Stages 1-4 complete. Stage 5 (GPU dispatch) next.
 
+### Stage 5 status (2026-12-12)
+
+**Profile (commit `d352116`).** `StepTiming` + `forward_step_timed` in the
+native engine; `examples/qwen35_cpu_profile.rs` prints per-class breakdown.
+Qwen3.5-4B BF16, CPU release, 16-step free-run: **328.7 ms/step (3.04
+tok/s)**, split FFN 50.8% / GDN 29.7% / LM head 12.1% / attention 7.4% /
+norms+misc ~0%. Decode is entirely weight-traffic-bound (~16 GB f32/step
+against ~54 GB/s effective bandwidth); the per-class byte math checks out.
+
+**Stage 5a (commit `880b6df`): device-resident f16 FFN + LM head.**
+`Qwen35GpuFfn` (`kernel/qwen35_gpu_ffn.rs`) uploads all FFN weights once
+(BF16→f16 is exact in the normal range; transposed to cuBLAS `[out,in]`
+layout) plus the tied head — ~5.8 GiB VRAM — and routes `forward_step`'s
+FFN sublayers + LM head through `gemm_f16_d2d` (f32 accumulate) and
+`swiglu_f16_n`. No new kernels; per-step PCIe traffic ~0.8 MB. Covers
+62.9% of step time. CPU path unchanged when unattached (`cpu_ffn_sublayer`
+extracted, behavior-preserving; lib tests 218/218).
+
+Gate: `examples/qwen35_gpu_ffn_gate.rs` — two-phase greedy decode (CPU vs
+GPU) in one process, ≥95% top-1 agreement expected ~100% (f16 weights exact,
+f32 accumulation; only argmax-tie noise possible). **Gate run DEFERRED** —
+all local GPUs held by live services at deferral time (strata Studio on GPU
+0 ~13.8 GB, kev-9b + strata split on GPU 1, ftw3 service); user decision
+2026-12-12. Run when ≥6 GiB VRAM frees:
+
+```
+CUDA_VISIBLE_DEVICES=<idx> cargo run --release -p pesti-runner --features cuda \
+  --example qwen35_gpu_ffn_gate -- ~/models/gguf/Qwen3.5-4B-BF16.gguf 32
+```
+
+**Stage 5b (planned).** GDN sublayer to device: in/out projections reuse the
+5a gemm path; the delta-rule state update needs one new kernel (the legacy
+`gated_deltanet_cuda.rs` is mathematically insufficient — missing the delta
+correction `d = β(v − Sᵀk)`, L2 q/k norms, per-head gated RMSNorm, output
+gate, conv1d+SiLU). GDN state itself is ~25 MB/step; nearly all of its 29.7%
+is projection GEMVs, so even a naive device path captures most of it.
+Attention (7.4%, 8 layers) can follow via the existing fused decode kernel or
+stay on CPU if handoff cost dominates. Target remains ≥3× the ~12.5 tok/s
+llama.cpp-CPU baseline; f16 VRAM-resident weights project to ~50-65 tok/s on
+sm_89 (16 GB, 672 GB/s) — gate numbers pending.
+
 ## Risks / open questions
 
 - ~~`ggml_l2_norm` exact formula (eps placement)~~ — RESOLVED:
