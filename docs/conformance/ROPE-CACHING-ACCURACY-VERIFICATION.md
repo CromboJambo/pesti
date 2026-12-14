@@ -4,6 +4,8 @@
 **Goal**: Verify claims of "unique contributions" (RoPE caching + conformance testing)  
 **Method**: Real model download + kernel benchmarks with Llama 3.1 8B dimensions
 
+> **⚠️ Historical report (August 11, 2026).** The verification command below (`benchmark_attention_simple`) no longer exists in `examples/` (quarantined during the Weeks 27-29 simplification), and the "Accuracy Score 85% / Confidence HIGH" assessment was not re-validated in later audits. Retained as a record of what was verified at the time and how.
+
 ---
 
 ## ✅ **VERIFIED: Build Time Improvement**
@@ -164,4 +166,4 @@ cargo run --package pesti-runner --features cuda,mistralrs --example e2e_gpu_inf
 ---
 
 *Generated: August 11, 2026*  
-*PESTI - Learning-first design, production-ready performance, verified contributions*
+*PESTI - Learning-first design; see root README for current claims status*

@@ -117,7 +117,7 @@ Estimated time: ~1.95s (extrapolated)
 
 ## Conclusion
 
-**PESTI ndarray CPU implementation is production-ready for:**
+**Historical assessment (superseded — see [README.md](README.md) in this directory); the ndarray CPU implementation was considered suitable for:**
 - ✅ Development and testing workflows
 - ✅ Small-batch inference (< 100 tokens)
 - ✅ Numerical conformance verification

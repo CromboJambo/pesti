@@ -3,6 +3,8 @@
 **Date**: August 2026  
 **Status**: Option A implemented, Option B available for optimization
 
+> **⚠️ Historical document (August 2026).** Retained as a record of the attention-kernel strategy decision. The "Option A is production-ready" framing below was not re-validated in later audits; current status lives in the root [README.md](../../README.md) and [ROADMAP.md](../../ROADMAP.md).
+
 ---
 
 ## Your Hardware Reality

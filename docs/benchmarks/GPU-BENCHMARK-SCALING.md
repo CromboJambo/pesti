@@ -39,7 +39,7 @@ Speedup (x)
 
 ### Key Observations
 
-1. **Peak Performance at 512 tokens** (187.63x speedup)
+1. **Peak Performance at 512 tokens** (reported as "187.63x speedup" — the report never defines the baseline; do not quote without reconstructing it)
    - Optimal utilization of GPU parallelism
    - Memory bandwidth saturation point reached
 

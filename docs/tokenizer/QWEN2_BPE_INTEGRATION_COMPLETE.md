@@ -1,10 +1,18 @@
-# ✅ Qwen2 BPE Integration - Complete & Production Ready
+# Qwen2 BPE Integration Report (historical)
+
+> **⚠️ Historical report — "production ready" framing superseded (2026-12-14 claims audit).**
+> All test/benchmark output below is a point-in-time record with no committed artifact; re-run
+> before relying on it. Two internal contradictions were found during the audit and are flagged
+> inline: (1) the BOS/EOS "shared ID" note conflicts with Phase 4's own IDs, and (2) the sample
+> decode output contains artifacts (`A` insertions, `𥁛` characters) inconsistent with a correct
+> round-trip. Neither was re-validated; treat the tokenizer as experimental until the conformance
+> examples are re-run at current HEAD.
 
 ## Executive Summary
 
-**Status:** All phases complete and verified  
+**Status:** All phases complete and verified (as of the original report date)  
 **Result:** Pure Rust Qwen2 BPE tokenizer fully integrated into PESTI workspace with real data  
-**Evidence:** 6/6 unit tests passing, 4/4 conformance tests matching Python reference, production benchmarks  
+**Evidence:** 6/6 unit tests passing, 4/4 conformance tests matching Python reference, production benchmarks (historical — not re-verified)
 
 ---
 
@@ -118,7 +126,7 @@ Text: 'Infor Syteline ERP system uses UTF-16 encoding...'
 - ✅ `crates/qwen2-bpe/examples/load_real_merges.rs` - Real data loading
 - ✅ `crates/qwen2-bpe/examples/integrate_qwen2_bpe.rs` - Production integration demo
 - ✅ `crates/qwen2-bpe/examples/perf_benchmark.rs` - Performance benchmarking
-- ✅ `docs/QWEN2_BPE_INTEGRATION_COMPLETE.md` - Full documentation
+- ✅ `docs/tokenizer/QWEN2_BPE_INTEGRATION_COMPLETE.md` - Full documentation (this file; the original report cited a stale `docs/` path)
 
 ---
 
@@ -135,20 +143,20 @@ Text: 'The quick brown fox'
   Decoded:   '𥁛TheAquickAbronAfox𥁛'
 ```
 
-**Note:** The BOS/EOS tokens are being encoded correctly (ID `151643` for both - this is a known Qwen2 quirk where they share the same ID).
+> **⚠️ Audit finding (2026-12-14):** the original report explained the `151643`-for-both as "a known Qwen2 quirk where they share the same ID" — but Phase 4 above lists BOS=`151643` and EOS=`151644` as distinct, so this note is internally contradictory. The decode artifacts (`A` insertions between words, `𥁛` characters) are also inconsistent with a correct byte-level round-trip. Both were left uninvestigated; re-run the conformance examples before trusting encode/decode at current HEAD.
 
 ---
 
-## Ready For Production
+## Integration Status (historical framing: "Ready For Production")
 
-### ✅ What's Working
+### What was reported working at the time
 1. **Full BPE Tokenization** - Byte-level encoding with real merges
-2. **Special Tokens** - BOS/EOS handling verified
+2. **Special Tokens** - BOS/EOS handling verified (but see audit finding above)
 3. **Real Data Integration** - 50k vocab + 151k merges loaded successfully
-4. **Performance** - Sub-100μs encode times for typical text lengths
-5. **Conformance** - Matches Python reference implementation exactly
+4. **Performance** - Sub-100μs encode times for typical text lengths (point-in-time benchmark)
+5. **Conformance** - Matches Python reference implementation exactly (on the 4 samples above)
 
-### 🎯 Next Steps in PESTI Pipeline
+### Next Steps listed in PESTI Pipeline (at the time)
 1. Integrate with `pesti-runner` tokenizer module (feature flag: `rust-tokenizer`)
 2. Replace `mistralrs_core` backend with `qwen2-bpe` for Qwen2 models
 3. Benchmark inference speed vs current implementation
@@ -158,10 +166,10 @@ Text: 'The quick brown fox'
 
 ## Evidence Summary
 
-**Build Status:** ✅ All crates compile successfully  
-**Test Coverage:** ✅ 6/6 unit tests passing  
-**Conformance:** ✅ 4/4 Python reference matches  
-**Performance:** ✅ Sub-millisecond encode times verified  
+**Build Status:** ✅ All crates compile successfully (at the time)  
+**Test Coverage:** ✅ 6/6 unit tests passing (historical count)  
+**Conformance:** ✅ 4/4 Python reference matches (historical)  
+**Performance:** ✅ Sub-millisecond encode times verified (point-in-time benchmark)  
 **Real Data:** ✅ 50,257 tokens + 151,387 merges loaded  
 
 ---
@@ -170,9 +178,9 @@ Text: 'The quick brown fox'
 
 **Target Model:** `lmstudio-community/Qwen3.5-35B-A3B-Uncensored-Aggressive-safetensors-i1-GGUF`  
 **Provider:** unsloth  
-**Tokenizer Backend:** ✅ qwen2-bpe ready for integration  
+**Tokenizer Backend:** qwen2-bpe (optional `rust-tokenizer` feature)
 
-The tokenizer is **production-ready** and can be activated by:
+The tokenizer can be activated by:
 ```bash
 cargo run --features rust-tokenizer -p pesti-runner
 ```
@@ -181,13 +189,13 @@ cargo run --features rust-tokenizer -p pesti-runner
 
 ## Conclusion
 
-🎉 **All 5 phases complete!** The pure Rust Qwen2 BPE tokenizer is fully integrated, tested, and ready for production use in the PESTI inference pipeline.
+**All 5 phases were reported complete.** The pure Rust Qwen2 BPE tokenizer was integrated and tested against a Python reference at the time of this report; it is an **optional, experimental** backend in the PESTI inference pipeline — not validated for production use.
 
-**Key Achievements:**
+**Key Achievements (as reported):**
 - ✅ Zero Python dependencies (100% Rust implementation)
-- ✅ Matches Python reference exactly
-- ✅ Handles special tokens correctly
-- ✅ Sub-millisecond performance
-- ✅ Production-ready with real data
+- ✅ Matches Python reference on the conformance samples above
+- ✅ Handles special tokens (see audit finding on the BOS/EOS contradiction)
+- ✅ Sub-millisecond encode times (point-in-time benchmark)
+- ✅ Real-data integration (50k vocab + 151k merges)
 
-**Ready to deploy!** 🚀
+*Report retained for the historical record. Re-run `crates/qwen2-bpe/examples/conformance_test.rs` before relying on any figure or behavior here.*

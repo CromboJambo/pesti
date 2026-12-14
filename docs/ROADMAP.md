@@ -2,7 +2,7 @@
 
 *Detailed week-by-week work, optimization analysis, and phase deliverables.*
 
-[← Back to main roadmap](../ROADMAP.md) | [pesti-runner module roadmap](../pesti-runner/ROADMAP.md)
+[← Back to main roadmap](../ROADMAP.md) | [pesti-runner module roadmap](../crates/pesti-runner/ROADMAP.md)
 
 **Goal:** Portable execution substrate for transformer inference — stable Rust, GPU-first via CUDA dispatch, validated against llama.cpp reference outputs.
 
@@ -16,7 +16,7 @@ Working GPU inference path for Qwen2.5-0.5B-Instruct with production profiling c
 - GPU weight caching via lazy upload (Week 27)
 - cuBLASLt/CUTLASS integration complete (Week 28)
 
-**Current throughput:** pesti-runner achieves **~73 tok/s** on Qwen2.5-0.5B-Instruct-Q4_K_M (RTX 3070 Ti) after persistent weight caching + GQA optimization (Week 29). Post-refactor baseline was ~16 tok/s; optimizations achieved 4.5x speedup.
+**Current throughput:** pesti-runner achieves **~73 tok/s** on Qwen2.5-0.5B-Instruct-Q4_K_M (RTX 3070 Ti) after persistent weight caching + GQA optimization (Week 29). Post-refactor baseline was ~16 tok/s; optimizations achieved 4.5x speedup. Point-in-time measurement with no committed benchmark artifact — re-run before relying on it.
 
 **Week 29 finding:** Persistent GPU weight caching (upload once at construction time) combined with GQA optimization (reduced redundant K/V cache transfers) delivered major performance improvement. Architecture simplification completed — removed dead inference engine variants, unused kernel modules, and obsolete examples.
 
@@ -219,7 +219,7 @@ See [docs/SPEC_LLM_RUNNER_TRAINING.md](SPEC_LLM_RUNNER_TRAINING.md) for the comp
 **Component 1: LLM Runner (Inference)** — Complete
 - pesti CLI binary with llama.cpp-compatible interface
 - pesti-server v2 with OpenAI-compatible API, hot-swapping, streaming
-- Performance: **~73 tok/s** on Qwen2.5-0.5B-Instruct-Q4_K_M (RTX 3070 Ti) after persistent weight caching + GQA optimization
+- Performance: **~73 tok/s** on Qwen2.5-0.5B-Instruct-Q4_K_M (RTX 3070 Ti) after persistent weight caching + GQA optimization — point-in-time Week 29 measurement, no committed benchmark artifact; re-run before relying on it
 
 **Component 2: Model Tuning & Training** — Planned (Weeks 1-8)
 - QLoRA fine-tuning pipeline with hardware-aware configuration

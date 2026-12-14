@@ -1,6 +1,6 @@
 # Strata Performance Techniques — PESTI Implementation Spec
 
-**Status:** Draft  
+**Status:** Draft — SPEC ONLY, NOT IMPLEMENTED (2026-12-14 audit): none of the techniques below exist in pesti; do not read this as a description of current behavior.  
 **Date:** 2026-12-08  
 **Source analysis:** Niko1221/Strata (MIT), Basalt fork lineage  
 **PESTI target crates:** `pesti-runner`, `pesti-server`, `pesti-gguf`
@@ -9,7 +9,7 @@
 
 ## 1. Executive Summary
 
-Strata achieves 4–6x token generation speedup over llama.cpp on identical hardware through five core techniques:
+Strata reports a 4–6x token generation speedup over llama.cpp on identical hardware (vendor claim from the Strata project; not independently verified here) through five core techniques:
 
 | Technique | Strata Result | PESTI Relevance |
 |-----------|--------------|-----------------|

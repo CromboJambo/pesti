@@ -48,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **Testing:** full suite 55 passed / 0 failed / 6 ignored; comprehensive + detailed benches exit 0
 
 ### pesti-structural + pesti-embeddings: Structural PEG Embeddings Pipeline 🧩
-**Status**: ✅ Phases 1–4 complete (Rust grammar production-ready)
+**Status**: ✅ Phases 1–4 complete (Rust grammar implemented; "production-ready" was the framing at release time — not re-validated in the 2026-12-14 claims audit)
 
 **Decision**: Implement a PEG-based structural tokenizer that extracts code structure as embedding features, complementing text-only embeddings. Grammar written in `.peg` files parsed at runtime into `StructuralGrammar`, enabling language-specific structural analysis without recompilation.
 

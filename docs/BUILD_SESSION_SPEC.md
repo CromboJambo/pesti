@@ -88,6 +88,6 @@ Use manual sync-timing profiling (Week 13 approach) to identify where time is sp
 
 ## Notes for Future Sessions
 
-After this measurement sprint, the next logical step is Phase 5: Slow-Friend Substrate (G1-G5 gates). The drift signal probing tooling already exists from Week 17 work (`capture_per_layer`, `dump_all_layers_gpu.rs`, numpy-oracle diff) and can be repurposed for G1.
+After this measurement sprint, the next logical step is Phase 5: Slow-Friend Substrate (G1-G5 gates). The drift signal probing tooling already exists from Week 17 work (`capture_per_layer`, `dump_all_layers_gpu.rs` — now quarantined in `crates/pesti-runner/examples-disabled/`; numpy-oracle diff) and can be repurposed for G1.
 
 The GPU path is now correct — it's time to measure, optimize, and then explore the Slow-Friend architecture direction.

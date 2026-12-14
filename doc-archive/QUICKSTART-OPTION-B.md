@@ -3,6 +3,14 @@
 **Date**: August 11, 2026  
 **Strategy**: Hybrid approach with mistral.rs backend for production performance
 
+> **⚠️ Archived — every command in this guide is dead at current HEAD (2026-12-14 claims audit).**
+> The `mistralrs` inference feature no longer exists (tokenizer-only per root README); the
+> `e2e_gpu_inference` / `test_mistralrs_backend` examples were quarantined to
+> `crates/pesti-runner/examples-disabled/` during the Weeks 27-29 simplification (not built by
+> default); `setup.sh` moved to `scripts/setup.sh`. The ~72 tok/s and "Matches SOTA" claims below
+> were never backed by committed artifacts. Retained for the historical record of the Option-B
+> strategy decision (August 2026). Current entry points: root README.md.
+
 ---
 
 ## TL;DR

@@ -4,11 +4,11 @@
 
 ## Current State (Week 49)
 
-Working GPU inference path for Qwen2.5-0.5B-Instruct with production profiling complete. Llama.cpp replacement track delivered (CLI, studio, server). **Hybrid architecture support (Gated DeltaNet + MoE FFN) implemented and verified on Qwen3.5-4B.**
+Working GPU inference path for Qwen2.5-0.5B-Instruct with profiling infrastructure. Llama.cpp replacement track built out (CLI, studio, server) — with known gaps: the server's SSE streaming buffers the full response before replaying it (not incremental token streaming), see the Phase 4 note below. **Hybrid architecture support (Gated DeltaNet + MoE FFN) implemented; Qwen3.5-4B native reference corrected 2026-09-12 — see correction note below.**
 
-**Throughput:** pesti-runner: ~73 tok/s vs llama.cpp: 504.04 tok/s (Qwen2.5-0.5B-Instruct-Q4_K_M, RTX 3070 Ti) after architecture simplification. Hybrid DeltaNet/MoE: ~12.5 tok/s on Qwen3.5-4B (CPU path, RTX 3070 Ti).
+**Throughput:** pesti-runner: ~73 tok/s vs llama.cpp: 504.04 tok/s (Qwen2.5-0.5B-Instruct-Q4_K_M, RTX 3070 Ti) after architecture simplification — point-in-time measurements, no benchmark artifact committed; re-run before relying on them. The hybrid ~12.5 tok/s figure is the llama.cpp-FFI baseline per the correction note below, not evidence of native-path correctness.
 
-**Week 49 focus:** Documentation consolidation and release preparation. Hybrid architecture support complete — Qwen3.5-4B inference verified with coherent text generation.
+**Week 49 focus:** Documentation consolidation and release preparation. Hybrid architecture support implemented — Qwen3.5-4B loads natively (Stage 1, verified via `examples/probe_qwen35_native_load.rs`); DeltaNet native reference semantics still incomplete per the correction note below.
 
 ## Roadmap Hierarchy
 
@@ -17,7 +17,7 @@ This document is the top-level project roadmap. Detailed implementation plans li
 | Document | Scope |
 |----------|-------|
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Detailed phase-by-phase work, completed weeks, optimization analysis |
-| [pesti-runner/ROADMAP.md](pesti-runner/ROADMAP.md) | Inference engine module: GPU dispatch, transformer layers, kernel integration |
+| [crates/pesti-runner/ROADMAP.md](crates/pesti-runner/ROADMAP.md) | Inference engine module: GPU dispatch, transformer layers, kernel integration |
 | [docs/REFACTOR_SPEC.md](docs/REFACTOR_SPEC.md) | Architecture refactor plan (fused attention, GEMM integration, KV cache quantization) |
 | [docs/spec-gpu-optimization-phases.md](docs/spec-gpu-optimization-phases.md) | GPU optimization phase specifications |
 | [docs/spec-qwen35-native-reference.md](docs/spec-qwen35-native-reference.md) | Correct Qwen3.5 native reference (Phase 3 prerequisite): exact llama.cpp semantics, gap analysis, staged plan |

@@ -10,7 +10,7 @@ PESTI follows [Semantic Versioning (SemVer)](https://semver.org/) with the follo
 
 ## Current Version
 
-**v0.1.1** - Initial production release with pure Rust dequantization
+**v0.1.1** — never cut. No git tag exists for it (the repo's only tag is `v0.1.0-pesti-structural-tokenizer`); the workspace version is currently 0.1.4. The CHANGELOG entry dated 2026-08-05 ("Initial Production Release") records intent, not a published release.
 
 ## Release Checklist
 

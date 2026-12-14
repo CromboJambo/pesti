@@ -4,6 +4,8 @@
 **Target**: Match ~72 tok/s on RTX 4070 Ti SUPER with Llama 3.1 8B Q4_K_M  
 **Current Status**: Baseline established, optimization path defined
 
+> **⚠️ Historical document (August 2026) — superseded.** The `mistralrs` inference feature referenced throughout no longer exists (tokenizer-only per root README); the ~72 tok/s target and "Production-ready" recommendation below were never backed by committed artifacts. Retained for the historical record of the parity strategy decision. See [doc-archive/QUICKSTART-OPTION-B.md](../doc-archive/QUICKSTART-OPTION-B.md) for the related Option-B guide.
+
 ---
 
 ## Current State Summary

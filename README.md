@@ -4,9 +4,9 @@
 ▄▄▄▄▄▄▄▄▄     ▄▄▄▄▄▄▄▄▄         ▄▄▄▄▄     ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄ ▄▄▄▄▄
 █████ ▀█████▄  █████ ▀████▄   ▄▓▓▓▓▀▓▓▓▓▄  ▐▓█▓█▀▓███▓▀▓▓█▓▌ █▓█▓█
 ▓███▓  ▐█▓██▓▌ ▓█▓█▓  ▐▓█▓▓▌ ▐▓▓▓▓▌ ▐▓▓▓▓▌ ▐▓▓▓▌ ▓▓▓▓▓ ▐▓▓▓▌ ▓▓▓▓▓
-▓▓▓▓▓   ▓▓▓▓▓▓ ▓▓▓▓▓   ▒▓▒▒░ ▓▒▓▒▒   ▒▒▓▒▓ ▀     ▒▓▒▓▓     ▀ ▓▓▓▒▓
-▓▓▓▒▓   ▒▒▒▒▒▒ ▒▓▓▒▓         ▓▒▓▓▒▄              ▒▒▒▒▓       ▓▒▓▓▒
-▒▓▒▓▒ ▄▒▒▒▒▒▒▌ ░▓▒▓▒▓▒       ▀▀▀▓▒▓▒░▒▒▀▄        ▒░▒▓▒       ░▒░▓▒
+▓▓▓▓▓   ▓▓▓▓▓▓ ▓█▓█▓   ▒▓▒▒░ ▓▒▓▒▒   ▒▒▓▒▓ ▀     ▒▓▒▓▓     ▀ ▓▓▓▒▓
+▓▓▓▒▓   ▒▒▒▒▒▒ ▒▓▓▒▓         ▓▒▓▓▒▄              ▒▒▒▒▓       ▓▓▓▓▒
+▒▓▒▓▒ ▄▒▒▒▒▒▒▌ ░▓▓▒▓▓▒       ▀▀▀▓▒▓▒░▒▒▀▄        ▒░▒▓▒       ░▒░▓▒
 ▓░▓▒▒▓▒▒▒░▒░▀  ░░▒░░   ░░░░░        ▀░▒░▒▒       ░░░░░       ░░░░░
 ░▀█░▀          ▀░▀░░   ▀░▀░▀ ░░▀░░   ▀░░░▄       ░░░▀░       ▀░▀░░
   ▀               ▀     ▀     ▀  ▀   ▒▀ ▀░       ▀ ▀          ▀  ▀
@@ -36,12 +36,14 @@ burn rather than just call them:
   independent pure-numpy reference.
 - **A CUDA dispatch path** (`cudarc`-based) for GPU kernels, feature-gated so
   the crate compiles and the parser/dequant layer runs without a GPU.
-- **pesti-runner**: High-performance inference engine with F16 compute via cuBLAS Hgemm — ~73 tok/s on Qwen2.5-0.5B-Instruct (RTX 3070 Ti) after major architecture simplification and persistent weight caching optimization. Supports hybrid Gated DeltaNet + MoE FFN architectures (Qwen3.5).
+- **pesti-runner**: inference engine with F16 compute via cuBLAS Hgemm — ~73 tok/s measured on Qwen2.5-0.5B-Instruct (RTX 3070 Ti) after architecture simplification and persistent weight caching (point-in-time Week 29 measurement; no benchmark artifact committed — re-run before relying on it). Experimental hybrid Gated DeltaNet + MoE FFN support (Qwen3.5); see the correction note in [ROADMAP.md](ROADMAP.md).
 - **pesti-structural-tokenizer** — AST-based Rust code tokenizer for LLM code understanding, published to crates.io (v0.1.2).
 
-The headline capability is **conformance**: every forward-pass fix is verified
+The headline capability is **conformance**: forward-pass fixes are checked
 against `conformance-corpus/ref_forward.py` (an independent numpy oracle), not
-just "it compiles" or "it runs."
+just "it compiles" or "it runs." (Caveat: the Qwen3.5 DeltaNet *native*
+reference was found non-conformant on 2026-09-12 — see the correction note in
+[ROADMAP.md](ROADMAP.md).)
 
 ---
 
@@ -55,27 +57,19 @@ cd pesti
 # Build the library (CPU path; no GPU required)
 cargo build -p pesti-runner --lib
 
-# Run the library test suite (177 unit tests: dequant, tokenizer, kvcache, DeltaNet, MoE FFN, ...)
+# Run the library test suite (dequant, tokenizer, kvcache, DeltaNet, MoE FFN, ...)
 cargo test -p pesti-runner --features cuda --lib
 
-# CPU end-to-end generation on the conformance model (coherent text)
-cargo run -p pesti-runner --release --features cuda \
-  --example cpu_e2e_generate \
-  -- conformance-corpus/qwen2.5-0.5b-instruct-q4_k_m.gguf "The capital of France is" 48
+# Dev harnesses live in crates/pesti-runner/examples/ — several carry
+# hardcoded model paths from the dev machine; edit before running:
+ls crates/pesti-runner/examples/
 
-# GPU end-to-end generation (requires CUDA device)
-cargo run -p pesti-runner --release --features cuda \
-  --example gpu_e2e_generate \
-  -- conformance-corpus/qwen2.5-0.5b-instruct-q4_k_m.gguf "The capital of France is" 48
-
-# Dump all 24 layers' hidden states + logits (the verified full-model forward
-# pass; prints per-layer norms, top-8 tokens, argmax). This is the example the
-# conformance check below diffs against the numpy oracle.
-cargo run -p pesti-runner --release --features cuda \
-  --example dump_all_layers \
-  -- conformance-corpus/qwen2.5-0.5b-instruct-q4_k_m.gguf
-
-# Reproduce the 24-layer conformance check (Rust vs numpy) — see below
+# End-to-end generation and per-layer dump examples (cpu_e2e_generate,
+# gpu_e2e_generate, dump_all_layers) were quarantined to
+# crates/pesti-runner/examples-disabled/ during the Weeks 27-29
+# simplification — git-tracked, not built by default. Restore from there
+# if you need them; the conformance reproduce commands below assume
+# dump_all_layers has been restored.
 ```
 
 > **Note on `--features cuda`:** the `transformer` module (and therefore the
@@ -95,24 +89,24 @@ cargo run -p pesti-runner --release --features cuda \
 | **24-layer CPU forward pass** | **Conformant vs numpy oracle** — max per-layer Δ 7.6e-5, correlation 1.000000 (see [Conformance](#conformance)) |
 | Coherent CPU text generation | `"The capital of France is"` → `"Paris. It is the largest city in Europe..."` |
 | Self-contained GGUF tokenizer | Fox-sentence encodes to `[785, 3974, 13876, 38835, 34208, 916, 279, 15678, 5562, 13]`, matches HF reference |
-| Library test suite | **177/177** lib unit tests pass (`--features cuda --lib`) |
-| pesti-runner F16 GPU inference | **~73 tok/s** on Qwen2.5-0.5B-Instruct-Q4_K_M (RTX 3070 Ti) — after persistent weight caching + GQA optimization (4.5x speedup from post-refactor baseline of ~16 tok/s) |
-| Hybrid DeltaNet/MoE inference | **~12.5 tok/s** on Qwen3.5-4B (hybrid Gated DeltaNet + MoE FFN, RTX 3070 Ti, CPU path) — coherent text generation verified |
-| llama.cpp FFI runner | ~218 tok/s on TinyLlama-1.1B, consistent across Q3_K_M–Q8_0 (see `pesti-runner/README.md`) |
+| Library test suite | **231 passed / 0 failed / 1 ignored** (`cargo test -p pesti-runner --features cuda --lib`, verified 2026-12-14 at current HEAD) |
+| pesti-runner F16 GPU inference | **~73 tok/s** on Qwen2.5-0.5B-Instruct-Q4_K_M (RTX 3070 Ti) — after persistent weight caching + GQA optimization (4.5x speedup from post-refactor baseline of ~16 tok/s); point-in-time measurement, no benchmark artifact committed |
+| Hybrid DeltaNet/MoE inference | **~12.5 tok/s** on Qwen3.5-4B — this is the llama.cpp-FFI baseline (CPU path), not a native-path measurement; see correction note in [ROADMAP.md](ROADMAP.md) |
+| llama.cpp FFI runner | ~218 tok/s on TinyLlama-1.1B, consistent across Q3_K_M–Q8_0 (historical, no committed artifact — recorded in `test_models/README.md`; removed from the runner README in the 2026-12-14 audit) |
 | pesti-structural-tokenizer | Published to crates.io (v0.1.2); syn-based AST parsing; folded-map span folding; budget-aware collapsing |
 
 ### 🔄 Recent Work (Weeks 30-49)
 
 **Hybrid Architecture Support (Gated DeltaNet + MoE FFN):**
-- **Gated DeltaNet layers** — linear attention with gated recurrent state, conformant vs llama.cpp reference (max Δ ~1e-4)
+- **Gated DeltaNet layers** — linear attention with gated recurrent state. **Correction (2026-09-12):** the earlier "conformant vs llama.cpp reference (max Δ ~1e-4)" claim was wrong — pesti's native reference is missing conv1d+SiLU, L2 q/k norms, the delta correction term, per-head gated RMSNorm, and the output gate (see [ROADMAP.md](ROADMAP.md))
 - **MoE FFN implementation** — router scoring, top-K expert selection, shared expert gating, weighted output combination
 - **GGUF tensor mapping** for Qwen3.5 hybrid models (DeltaNet + MoE tensor names and layouts)
 - **HybridBlock dispatch** — runtime layer routing between attention and linear-attention blocks
-- **Qwen3.5-4B inference verified** — coherent text generation on ftw3 (RTX 3070 Ti), ~12.5 tok/s CPU path
+- **Qwen3.5-4B loads natively** (verified via `examples/probe_qwen35_native_load.rs`); DeltaNet reference semantics incomplete per the correction above — the ~12.5 tok/s figure is the llama.cpp-FFI baseline
 
 **Major Architecture Simplification (Weeks 27-29):**
 Major refactor completed to improve code maintainability and eliminate technical debt:
-- **Removed dead inference engine variants** — consolidated to single production path
+- **Removed dead inference engine variants** — consolidated to a single maintained path
 - **Cleaned up unused kernel modules** — removed 15+ obsolete GPU kernel implementations
 - **Simplified weight caching** — eliminated LRU eviction overhead, now uploads weights once at construction time
 - **GQA optimization** — reduced redundant K/V cache transfers across query heads
@@ -163,7 +157,9 @@ MODEL=conformance-corpus/qwen2.5-0.5b-instruct-q4_k_m.gguf
 # numpy oracle
 python3 conformance-corpus/ref_forward.py "$MODEL" > /tmp/ref_all_layers.txt
 
-# Rust dumper (same output grammar)
+# Rust dumper (same output grammar). NOTE: dump_all_layers was quarantined to
+# crates/pesti-runner/examples-disabled/ during the Weeks 27-29 simplification —
+# copy it back to crates/pesti-runner/examples/ before building.
 cargo build -p pesti-runner --release --features cuda --example dump_all_layers
 ./target/release/examples/dump_all_layers "$MODEL" > /tmp/rust_all_layers.txt
 
@@ -232,10 +228,10 @@ Rust source → syn::parse_file() → AST walk → structural tokens
 | Metric | Value | Source |
 |--------|-------|--------|
 | CPU forward-pass correctness | max per-layer Δ 7.6e-5 vs numpy | `compare_full_vectors.py` |
-| pesti-runner F16 GPU inference (current) | **~73 tok/s** (Qwen2.5-0.5B-Instruct, RTX 3070 Ti) | Week 29 measurement after weight caching optimization |
+| pesti-runner F16 GPU inference (current) | **~73 tok/s** (Qwen2.5-0.5B-Instruct, RTX 3070 Ti) | Week 29 measurement after weight caching optimization — point-in-time, no artifact committed |
 | pesti-runner post-refactor baseline | ~16 tok/s | After architecture simplification (Weeks 27-28) |
 | llama.cpp baseline | 504.04 tok/s (same model/hardware) | Reference comparison |
-| llama.cpp FFI runner (TinyLlama-1.1B, CPU) | ~218 tok/s, <3% variance across Q3_K_M–Q8_0 | `pesti-runner/README.md` |
+| llama.cpp FFI runner (TinyLlama-1.1B, CPU) | ~218 tok/s, <3% variance across Q3_K_M–Q8_0 | historical; recorded in `test_models/README.md` (no committed artifact) |
 
 ### Optimization Journey
 | Phase | Change | Result | Improvement |
@@ -283,7 +279,8 @@ python3 conformance-corpus/ref_forward.py conformance-corpus/qwen2.5-0.5b-instru
 ```
 
 The conformance loop is the core workflow: change a kernel or op → run
-`dump_all_layers` → diff against `ref_forward.py` → confirm the per-layer
+`dump_all_layers` (quarantined in `crates/pesti-runner/examples-disabled/` —
+restore it first) → diff against `ref_forward.py` → confirm the per-layer
 deltas stay within f32 accumulation order before committing.
 
 ---
@@ -299,7 +296,7 @@ pesti/
 │   │   │   ├── kernel/        #   CUDA kernels (PTX via include_str!) + dispatch
 │   │   │   ├── dequantize.rs  #   pure-Rust K-family dequantization
 │   │   │   └── gguf_weight_loader.rs
-│   │   └── examples/          #   cpu_e2e_generate, dump_all_layers, ...
+│   │   └── examples/          #   dev harnesses (several hardcode dev-machine model paths)
 │   ├── pesti-cli/         # CLI binary for inference (enables pesti-runner/cuda)
 │   ├── pesti-gguf/        # GGUF parser crate (workspace member, v0.2.5)
 │   ├── pesti-gguf-cli/    # GGUF CLI binary crate (workspace member, `cli` feature)
@@ -356,12 +353,12 @@ known gaps), see [`docs/ROADMAP.md`](docs/ROADMAP.md). For the current 5-phase G
 - [x] CUDA dispatch path (feature-gated)
 - [x] Conformance tooling (numpy oracle + full-vector diffs)
 - [x] pesti-structural-tokenizer v0.1.2 published to crates.io
-- [x] pesti-runner F16 GPU inference — ~73 tok/s achieved after architecture simplification
+- [x] pesti-runner F16 GPU inference — ~73 tok/s achieved after architecture simplification (point-in-time measurement)
 - [x] Major codebase simplification and deduplication (Weeks 27-29)
 - [x] Persistent GPU weight caching optimization
-- [x] **Gated DeltaNet linear attention layers** — conformant vs llama.cpp reference
+- [x] **Gated DeltaNet linear attention layers** — Stage 1 (config + loader) landed; native reference corrected 2026-09-12, semantics incomplete (see [ROADMAP.md](ROADMAP.md))
 - [x] **MoE FFN implementation** — router, top-K experts, shared expert gating
-- [x] **Qwen3.5 hybrid model support** — GGUF tensor mapping + inference verified
+- [x] **Qwen3.5 hybrid model support** — GGUF tensor mapping + native load verified (`examples/probe_qwen35_native_load.rs`); DeltaNet reference semantics incomplete per correction note
 - [x] **pesti-cli binary** — CLI interface for inference with GPU layer control
 
 ### Next (frontier)
@@ -380,7 +377,7 @@ known gaps), see [`docs/ROADMAP.md`](docs/ROADMAP.md). For the current 5-phase G
 
 ---
 
-*Last updated: December 9, 2026 (Week 49 — Gated DeltaNet + MoE FFN hybrid architecture support; Qwen3.5-4B inference verified)*
+*Last updated: December 14, 2026 (claims audit — stale benchmarks relabeled historical, dead example commands fixed, Qwen3.5 DeltaNet correction propagated)*
 *This README will change as I learn more. If it looks perfect, it's lying.*
 ---
 

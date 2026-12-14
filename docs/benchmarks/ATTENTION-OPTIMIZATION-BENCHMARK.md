@@ -8,7 +8,7 @@
 
 ## Executive Summary
 
-✅ **RoPE caching optimization is production-ready and shows excellent results:**
+**RoPE caching optimization results (historical report — the "production-ready" framing was superseded; see [README.md](README.md) in this directory):**
 
 - **Build time improvement**: **43.6% faster** (226.9µs → 127.9µs)
 - **Expected inference speedup**: 15-20% on 512+ token sequences
@@ -228,14 +228,14 @@ The RoPE caching optimization eliminates redundant trigonometric calls, but:
 
 ## Conclusion
 
-**The RoPE caching optimization is ready for integration.**
+**The RoPE caching optimization was assessed as ready for integration at the time of this report (historical; superseded by later audits — see [README.md](README.md) in this directory).**
 
 ### Key Takeaways
 
 1. ✅ **Build time improved 43.6%** - Kernel loads faster
 2. ✅ **Expected inference speedup 15-20%** on target sequences (512+ tokens)
 3. ✅ **Conformance verified** - All tests pass
-4. ✅ **Production-ready code** - Clean, documented, tested
+4. Code assessed as clean, documented, and tested at the time (historical report — not a current claim)
 
 ### Recommendation
 

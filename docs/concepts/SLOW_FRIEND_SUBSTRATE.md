@@ -274,7 +274,7 @@ Both are exactly the *accumulation-drift* signature the slow friend is meant to 
 
 > Same prefix, growing `seq_len` (512 → 1024 → 2048+). Measure divergence between (a) a stable low-pass summary of the context and (b) the precise/GPU path's representation of that same span. Confirm the signal **grows with length** and is **smooth**. Then measure: does scoping routing/compaction by the stable summary keep activations closer to a low-context reference as length grows?
 
-PESTI already has the tooling for this: per-layer capture (`capture_per_layer`, `dump_all_layers_gpu.rs`), `gpu_fallback_count()`, and the numpy-oracle diff path. The probe reuses it.
+PESTI already has the tooling for this: per-layer capture (`capture_per_layer`, `dump_all_layers_gpu.rs` — quarantined in `crates/pesti-runner/examples-disabled/` during the Weeks 27-29 simplification), `gpu_fallback_count()`, and the numpy-oracle diff path. The probe reuses it.
 
 ### Design cautions (same rule, restated)
 

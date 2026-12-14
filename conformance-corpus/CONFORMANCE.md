@@ -107,7 +107,7 @@ was verified against an independent pure-numpy float32 reference
 
 | Tool | Side | Role |
 |------|------|------|
-| `pesti-runner/examples/dump_all_layers.rs` | Rust | Runs pesti's CPU forward path; dumps per-layer hidden states (head-8 + norm) and, with `--dump DIR`, the full 896-dim vectors + full logits as raw f32 |
+| `crates/pesti-runner/examples-disabled/dump_all_layers.rs` (quarantined during the Weeks 27-29 simplification — copy back to `examples/` to reproduce) | Rust | Runs pesti's CPU forward path; dumps per-layer hidden states (head-8 + norm) and, with `--dump DIR`, the full 896-dim vectors + full logits as raw f32 |
 | `ref_forward.py` | numpy | Independent Qwen2 forward oracle; prints per-layer norm + head-8, top-8, argmax |
 | `probe_all_layers.py` | numpy | All-layer generalization of `probe_layer0.py`; saves full per-layer vectors + `manifest.json` for full-vector diffing |
 | `compare_all_layers.py` | diff | Parses both text outputs; per-layer norm/head delta + top-8 + argmax verdict |

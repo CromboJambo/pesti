@@ -8,13 +8,17 @@ Benchmark models for PESTI Runner performance validation.
 # Download all benchmark models
 ./download_models.sh
 
-# Run benchmarks
-cargo run --package pesti-runner --example q4_stress_test 500 test
+# Run benchmarks (the old `q4_stress_test` example no longer exists — it was
+# removed during the Weeks 27-29 simplification). Live harnesses, with
+# hardcoded dev-machine model paths to edit first:
+cargo run -p pesti-runner --features cuda --release --example week20_real_benchmark
 ```
 
 ## Available Models
 
-| Quantization | File Size | Expected Speed | Use Case |
+> **Historical measurements, not current performance.** Point-in-time TinyLlama-1.1B numbers with no committed artifact; the benchmark example that produced them has been removed. Re-run before relying on any figure.
+
+| Quantization | File Size | Measured Speed (historical) | Use Case |
 |--------------|-----------|----------------|----------|
 | **Q3_K_M**   | ~526 MB   | 217.9 tok/s    | Smallest footprint, max speed ⚡ |
 | **Q4_K_M**   | ~638 MB   | 217.6 tok/s    | Best overall balance ⭐ |
