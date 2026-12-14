@@ -21,3 +21,4 @@ chrono = { version = "0.4", features = ["serde"] }
 tempfile = { workspace = true }
 safetensors = { workspace = true }
 proptest = "1.11.0"
+half = { workspace = true }
