@@ -1,13 +1,18 @@
 //! Spec-driven conformance testing for mistral.rs feature parity.
 //!
-//! This module defines a declarative spec format that captures the behavioral
-//! requirements of each Tier-1 capability (continuous batching, PagedAttention,
-//! speculative decoding). Tests validate pesti's implementation against these
-//! specs using real model inference on small prompts.
+//! This module defines a declarative spec format capturing behavioral targets
+//! for Tier-1 capabilities (continuous batching, PagedAttention, speculative
+//! decoding). STATUS: the specs are aspirational — PagedAttention and
+//! speculative decoding are NOT implemented in pesti, so those specs describe
+//! desired behavior, not current runtime. The default test run validates spec
+//! structure only; real-inference validation (`test_tier1_conformance`) is
+//! `#[ignore]`-gated behind PESTI_TEST_MODEL, and `run_spec`/`run_tier_specs`
+//! have no production callers yet.
 //!
 //! ## Design Principles
-//! 1. **Specs are executable**: Each spec compiles to a test that exercises the
-//!    actual runtime behavior (not just API surface).
+//! 1. **Specs are executable targets**: once a feature exists, its spec runs
+//!    against real runtime behavior (not just API surface). Today only the
+//!    structure is exercised by default tests.
 //! 2. **Quantitative thresholds**: Pass/fail is determined by measurable metrics
 //!    (throughput, latency, memory) with tolerance bands.
 //! 3. **Progressive coverage**: Tier-1 specs can be written and partially validated

@@ -249,9 +249,11 @@ pub struct LlamaRunner {
     context: Arc<Mutex<LlamaContext<'static>>>,
 }
 
-// LlamaRunner is safe to send between threads because all access to the
-// underlying llama_context is serialized through our Mutex. The raw pointer
-// itself isn't thread-safe for concurrent access, but we prevent that.
+// SAFETY NOTE (unaudited): access to the underlying llama_context is claimed
+// to be serialized through our Mutex, but the `&'static` references in this
+// struct are themselves an escape hatch — nothing prevents deriving another
+// 'static reference. Relies on single-owner discipline; not independently
+// verified against llama.cpp thread-safety guarantees.
 unsafe impl Send for LlamaRunner {}
 
 impl LlamaRunner {

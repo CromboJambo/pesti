@@ -1,7 +1,11 @@
 //! Three-tier MoE expert memory management for PESTI.
 //!
-//! Enables running Mixture-of-Experts models on hardware where total expert
-//! weights exceed VRAM, using a three-tier memory hierarchy:
+//! Designed to enable running Mixture-of-Experts models on hardware where
+//! total expert weights exceed VRAM, using a three-tier memory hierarchy.
+//!
+//! STATUS: standalone crate — no production caller integrates expert streaming
+//! yet (pesti-runner's MoE FFN materializes all experts). Groundwork, not a
+//! shipped capability.
 //!
 //! 1. **VRAM**: Adaptive cache of top-frequency routed experts
 //! 2. **RAM**: Pinned arena holding remaining experts (CPU computes misses)
@@ -14,7 +18,9 @@
 //! - [`DoorbellProtocol`]: CPU/GPU overlap coordination for zero-sync computation
 //!
 //! Design principles:
-//! - No `unsafe` code (workspace lint `unsafe_code = "forbid"`)
+//! - Mostly safe Rust: [`pinned`] contains isolated `unsafe` blocks for
+//!   raw-pointer slice views over the pinned arena; the workspace
+//!   `unsafe_code = "forbid"` lint is declared but not inherited by this crate
 //! - Build on existing PESTI patterns (`memmap2`, `half`, `tracing`)
 //! - CPU-first: all abstractions work without CUDA; GPU integration is feature-gated
 

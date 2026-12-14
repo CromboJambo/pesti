@@ -2,7 +2,7 @@
 //!
 //! Instead of loading entire quantized weight matrices into f32, this module
 //! provides functions to dequantize small tiles on-demand during GEMM operations.
-//! This reduces peak memory usage by 4-8x for quantized models.
+//! This reduces peak memory usage relative to full-tensor f32 dequantization (the "4-8x" figure previously quoted here was never measured).
 
 use crate::error::{Result, RunnerError};
 use half::f16;
@@ -492,12 +492,18 @@ impl QuantDtype {
     /// Get bytes per element for this quantization type
     pub fn bytes_per_element(&self) -> f32 {
         match self {
-            Self::Q4_0 => 0.5625, // 18 bytes / 32 elems = 0.5625 B/elem
-            Self::Q4_1 => 0.625,  // 32 elems / 20 bytes = 1.5625 B/elem
-            Self::Q8_0 => 1.0625, // 32 elems / 34 bytes = 1.0625 B/elem
-            Self::Q4_K => 1.75,   // 16 elems / 28 bytes = 1.75 B/elem
-            Self::Q5_K => 2.25,   // 16 elems / 36 bytes = 2.25 B/elem
-            Self::Q6_K => 2.625,  // 16 elems / 42 bytes = 2.625 B/elem
+            Self::Q4_0 => 0.5625, // ggml canonical: 18 bytes / 32 elems
+            Self::Q4_1 => 0.625,  // ggml canonical: 20 bytes / 32 elems
+            Self::Q8_0 => 1.0625, // ggml canonical: 34 bytes / 32 elems
+            // K-types below are TILE-LOCAL layouts used by this module's tile
+            // functions. They do NOT match ggml canonical K-quant superblocks
+            // (ggml Q4_K = 144 B/256 elems = 0.5625 B/elem, etc.), and the
+            // block-level dequantize_*_k_block fns in this file read yet other
+            // sizes (e.g. Q4_K: 16 B per 16 elems). Treat these as internal
+            // figures, not ggml-compatible ones; reconciliation is tracked work.
+            Self::Q4_K => 1.75,  // tile-local: 28 bytes / 16 elems
+            Self::Q5_K => 2.25,  // tile-local: 36 bytes / 16 elems
+            Self::Q6_K => 2.625, // tile-local: 42 bytes / 16 elems
         }
     }
 }

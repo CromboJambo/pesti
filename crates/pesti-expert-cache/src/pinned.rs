@@ -1,8 +1,10 @@
 //! Pinned memory arena for expert weight storage and activation buffers.
 //!
-//! Provides safe abstractions over large, page-aligned memory regions suitable
-//! for DMA transfers between CPU and GPU. No `unsafe` code — all operations
-//! go through safe Rust APIs or libc FFI with careful bounds checking.
+//! Provides abstractions over large, page-aligned memory regions suitable
+//! for DMA transfers between CPU and GPU. Contains isolated `unsafe` blocks
+//! (raw-pointer slice views over the arena); bounds are guaranteed by arena
+//! allocation discipline rather than per-access checks. The workspace
+//! `unsafe_code = "forbid"` lint is declared but not inherited by this crate.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
