@@ -28,7 +28,10 @@
 use crate::cuda_shim::{self, launch_kernel};
 use cudarc::driver::result::DriverError;
 use cudarc::driver::sys;
-use cudarc::driver::{DevicePtr, safe::{CudaContext, CudaStream}};
+use cudarc::driver::{
+    DevicePtr,
+    safe::{CudaContext, CudaStream},
+};
 use std::sync::Arc;
 
 /// Gated DeltaNet CUDA kernel wrapper.
@@ -240,17 +243,23 @@ impl GatedDeltaNetCudaState {
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
 
         // Zero-initialize all buffers
-        stream.memcpy_htod(&zeros_state, &mut state_dev)
+        stream
+            .memcpy_htod(&zeros_state, &mut state_dev)
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
-        stream.memcpy_htod(&zeros_gate, &mut alpha_dev)
+        stream
+            .memcpy_htod(&zeros_gate, &mut alpha_dev)
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
-        stream.memcpy_htod(&zeros_gate, &mut beta_dev)
+        stream
+            .memcpy_htod(&zeros_gate, &mut beta_dev)
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
-        stream.memcpy_htod(&zeros_gate, &mut k_dev)
+        stream
+            .memcpy_htod(&zeros_gate, &mut k_dev)
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
-        stream.memcpy_htod(&zeros_v, &mut v_dev)
+        stream
+            .memcpy_htod(&zeros_v, &mut v_dev)
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
-        stream.synchronize()
+        stream
+            .synchronize()
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
 
         Ok(Self {
@@ -294,13 +303,17 @@ impl GatedDeltaNetCudaState {
         assert_eq!(v.len(), v_size, "v size mismatch");
 
         // Upload per-step parameters to persistent temporary buffers
-        self.stream.memcpy_htod(alpha, &mut self.alpha_dev)
+        self.stream
+            .memcpy_htod(alpha, &mut self.alpha_dev)
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
-        self.stream.memcpy_htod(beta, &mut self.beta_dev)
+        self.stream
+            .memcpy_htod(beta, &mut self.beta_dev)
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
-        self.stream.memcpy_htod(k, &mut self.k_dev)
+        self.stream
+            .memcpy_htod(k, &mut self.k_dev)
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
-        self.stream.memcpy_htod(v, &mut self.v_dev)
+        self.stream
+            .memcpy_htod(v, &mut self.v_dev)
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
 
         // Get device pointers
@@ -323,7 +336,8 @@ impl GatedDeltaNetCudaState {
         )?;
 
         // Sync to ensure update completes before next step
-        self.stream.synchronize()
+        self.stream
+            .synchronize()
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
         Ok(())
     }
@@ -331,9 +345,11 @@ impl GatedDeltaNetCudaState {
     /// Reset the recurrent state to zero (e.g., between generations).
     pub fn reset_state(&mut self) -> Result<(), DriverError> {
         let zeros = vec![0.0f32; self.n_heads * self.d_state * self.d_head];
-        self.stream.memcpy_htod(&zeros, &mut self.state_dev)
+        self.stream
+            .memcpy_htod(&zeros, &mut self.state_dev)
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
-        self.stream.synchronize()
+        self.stream
+            .synchronize()
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
         Ok(())
     }
@@ -342,9 +358,11 @@ impl GatedDeltaNetCudaState {
     pub fn read_state(&self) -> Result<Vec<f32>, DriverError> {
         let size = self.n_heads * self.d_state * self.d_head;
         let mut result = vec![0.0f32; size];
-        self.stream.memcpy_dtoh(&self.state_dev, &mut result)
+        self.stream
+            .memcpy_dtoh(&self.state_dev, &mut result)
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
-        self.stream.synchronize()
+        self.stream
+            .synchronize()
             .map_err(|_| DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE))?;
         Ok(result)
     }

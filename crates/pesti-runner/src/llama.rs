@@ -286,11 +286,7 @@ impl LlamaRunner {
     /// Get the model's BOS, EOS, and NL token IDs.
     pub fn special_tokens(&self) -> (LlamaToken, LlamaToken, LlamaToken) {
         let vocab = self.model.vocab();
-        (
-            vocab.bos(),
-            vocab.eos(),
-            vocab.nl(),
-        )
+        (vocab.bos(), vocab.eos(), vocab.nl())
     }
 
     /// Encode text to tokens using the model's built-in tokenizer.

@@ -7,7 +7,7 @@
 mod tests {
     use cudarc::driver::DevicePtr;
     use pesti_runner::kernel::cuda_bridge::get_bridge;
-    use pesti_runner::kernel::gated_deltanet_cuda::{GatedDeltaNetKernel, GatedDeltaNetCudaState};
+    use pesti_runner::kernel::gated_deltanet_cuda::{GatedDeltaNetCudaState, GatedDeltaNetKernel};
 
     /// Simple deterministic PRNG for reproducible test data (xorshift32).
     struct XorShift(u32);
@@ -85,20 +85,19 @@ mod tests {
         let stream = bridge.stream();
 
         // Allocate device memory and upload data
-        let mut state_dev = unsafe { stream.alloc(n_elems) }
-            .expect("alloc state");
-        let mut alpha_dev = unsafe { stream.alloc(d_state) }
-            .expect("alloc alpha");
-        let mut beta_dev = unsafe { stream.alloc(d_state) }
-            .expect("alloc beta");
-        let mut k_dev = unsafe { stream.alloc(d_state) }
-            .expect("alloc k");
-        let mut v_dev = unsafe { stream.alloc(d_head) }
-            .expect("alloc v");
+        let mut state_dev = unsafe { stream.alloc(n_elems) }.expect("alloc state");
+        let mut alpha_dev = unsafe { stream.alloc(d_state) }.expect("alloc alpha");
+        let mut beta_dev = unsafe { stream.alloc(d_state) }.expect("alloc beta");
+        let mut k_dev = unsafe { stream.alloc(d_state) }.expect("alloc k");
+        let mut v_dev = unsafe { stream.alloc(d_head) }.expect("alloc v");
 
         // Copy data to device
-        stream.memcpy_htod(&state_init, &mut state_dev).expect("H2D state");
-        stream.memcpy_htod(&alpha, &mut alpha_dev).expect("H2D alpha");
+        stream
+            .memcpy_htod(&state_init, &mut state_dev)
+            .expect("H2D state");
+        stream
+            .memcpy_htod(&alpha, &mut alpha_dev)
+            .expect("H2D alpha");
         stream.memcpy_htod(&beta, &mut beta_dev).expect("H2D beta");
         stream.memcpy_htod(&k, &mut k_dev).expect("H2D k");
         stream.memcpy_htod(&v, &mut v_dev).expect("H2D v");
@@ -126,7 +125,9 @@ mod tests {
         stream.synchronize().expect("stream sync failed");
 
         let mut gpu_result = vec![0.0f32; n_elems];
-        stream.memcpy_dtoh(&state_dev, &mut gpu_result).expect("D2H state");
+        stream
+            .memcpy_dtoh(&state_dev, &mut gpu_result)
+            .expect("D2H state");
 
         // Compare
         let max_diff = expected
@@ -204,8 +205,12 @@ mod tests {
         let mut k_dev = unsafe { stream.alloc(gate_size) }.expect("alloc k");
         let mut v_dev = unsafe { stream.alloc(v_size) }.expect("alloc v");
 
-        stream.memcpy_htod(&state_init, &mut state_dev).expect("H2D state");
-        stream.memcpy_htod(&alpha, &mut alpha_dev).expect("H2D alpha");
+        stream
+            .memcpy_htod(&state_init, &mut state_dev)
+            .expect("H2D state");
+        stream
+            .memcpy_htod(&alpha, &mut alpha_dev)
+            .expect("H2D alpha");
         stream.memcpy_htod(&beta, &mut beta_dev).expect("H2D beta");
         stream.memcpy_htod(&k, &mut k_dev).expect("H2D k");
         stream.memcpy_htod(&v, &mut v_dev).expect("H2D v");
@@ -232,7 +237,9 @@ mod tests {
         stream.synchronize().expect("stream sync failed");
 
         let mut gpu_result = vec![0.0f32; state_size];
-        stream.memcpy_dtoh(&state_dev, &mut gpu_result).expect("D2H state");
+        stream
+            .memcpy_dtoh(&state_dev, &mut gpu_result)
+            .expect("D2H state");
 
         // Compare
         let max_diff = expected
@@ -346,7 +353,9 @@ mod tests {
 
         // Test state reset
         state_mgr.reset_state().expect("reset_state failed");
-        let reset_state = state_mgr.read_state().expect("read_state after reset failed");
+        let reset_state = state_mgr
+            .read_state()
+            .expect("read_state after reset failed");
         let max_abs = reset_state.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
         assert!(
             max_abs < 1e-7,

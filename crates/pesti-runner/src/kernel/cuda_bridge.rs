@@ -2,11 +2,11 @@
 //! Thin wrapper over cudarc's cuBLAS bindings, using hgemm (F16 matmul).
 //! Uses cudarc's safe API: CudaBlas + Gemm trait with CudaSlice memory management.
 
-use half::f16;
 #[cfg(feature = "cuda")]
 use cudarc::cublas::safe::{CudaBlas, Gemm, GemmConfig};
 #[cfg(feature = "cuda")]
 use cudarc::driver::{CudaContext, CudaStream, DevicePtr, DevicePtrMut};
+use half::f16;
 #[cfg(feature = "cuda")]
 use std::sync::Arc;
 
@@ -479,7 +479,10 @@ impl CudaBridge {
         #[cfg(feature = "cuda")]
         {
             let mut buf = unsafe { self.stream.alloc(count) }.map_err(|e| {
-                crate::error::RunnerError::Kernel(format!("cudaMalloc f16[{}] failed: {:?}", count, e))
+                crate::error::RunnerError::Kernel(format!(
+                    "cudaMalloc f16[{}] failed: {:?}",
+                    count, e
+                ))
             })?;
             Ok(buf)
         }
@@ -498,7 +501,10 @@ impl CudaBridge {
         #[cfg(feature = "cuda")]
         {
             let mut buf = unsafe { self.stream.alloc(count) }.map_err(|e| {
-                crate::error::RunnerError::Kernel(format!("cudaMalloc f32[{}] failed: {:?}", count, e))
+                crate::error::RunnerError::Kernel(format!(
+                    "cudaMalloc f32[{}] failed: {:?}",
+                    count, e
+                ))
             })?;
             Ok(buf)
         }
@@ -513,7 +519,11 @@ impl CudaBridge {
     }
 
     /// Copy f32 host data to a device buffer.
-    pub fn h2d_f32(&self, src: &[f32], dst: &mut cudarc::driver::CudaSlice<f32>) -> crate::error::Result<()> {
+    pub fn h2d_f32(
+        &self,
+        src: &[f32],
+        dst: &mut cudarc::driver::CudaSlice<f32>,
+    ) -> crate::error::Result<()> {
         #[cfg(feature = "cuda")]
         {
             self.stream.memcpy_htod(src, dst).map_err(|e| {
@@ -532,7 +542,11 @@ impl CudaBridge {
     }
 
     /// Copy f16 host data to a device buffer.
-    pub fn h2d_f16(&self, src: &[f16], dst: &mut cudarc::driver::CudaSlice<f16>) -> crate::error::Result<()> {
+    pub fn h2d_f16(
+        &self,
+        src: &[f16],
+        dst: &mut cudarc::driver::CudaSlice<f16>,
+    ) -> crate::error::Result<()> {
         #[cfg(feature = "cuda")]
         {
             self.stream.memcpy_htod(src, dst).map_err(|e| {
@@ -551,7 +565,11 @@ impl CudaBridge {
     }
 
     /// Copy f32 data from device to host.
-    pub fn d2h_f32(&self, src: &cudarc::driver::CudaSlice<f32>, dst: &mut [f32]) -> crate::error::Result<()> {
+    pub fn d2h_f32(
+        &self,
+        src: &cudarc::driver::CudaSlice<f32>,
+        dst: &mut [f32],
+    ) -> crate::error::Result<()> {
         #[cfg(feature = "cuda")]
         {
             self.stream.memcpy_dtoh(src, dst).map_err(|e| {
@@ -570,7 +588,11 @@ impl CudaBridge {
     }
 
     /// Copy f16 data from device to host.
-    pub fn d2h_f16(&self, src: &cudarc::driver::CudaSlice<f16>, dst: &mut [f16]) -> crate::error::Result<()> {
+    pub fn d2h_f16(
+        &self,
+        src: &cudarc::driver::CudaSlice<f16>,
+        dst: &mut [f16],
+    ) -> crate::error::Result<()> {
         #[cfg(feature = "cuda")]
         {
             self.stream.memcpy_dtoh(src, dst).map_err(|e| {

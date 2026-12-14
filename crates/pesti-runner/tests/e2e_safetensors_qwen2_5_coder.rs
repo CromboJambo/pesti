@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use pesti_runner::transformer::{
-    load_tokenizer_from_hf_dir, LlamaConfig, LlamaModel, SamplingConfig,
+    LlamaConfig, LlamaModel, SamplingConfig, load_tokenizer_from_hf_dir,
 };
 use rand::SeedableRng;
 
@@ -104,7 +104,9 @@ fn test_qwen2_5_coder_safetensors_inference() {
     let non_zero_count = logits.iter().filter(|v| **v != 0.0f32).count();
     println!(
         "  Logits: {} finite, {} non-zero (total {})",
-        finite_count, non_zero_count, logits.len()
+        finite_count,
+        non_zero_count,
+        logits.len()
     );
 
     assert!(

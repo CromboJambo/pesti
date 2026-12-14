@@ -30,6 +30,7 @@
 //! let out = ctx.dispatch_linear_cpu(&input, &weights, batch_size)?;
 //! ```
 
+use super::delta_kvcache::DeltaKvCache;
 use crate::error::RunnerError;
 use crate::inference_engine::InferenceEngine;
 #[cfg(feature = "cuda")]
@@ -41,7 +42,6 @@ use crate::kernel::attention_stub::{
     AttentionArch, AttentionConfig, AttentionKernel, CpuAttentionKernel,
 };
 use crate::kernel::candle_bridge;
-use super::delta_kvcache::DeltaKvCache;
 #[cfg(feature = "cuda")]
 use crate::kernel::cuda_bridge::CudaBridge;
 use crate::kernel::device_buf::DeviceBuffer;
@@ -239,7 +239,9 @@ impl DispatchContext {
         let mode = if prefer_gpu {
             ExecutionMode::Gpu {
                 backend: GpuBackend::CandleBridge,
-                arch: ComputeArch::Cuda { sm: cuda_sm.unwrap_or(86) },
+                arch: ComputeArch::Cuda {
+                    sm: cuda_sm.unwrap_or(86),
+                },
             }
         } else {
             ExecutionMode::Cpu
@@ -336,7 +338,9 @@ impl DispatchContext {
             let sm = Self::detect_cuda_sm(&engine);
             ExecutionMode::Gpu {
                 backend: GpuBackend::CandleBridge,
-                arch: ComputeArch::Cuda { sm: sm.unwrap_or(86) },
+                arch: ComputeArch::Cuda {
+                    sm: sm.unwrap_or(86),
+                },
             }
         } else {
             ExecutionMode::Cpu
@@ -393,7 +397,9 @@ impl DispatchContext {
             mode: if prefer_gpu {
                 ExecutionMode::Gpu {
                     backend: GpuBackend::CandleBridge,
-                    arch: ComputeArch::Cuda { sm: cuda_sm.unwrap_or(86) },
+                    arch: ComputeArch::Cuda {
+                        sm: cuda_sm.unwrap_or(86),
+                    },
                 }
             } else {
                 ExecutionMode::Cpu
@@ -449,7 +455,9 @@ impl DispatchContext {
                 let sm = Self::detect_cuda_sm(&self.engine);
                 ExecutionMode::Gpu {
                     backend: GpuBackend::CandleBridge,
-                    arch: ComputeArch::Cuda { sm: sm.unwrap_or(86) },
+                    arch: ComputeArch::Cuda {
+                        sm: sm.unwrap_or(86),
+                    },
                 }
             }
             #[cfg(not(feature = "cuda"))]
@@ -1333,8 +1341,10 @@ impl AttentionDispatch {
                 let mut k_mat = vec![0.0f32; cache_len * self.head_dim];
                 let mut v_mat = vec![0.0f32; cache_len * self.head_dim];
                 for j in 0..cache_len {
-                    let k_slice = Self::extract_head_slice(key_cache, true, group, j, self.head_dim);
-                    let v_slice = Self::extract_head_slice(value_cache, false, group, j, self.head_dim);
+                    let k_slice =
+                        Self::extract_head_slice(key_cache, true, group, j, self.head_dim);
+                    let v_slice =
+                        Self::extract_head_slice(value_cache, false, group, j, self.head_dim);
                     if k_slice.len() == self.head_dim {
                         for d in 0..self.head_dim {
                             k_mat[j * self.head_dim + d] = k_slice[d].to_f32();
@@ -1360,7 +1370,8 @@ impl AttentionDispatch {
 
                 for h in 0..self.num_heads {
                     let group = h / heads_per_group;
-                    let q_head = &q_rope[q_idx + h * self.head_dim..q_idx + (h + 1) * self.head_dim];
+                    let q_head =
+                        &q_rope[q_idx + h * self.head_dim..q_idx + (h + 1) * self.head_dim];
                     let k_mat = &k_matrices[group];
                     let v_mat = &v_matrices[group];
 
@@ -1381,16 +1392,22 @@ impl AttentionDispatch {
                             self.head_dim,
                             scale,
                             0.0,
-                        ).ok();
+                        )
+                        .ok();
                     }
 
                     // Per-head numerically-stable softmax (only over causal positions).
                     let causal_scores = &mut scores[..max_causal_j + 1];
-                    let max_val = causal_scores.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                    let exp_sum: f32 = causal_scores.iter()
-                        .map(|w| (*w - max_val).exp())
-                        .sum();
-                    let inv_sum = if exp_sum > 0.0 { 1.0 / exp_sum } else { 1.0 / (max_causal_j + 1) as f32 };
+                    let max_val = causal_scores
+                        .iter()
+                        .cloned()
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    let exp_sum: f32 = causal_scores.iter().map(|w| (*w - max_val).exp()).sum();
+                    let inv_sum = if exp_sum > 0.0 {
+                        1.0 / exp_sum
+                    } else {
+                        1.0 / (max_causal_j + 1) as f32
+                    };
 
                     // Normalize scores in-place to get attention weights.
                     for w in causal_scores.iter_mut() {
@@ -1409,7 +1426,8 @@ impl AttentionDispatch {
                         max_causal_j + 1,
                         1.0,
                         0.0,
-                    ).ok();
+                    )
+                    .ok();
                 }
 
                 let wo_output = self.wo.forward(ctx, &attn_output, 1)?;
@@ -1971,9 +1989,8 @@ impl AttentionDispatch {
         // This is O(d) per head — replaces the O(n*d) rebuild in forward_gpu_decode_delta.
         #[cfg(feature = "cuda")]
         if let Some(dc) = delta_cache.as_mut() {
-            dc.append(&k_rows, &v_rows).map_err(|e| {
-                DispatchError::Kernel(format!("delta cache push: {e}"))
-            })?;
+            dc.append(&k_rows, &v_rows)
+                .map_err(|e| DispatchError::Kernel(format!("delta cache push: {e}")))?;
         }
 
         // Route C: Use delta-aware decode attention kernel for single-token decode.
@@ -2359,16 +2376,26 @@ impl AttentionDispatch {
             let (k_base, k_deltas) = if let Some(dc) = delta_cache.as_ref() {
                 if dc.seq_len() == cache_len {
                     // Fast path: read pre-computed deltas (O(d) per head)
-                    (dc.k_base_head(kv_h).to_vec(), dc.k_deltas_head_flat(kv_h).to_vec())
+                    (
+                        dc.k_base_head(kv_h).to_vec(),
+                        dc.k_deltas_head_flat(kv_h).to_vec(),
+                    )
                 } else {
                     // Fallback: delta cache out of sync, rebuild from KV cache
                     let mut k_base: Vec<f32> = Vec::with_capacity(self.head_dim);
                     let mut k_deltas: Vec<i8> = Vec::with_capacity((cache_len - 1) * self.head_dim);
-                    let k_base_slice = Self::extract_head_slice(key_cache, true, kv_h, 0, self.head_dim);
-                    k_base.extend_from_slice(&k_base_slice.iter().map(|&x| x.to_f32()).collect::<Vec<f32>>());
+                    let k_base_slice =
+                        Self::extract_head_slice(key_cache, true, kv_h, 0, self.head_dim);
+                    k_base.extend_from_slice(
+                        &k_base_slice
+                            .iter()
+                            .map(|&x| x.to_f32())
+                            .collect::<Vec<f32>>(),
+                    );
                     let mut prev_k: Vec<f32> = k_base.clone();
                     for j in 1..cache_len {
-                        let k_slice = Self::extract_head_slice(key_cache, true, kv_h, j, self.head_dim);
+                        let k_slice =
+                            Self::extract_head_slice(key_cache, true, kv_h, j, self.head_dim);
                         let k_cur: Vec<f32> = k_slice.iter().map(|&x| x.to_f32()).collect();
                         for i in 0..self.head_dim {
                             let delta = k_cur[i] - prev_k[i];
@@ -2383,8 +2410,14 @@ impl AttentionDispatch {
                 // No delta cache: rebuild from KV cache
                 let mut k_base: Vec<f32> = Vec::with_capacity(self.head_dim);
                 let mut k_deltas: Vec<i8> = Vec::with_capacity((cache_len - 1) * self.head_dim);
-                let k_base_slice = Self::extract_head_slice(key_cache, true, kv_h, 0, self.head_dim);
-                k_base.extend_from_slice(&k_base_slice.iter().map(|&x| x.to_f32()).collect::<Vec<f32>>());
+                let k_base_slice =
+                    Self::extract_head_slice(key_cache, true, kv_h, 0, self.head_dim);
+                k_base.extend_from_slice(
+                    &k_base_slice
+                        .iter()
+                        .map(|&x| x.to_f32())
+                        .collect::<Vec<f32>>(),
+                );
                 let mut prev_k: Vec<f32> = k_base.clone();
                 for j in 1..cache_len {
                     let k_slice = Self::extract_head_slice(key_cache, true, kv_h, j, self.head_dim);
@@ -2402,15 +2435,25 @@ impl AttentionDispatch {
             // Build V base + deltas from delta cache or rebuild from KV cache.
             let (v_base, v_deltas) = if let Some(dc) = delta_cache.as_ref() {
                 if dc.seq_len() == cache_len {
-                    (dc.v_base_head(kv_h).to_vec(), dc.v_deltas_head_flat(kv_h).to_vec())
+                    (
+                        dc.v_base_head(kv_h).to_vec(),
+                        dc.v_deltas_head_flat(kv_h).to_vec(),
+                    )
                 } else {
                     let mut v_base: Vec<f32> = Vec::with_capacity(self.head_dim);
                     let mut v_deltas: Vec<i8> = Vec::with_capacity((cache_len - 1) * self.head_dim);
-                    let v_base_slice = Self::extract_head_slice(value_cache, false, kv_h, 0, self.head_dim);
-                    v_base.extend_from_slice(&v_base_slice.iter().map(|&x| x.to_f32()).collect::<Vec<f32>>());
+                    let v_base_slice =
+                        Self::extract_head_slice(value_cache, false, kv_h, 0, self.head_dim);
+                    v_base.extend_from_slice(
+                        &v_base_slice
+                            .iter()
+                            .map(|&x| x.to_f32())
+                            .collect::<Vec<f32>>(),
+                    );
                     let mut prev_v: Vec<f32> = v_base.clone();
                     for j in 1..cache_len {
-                        let v_slice = Self::extract_head_slice(value_cache, false, kv_h, j, self.head_dim);
+                        let v_slice =
+                            Self::extract_head_slice(value_cache, false, kv_h, j, self.head_dim);
                         let v_cur: Vec<f32> = v_slice.iter().map(|&x| x.to_f32()).collect();
                         for i in 0..self.head_dim {
                             let delta = v_cur[i] - prev_v[i];
@@ -2424,11 +2467,18 @@ impl AttentionDispatch {
             } else {
                 let mut v_base: Vec<f32> = Vec::with_capacity(self.head_dim);
                 let mut v_deltas: Vec<i8> = Vec::with_capacity((cache_len - 1) * self.head_dim);
-                let v_base_slice = Self::extract_head_slice(value_cache, false, kv_h, 0, self.head_dim);
-                v_base.extend_from_slice(&v_base_slice.iter().map(|&x| x.to_f32()).collect::<Vec<f32>>());
+                let v_base_slice =
+                    Self::extract_head_slice(value_cache, false, kv_h, 0, self.head_dim);
+                v_base.extend_from_slice(
+                    &v_base_slice
+                        .iter()
+                        .map(|&x| x.to_f32())
+                        .collect::<Vec<f32>>(),
+                );
                 let mut prev_v: Vec<f32> = v_base.clone();
                 for j in 1..cache_len {
-                    let v_slice = Self::extract_head_slice(value_cache, false, kv_h, j, self.head_dim);
+                    let v_slice =
+                        Self::extract_head_slice(value_cache, false, kv_h, j, self.head_dim);
                     let v_cur: Vec<f32> = v_slice.iter().map(|&x| x.to_f32()).collect();
                     for i in 0..self.head_dim {
                         let delta = v_cur[i] - prev_v[i];
@@ -2446,67 +2496,93 @@ impl AttentionDispatch {
             let delta_bytes = std::mem::size_of::<i8>() * (cache_len - 1) * self.head_dim;
             let out_bytes = std::mem::size_of::<f32>() * self.head_dim;
 
-            let q_handle = ctx.memory.alloc(q_bytes)
+            let q_handle = ctx
+                .memory
+                .alloc(q_bytes)
                 .map_err(|e| DispatchError::Memory(format!("alloc q: {e}")))?;
-            let k_base_handle = ctx.memory.alloc(base_bytes)
+            let k_base_handle = ctx
+                .memory
+                .alloc(base_bytes)
                 .map_err(|e| DispatchError::Memory(format!("alloc k_base: {e}")))?;
-            let v_base_handle = ctx.memory.alloc(base_bytes)
+            let v_base_handle = ctx
+                .memory
+                .alloc(base_bytes)
                 .map_err(|e| DispatchError::Memory(format!("alloc v_base: {e}")))?;
-            let k_delta_handle = ctx.memory.alloc(delta_bytes)
+            let k_delta_handle = ctx
+                .memory
+                .alloc(delta_bytes)
                 .map_err(|e| DispatchError::Memory(format!("alloc k_deltas: {e}")))?;
-            let v_delta_handle = ctx.memory.alloc(delta_bytes)
+            let v_delta_handle = ctx
+                .memory
+                .alloc(delta_bytes)
                 .map_err(|e| DispatchError::Memory(format!("alloc v_deltas: {e}")))?;
-            let out_handle = ctx.memory.alloc(out_bytes)
+            let out_handle = ctx
+                .memory
+                .alloc(out_bytes)
                 .map_err(|e| DispatchError::Memory(format!("alloc out: {e}")))?;
 
             // Transfer Q (f32) to device
             let q_raw = unsafe { std::slice::from_raw_parts(q_row.as_ptr() as *const u8, q_bytes) };
-            ctx.memory.h2d(q_raw, q_handle)
+            ctx.memory
+                .h2d(q_raw, q_handle)
                 .map_err(|e| DispatchError::Transfer(format!("H2D q: {e}")))?;
 
             // Transfer K base + deltas
-            let k_base_raw = unsafe { std::slice::from_raw_parts(k_base.as_ptr() as *const u8, base_bytes) };
-            ctx.memory.h2d(k_base_raw, k_base_handle)
+            let k_base_raw =
+                unsafe { std::slice::from_raw_parts(k_base.as_ptr() as *const u8, base_bytes) };
+            ctx.memory
+                .h2d(k_base_raw, k_base_handle)
                 .map_err(|e| DispatchError::Transfer(format!("H2D k_base: {e}")))?;
 
-            let v_base_raw = unsafe { std::slice::from_raw_parts(v_base.as_ptr() as *const u8, base_bytes) };
-            ctx.memory.h2d(v_base_raw, v_base_handle)
+            let v_base_raw =
+                unsafe { std::slice::from_raw_parts(v_base.as_ptr() as *const u8, base_bytes) };
+            ctx.memory
+                .h2d(v_base_raw, v_base_handle)
                 .map_err(|e| DispatchError::Transfer(format!("H2D v_base: {e}")))?;
 
-            let k_delta_raw = unsafe { std::slice::from_raw_parts(k_deltas.as_ptr() as *const u8, delta_bytes) };
-            ctx.memory.h2d(k_delta_raw, k_delta_handle)
+            let k_delta_raw =
+                unsafe { std::slice::from_raw_parts(k_deltas.as_ptr() as *const u8, delta_bytes) };
+            ctx.memory
+                .h2d(k_delta_raw, k_delta_handle)
                 .map_err(|e| DispatchError::Transfer(format!("H2D k_deltas: {e}")))?;
 
-            let v_delta_raw = unsafe { std::slice::from_raw_parts(v_deltas.as_ptr() as *const u8, delta_bytes) };
-            ctx.memory.h2d(v_delta_raw, v_delta_handle)
+            let v_delta_raw =
+                unsafe { std::slice::from_raw_parts(v_deltas.as_ptr() as *const u8, delta_bytes) };
+            ctx.memory
+                .h2d(v_delta_raw, v_delta_handle)
                 .map_err(|e| DispatchError::Transfer(format!("H2D v_deltas: {e}")))?;
 
             // Launch delta-aware fused decode attention kernel
             if let Some(ref kernel) = self.delta_decode_kernel {
-                kernel.launch(
-                    q_handle.as_ptr() as u64,
-                    k_base_handle.as_ptr() as u64,
-                    v_base_handle.as_ptr() as u64,
-                    k_delta_handle.as_ptr() as u64,
-                    v_delta_handle.as_ptr() as u64,
-                    k_step,
-                    v_step,
-                    scale,
-                    cache_len,
-                    self.head_dim,
-                    out_handle.as_ptr() as u64,
-                ).map_err(|e| DispatchError::Kernel(format!("delta decode kernel: {e}")))?;
+                kernel
+                    .launch(
+                        q_handle.as_ptr() as u64,
+                        k_base_handle.as_ptr() as u64,
+                        v_base_handle.as_ptr() as u64,
+                        k_delta_handle.as_ptr() as u64,
+                        v_delta_handle.as_ptr() as u64,
+                        k_step,
+                        v_step,
+                        scale,
+                        cache_len,
+                        self.head_dim,
+                        out_handle.as_ptr() as u64,
+                    )
+                    .map_err(|e| DispatchError::Kernel(format!("delta decode kernel: {e}")))?;
             }
 
             // Synchronize and read back
-            ctx.memory.sync()
+            ctx.memory
+                .sync()
                 .map_err(|e| DispatchError::Kernel(format!("sync: {e}")))?;
 
             let mut out_f32 = vec![0.0f32; self.head_dim];
             let out_ptr = unsafe { std::ptr::addr_of_mut!(out_f32[0]) as *mut u8 };
-            ctx.memory.d2h(out_handle, unsafe {
-                std::slice::from_raw_parts_mut(out_ptr, out_bytes)
-            }).map_err(|e| DispatchError::Transfer(format!("D2H out: {e}")))?;
+            ctx.memory
+                .d2h(out_handle, unsafe {
+                    std::slice::from_raw_parts_mut(out_ptr, out_bytes)
+                })
+                .map_err(|e| DispatchError::Transfer(format!("D2H out: {e}")))?;
 
             // Free device buffers
             let _ = ctx.memory.free(q_handle);
@@ -2681,7 +2757,9 @@ impl LayerDispatch {
 
         {
             let _timer = profiler::time(profiler::KernelCategory::Gemm);
-            let ffn_out = self.feed_forward.forward(ctx, &normed_ffn, effective_batch)?;
+            let ffn_out = self
+                .feed_forward
+                .forward(ctx, &normed_ffn, effective_batch)?;
 
             // Residual: h + ffn_out
             for i in 0..h.len() {

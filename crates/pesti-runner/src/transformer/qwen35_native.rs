@@ -27,12 +27,12 @@
 use std::path::Path;
 
 use crate::error::{Result, RunnerError};
-use crate::gguf_weight_loader::{load_gguf_weights_f32_only, GgufWeights};
+use crate::gguf_weight_loader::{GgufWeights, load_gguf_weights_f32_only};
 use crate::transformer::qwen35_attn::{
     attention_decode, rmsnorm_per_head, rope_per_head, split_qg,
 };
 use crate::transformer::qwen35_gdn::{
-    qwen35_gdn_decode_step, sigmoid, silu, Qwen35GdnDims, Qwen35GdnState,
+    Qwen35GdnDims, Qwen35GdnState, qwen35_gdn_decode_step, sigmoid, silu,
 };
 
 // ---------------------------------------------------------------------------

@@ -31,13 +31,13 @@
 //! ```
 
 use crate::llama::{KvCacheType, SamplingConfig};
-use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::context::LlamaContext;
+use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_backend;
-use llama_cpp_2::model::params::LlamaModelParams;
-use llama_cpp_2::model::LlamaModel;
-use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::llama_batch::LlamaBatch;
+use llama_cpp_2::model::LlamaModel;
+use llama_cpp_2::model::params::LlamaModelParams;
+use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 use rand::SeedableRng;
 use std::collections::HashMap;
@@ -504,7 +504,9 @@ impl BatchScheduler {
                         let last_idx = batch_entries.len() - 1;
                         logits_indices.push(last_idx);
                     }
-                    seq.state = SeqState::Prefilling { chunk_start: chunk_end };
+                    seq.state = SeqState::Prefilling {
+                        chunk_start: chunk_end,
+                    };
                 }
                 SeqState::Prefilling { chunk_start } => {
                     if *chunk_start >= seq.prompt_tokens.len() {
@@ -532,7 +534,9 @@ impl BatchScheduler {
                         let last_idx = batch_entries.len() - 1;
                         logits_indices.push(last_idx);
                     }
-                    seq.state = SeqState::Prefilling { chunk_start: chunk_end };
+                    seq.state = SeqState::Prefilling {
+                        chunk_start: chunk_end,
+                    };
                 }
                 _ => {}
             }
@@ -596,17 +600,11 @@ impl BatchScheduler {
                 drop(model);
 
                 // Check for EOS or stop tokens
-                let eos_token = self
-                    .model
-                    .lock()
-                    .map_err(|e| e.to_string())?
-                    .vocab()
-                    .eos();
+                let eos_token = self.model.lock().map_err(|e| e.to_string())?.vocab().eos();
                 if next_token == eos_token {
                     seq.state = SeqState::Completed(FinishReason::EosToken);
                 } else if seq.stop_tokens.contains(&next_token) {
-                    seq.state =
-                        SeqState::Completed(FinishReason::StopToken(next_token.0 as u32));
+                    seq.state = SeqState::Completed(FinishReason::StopToken(next_token.0 as u32));
                 } else if seq.generated_tokens.len() as u32 >= seq.max_tokens {
                     seq.state = SeqState::Completed(FinishReason::MaxTokens);
                 } else {
@@ -854,9 +852,11 @@ mod tests {
         assert_eq!(FinishReason::MaxTokens.to_string(), "length");
         assert_eq!(FinishReason::EosToken.to_string(), "eos");
         assert_eq!(FinishReason::StopToken(42).to_string(), "stop (token 42)");
-        assert!(FinishReason::Error("test".to_string())
-            .to_string()
-            .contains("test"));
+        assert!(
+            FinishReason::Error("test".to_string())
+                .to_string()
+                .contains("test")
+        );
     }
 
     #[test]

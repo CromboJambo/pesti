@@ -11,24 +11,26 @@ use pesti_gguf::types::GgufHeader;
 use std::sync::{Arc, Mutex};
 use tracing::debug;
 
-use crate::{Result, RunnerError};
 use crate::gguf_weight_loader::{GgufWeights, load_gguf_weights};
 use crate::kernel::dispatch::DispatchContext;
 #[cfg(feature = "cuda")]
 use crate::kernel::q4k_kvcache::Q4KVCache;
 #[cfg(feature = "cuda")]
 use crate::kernel::rope::CudaRopeKernel;
-use crate::kernel::{delta_kvcache::DeltaKvCache, GemmKernel, Kvcache};
+use crate::kernel::{GemmKernel, Kvcache, delta_kvcache::DeltaKvCache};
 use crate::model_loader::GgufHeaderExt;
 use crate::safetensors_weight_loader::SafetensorsWeights;
 use crate::transformer::gated_deltanet::GatedDeltaNetConfig;
-use crate::transformer::hybrid_block::{AttentionType, DeltaNetLayer, HybridBlock, HybridDeltaNetConfig};
+use crate::transformer::hybrid_block::{
+    AttentionType, DeltaNetLayer, HybridBlock, HybridDeltaNetConfig,
+};
 use crate::transformer::layer::{Attention, FeedForward, TransformerLayer};
 use crate::transformer::linear::Linear;
 use crate::transformer::rms_norm::RmsNorm;
 use crate::transformer::rope::RopeConfig;
 use crate::transformer::tokenizer::{GgufTokenizerConfig, load_tokenizer_from_gguf};
 use crate::weight_store::WeightStore;
+use crate::{Result, RunnerError};
 
 /// Model architecture family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -178,7 +180,8 @@ impl LlamaConfig {
         let intermediate_dim = match arch {
             ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35 => header
                 .get_kv_u32(&format!("{arch_str}.feed_forward_length"))
-                .unwrap_or(11008) as usize,
+                .unwrap_or(11008)
+                as usize,
             _ => header
                 .get_kv_u32("llama.feed_forward_length")
                 .or_else(|| header.get_kv_u32("general.architecture.ffn_size"))
@@ -192,51 +195,71 @@ impl LlamaConfig {
             .unwrap_or(1e-5);
 
         // Qwen35-specific: parse SSM parameters and recurrent layer pattern
-        let (ssm_d_conv, ssm_d_state, ssm_n_group, ssm_dt_rank, recurrent_layers) = if arch == ModelArch::Qwen35 {
-            let ssm_d_conv = header.get_kv_u32(&format!("{arch_str}.ssm.conv_kernel")).map(|v| v as usize);
-            let ssm_d_state = header.get_kv_u32(&format!("{arch_str}.ssm.state_size")).map(|v| v as usize);
-            let ssm_n_group = header.get_kv_u32(&format!("{arch_str}.ssm.group_count")).map(|v| v as usize);
-            let ssm_dt_rank = header.get_kv_u32(&format!("{arch_str}.ssm.time_step_rank")).map(|v| v as usize);
+        let (ssm_d_conv, ssm_d_state, ssm_n_group, ssm_dt_rank, recurrent_layers) =
+            if arch == ModelArch::Qwen35 {
+                let ssm_d_conv = header
+                    .get_kv_u32(&format!("{arch_str}.ssm.conv_kernel"))
+                    .map(|v| v as usize);
+                let ssm_d_state = header
+                    .get_kv_u32(&format!("{arch_str}.ssm.state_size"))
+                    .map(|v| v as usize);
+                let ssm_n_group = header
+                    .get_kv_u32(&format!("{arch_str}.ssm.group_count"))
+                    .map(|v| v as usize);
+                let ssm_dt_rank = header
+                    .get_kv_u32(&format!("{arch_str}.ssm.time_step_rank"))
+                    .map(|v| v as usize);
 
-            // Detect recurrent layers from metadata or default to interval-of-4 pattern
-            let recurrent_layers = if let Some(layers_str) = header.get_kv_str(&format!("{arch_str}.attention.recurrent_layers")) {
-                // Parse comma-separated layer indices
-                let layers: Vec<usize> = layers_str
-                    .split(',')
-                    .filter_map(|s| s.trim().parse::<usize>().ok())
-                    .collect();
-                let mut pattern = vec![false; num_layers];
-                for idx in layers {
-                    if idx < num_layers {
-                        pattern[idx] = true;
+                // Detect recurrent layers from metadata or default to interval-of-4 pattern
+                let recurrent_layers = if let Some(layers_str) =
+                    header.get_kv_str(&format!("{arch_str}.attention.recurrent_layers"))
+                {
+                    // Parse comma-separated layer indices
+                    let layers: Vec<usize> = layers_str
+                        .split(',')
+                        .filter_map(|s| s.trim().parse::<usize>().ok())
+                        .collect();
+                    let mut pattern = vec![false; num_layers];
+                    for idx in layers {
+                        if idx < num_layers {
+                            pattern[idx] = true;
+                        }
                     }
-                }
-                Some(pattern)
+                    Some(pattern)
+                } else {
+                    // Default: 3 DeltaNet + 1 Attention per group of 4
+                    let mut pattern = vec![false; num_layers];
+                    for i in 0..num_layers {
+                        if i % 4 != 3 {
+                            pattern[i] = true;
+                        }
+                    }
+                    Some(pattern)
+                };
+
+                (
+                    ssm_d_conv,
+                    ssm_d_state,
+                    ssm_n_group,
+                    ssm_dt_rank,
+                    recurrent_layers,
+                )
             } else {
-                // Default: 3 DeltaNet + 1 Attention per group of 4
-                let mut pattern = vec![false; num_layers];
-                for i in 0..num_layers {
-                    if i % 4 != 3 {
-                        pattern[i] = true;
-                    }
-                }
-                Some(pattern)
+                (None, None, None, None, None)
             };
-
-            (ssm_d_conv, ssm_d_state, ssm_n_group, ssm_dt_rank, recurrent_layers)
-        } else {
-            (None, None, None, None, None)
-        };
 
         // Build attention_types from recurrent_layers for hybrid models
         let attention_types = recurrent_layers.as_ref().map(|layers| {
-            layers.iter().map(|&is_recurrent| {
-                if is_recurrent {
-                    AttentionType::GatedDeltaNet
-                } else {
-                    AttentionType::FullAttention
-                }
-            }).collect()
+            layers
+                .iter()
+                .map(|&is_recurrent| {
+                    if is_recurrent {
+                        AttentionType::GatedDeltaNet
+                    } else {
+                        AttentionType::FullAttention
+                    }
+                })
+                .collect()
         });
 
         // Build delta_net_config for hybrid models with recurrent layers
@@ -444,19 +467,14 @@ impl LlamaConfig {
             })
             .unwrap_or(ModelArch::Llama);
 
-        let get_u64 = |key: &str| -> Option<u64> {
-            json.get(key).and_then(|v| v.as_u64())
-        };
-        let get_f32 = |key: &str| -> Option<f32> {
-            json.get(key).and_then(|v| v.as_f64()).map(|v| v as f32)
-        };
+        let get_u64 = |key: &str| -> Option<u64> { json.get(key).and_then(|v| v.as_u64()) };
+        let get_f32 =
+            |key: &str| -> Option<f32> { json.get(key).and_then(|v| v.as_f64()).map(|v| v as f32) };
 
         let embed_dim = get_u64("hidden_size")
             .or_else(|| get_u64("dim"))
             .map(|v| v as usize)
-            .ok_or_else(|| {
-                RunnerError::ModelLoad("config.json missing hidden_size".to_string())
-            })?;
+            .ok_or_else(|| RunnerError::ModelLoad("config.json missing hidden_size".to_string()))?;
 
         let num_heads = get_u64("num_attention_heads")
             .or_else(|| get_u64("n_heads"))
@@ -470,7 +488,11 @@ impl LlamaConfig {
             .or_else(|| get_u64("n_layers"))
             .map(|v| v as usize)
             .unwrap_or(32);
-        let head_dim = if num_heads > 0 { embed_dim / num_heads } else { 64 };
+        let head_dim = if num_heads > 0 {
+            embed_dim / num_heads
+        } else {
+            64
+        };
         let intermediate_dim = get_u64("intermediate_size")
             .or_else(|| get_u64("ffn_dim"))
             .map(|v| v as usize)
@@ -523,7 +545,9 @@ impl LlamaConfig {
     pub fn layer_prefix(&self, layer_idx: usize) -> String {
         match self.arch {
             ModelArch::Gemma => format!("model.layers.{layer_idx}."),
-            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35 | ModelArch::Llama => format!("blk.{layer_idx}."),
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35 | ModelArch::Llama => {
+                format!("blk.{layer_idx}.")
+            }
             _ => format!("layers.{layer_idx}."),
         }
     }
@@ -706,13 +730,25 @@ impl LlamaModel {
             // Apply weights only to attention layers (DeltaNet layers have their own loading path)
             if let Some(attn_layer) = layer.as_attention_mut() {
                 let prefix = self.config.layer_prefix(layer_idx);
-                
+
                 // Attention weights
-                apply_to_linear(&mut attn_layer.attention.wq, &format!("{prefix}attn_q.weight"));
-                apply_to_linear(&mut attn_layer.attention.wk, &format!("{prefix}attn_k.weight"));
-                apply_to_linear(&mut attn_layer.attention.wv, &format!("{prefix}attn_v.weight"));
-                apply_to_linear(&mut attn_layer.attention.wo, &format!("{prefix}attn_output.weight"));
-                
+                apply_to_linear(
+                    &mut attn_layer.attention.wq,
+                    &format!("{prefix}attn_q.weight"),
+                );
+                apply_to_linear(
+                    &mut attn_layer.attention.wk,
+                    &format!("{prefix}attn_k.weight"),
+                );
+                apply_to_linear(
+                    &mut attn_layer.attention.wv,
+                    &format!("{prefix}attn_v.weight"),
+                );
+                apply_to_linear(
+                    &mut attn_layer.attention.wo,
+                    &format!("{prefix}attn_output.weight"),
+                );
+
                 // Also try alternative naming conventions
                 for name in [
                     format!("{prefix}attention.wq.weight"),
@@ -724,9 +760,18 @@ impl LlamaModel {
                 }
 
                 // FFN weights
-                apply_to_linear(&mut attn_layer.feed_forward.w1, &format!("{prefix}ffn_gate.weight"));
-                apply_to_linear(&mut attn_layer.feed_forward.w2, &format!("{prefix}ffn_down.weight"));
-                apply_to_linear(&mut attn_layer.feed_forward.w3, &format!("{prefix}ffn_up.weight"));
+                apply_to_linear(
+                    &mut attn_layer.feed_forward.w1,
+                    &format!("{prefix}ffn_gate.weight"),
+                );
+                apply_to_linear(
+                    &mut attn_layer.feed_forward.w2,
+                    &format!("{prefix}ffn_down.weight"),
+                );
+                apply_to_linear(
+                    &mut attn_layer.feed_forward.w3,
+                    &format!("{prefix}ffn_up.weight"),
+                );
             }
         }
 
@@ -741,8 +786,14 @@ impl LlamaModel {
         }
 
         // Log how many layers got quantized
-        let quant_count = self.layers.iter()
-            .filter(|l| l.as_attention().map(|a| a.attention.wq.is_quantized()).unwrap_or(false))
+        let quant_count = self
+            .layers
+            .iter()
+            .filter(|l| {
+                l.as_attention()
+                    .map(|a| a.attention.wq.is_quantized())
+                    .unwrap_or(false)
+            })
             .count();
         if quant_count > 0 {
             tracing::info!(
@@ -823,7 +874,9 @@ impl LlamaModel {
         // Build transformer layers
         let mut layers = Vec::with_capacity(config.num_layers);
         for layer_idx in 0..config.num_layers {
-            let is_delta_net = config.attention_types.as_ref()
+            let is_delta_net = config
+                .attention_types
+                .as_ref()
                 .and_then(|types| types.get(layer_idx))
                 .map(|t| matches!(t, AttentionType::GatedDeltaNet))
                 .unwrap_or(false);
@@ -839,8 +892,9 @@ impl LlamaModel {
 
                 let attention_norm_name = match config.arch {
                     ModelArch::Gemma => format!("{prefix}input_layernorm.weight"),
-                    ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama
-                    | ModelArch::Qwen35 => format!("{prefix}attn_norm.weight"),
+                    ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama | ModelArch::Qwen35 => {
+                        format!("{prefix}attn_norm.weight")
+                    }
                     _ => format!("{prefix}attention_norm.weight"),
                 };
 
@@ -848,7 +902,8 @@ impl LlamaModel {
                     .ok_or_else(|| RunnerError::ModelLoad(format!(
                         "missing attention norm for DeltaNet layer {} (tried {attention_norm_name})", layer_idx
                     )))?;
-                let attention_norm = RmsNorm::new(bytes_to_f32_vec(attention_norm_data), config.rms_norm_eps);
+                let attention_norm =
+                    RmsNorm::new(bytes_to_f32_vec(attention_norm_data), config.rms_norm_eps);
 
                 // Qwen3.5 names the post-attention norm `post_attention_norm`;
                 // llama-style hybrids use `ffn_norm`.
@@ -856,13 +911,21 @@ impl LlamaModel {
                     ModelArch::Qwen35 => format!("{prefix}post_attention_norm.weight"),
                     _ => format!("{prefix}ffn_norm.weight"),
                 };
-                let ffn_norm_data = weights.tensors.get(&ffn_norm_name)
-                    .ok_or_else(|| RunnerError::ModelLoad(format!(
-                        "missing ffn_norm for DeltaNet layer {}", layer_idx
-                    )))?;
+                let ffn_norm_data = weights.tensors.get(&ffn_norm_name).ok_or_else(|| {
+                    RunnerError::ModelLoad(format!(
+                        "missing ffn_norm for DeltaNet layer {}",
+                        layer_idx
+                    ))
+                })?;
                 let ffn_norm = RmsNorm::new(bytes_to_f32_vec(ffn_norm_data), config.rms_norm_eps);
 
-                let block = Self::load_delta_net_layer(&weights, layer_idx, &config, attention_norm, ffn_norm)?;
+                let block = Self::load_delta_net_layer(
+                    &weights,
+                    layer_idx,
+                    &config,
+                    attention_norm,
+                    ffn_norm,
+                )?;
                 layers.push(block);
             } else {
                 let block = Self::load_layer(&weights, layer_idx, &config, &rope_config)?;
@@ -918,8 +981,8 @@ impl LlamaModel {
             #[cfg(feature = "cuda")]
             cached_output_f16,
             weight_store: None,
-        #[cfg(feature = "cuda")]
-        gpu_decode_session: None,
+            #[cfg(feature = "cuda")]
+            gpu_decode_session: None,
         };
 
         // Enable quantized GEMM on CPU for layers with raw quantized weights.
@@ -939,7 +1002,9 @@ impl LlamaModel {
     #[cfg(feature = "cuda")]
     fn init_fused_kernels(&mut self) {
         use crate::cuda_runtime::{CudaRuntime, is_available};
-        use crate::kernel::fused_attention_conformant::{FusedAttentionArch, FusedAttentionKernelBuilder};
+        use crate::kernel::fused_attention_conformant::{
+            FusedAttentionArch, FusedAttentionKernelBuilder,
+        };
 
         if !is_available() {
             return;
@@ -1014,9 +1079,9 @@ impl LlamaModel {
         let model_name = format!("pesti-native-{}L", num_layers);
 
         // Create shared profiler and attach to all layers
-        let collector = Arc::new(Mutex::new(
-            SpectralProfilerCollector::new(model_name, seq_len, num_layers, num_heads),
-        ));
+        let collector = Arc::new(Mutex::new(SpectralProfilerCollector::new(
+            model_name, seq_len, num_layers, num_heads,
+        )));
 
         // Force-enable profiling for explicit diagnostics (bypasses PESTI_SPECTRAL_PROFILE env var)
         collector.lock().unwrap().force_enable();
@@ -1062,10 +1127,13 @@ impl LlamaModel {
     fn build_dispatch_layers(
         layers: &[HybridBlock],
     ) -> Vec<Option<crate::kernel::dispatch::LayerDispatch>> {
-        layers.iter().map(|l| match l {
-            HybridBlock::Attention(attn_layer) => Some(Self::build_layer_dispatch(attn_layer)),
-            HybridBlock::DeltaNet(_) | HybridBlock::Qwen35DeltaNet(_) => None,
-        }).collect()
+        layers
+            .iter()
+            .map(|l| match l {
+                HybridBlock::Attention(attn_layer) => Some(Self::build_layer_dispatch(attn_layer)),
+                HybridBlock::DeltaNet(_) | HybridBlock::Qwen35DeltaNet(_) => None,
+            })
+            .collect()
     }
 
     /// Build a single `LayerDispatch` from a `TransformerLayer`.
@@ -1253,8 +1321,8 @@ impl LlamaModel {
         // Build candidate names for embedding (GGUF-style first, then HF-style)
         let embedding_candidates: Vec<String> = match config.arch {
             ModelArch::Qwen2 | ModelArch::Qwen3 => vec![
-                "token_embd.weight".to_string(),           // GGUF-derived
-                "model.embed_tokens.weight".to_string(),   // HF standard
+                "token_embd.weight".to_string(),         // GGUF-derived
+                "model.embed_tokens.weight".to_string(), // HF standard
             ],
             ModelArch::Gemma => vec!["model.embed_tokens.weight".to_string()],
             _ => vec!["tok_embeddings.weight".to_string()],
@@ -1320,8 +1388,8 @@ impl LlamaModel {
         // For models with tied embeddings (like Qwen2.5-Coder), there's no separate lm_head.
         let output_candidates: Vec<String> = match config.arch {
             ModelArch::Qwen2 | ModelArch::Qwen3 => vec![
-                "output.weight".to_string(),               // GGUF-derived
-                "lm_head.weight".to_string(),              // HF standard (untied)
+                "output.weight".to_string(),  // GGUF-derived
+                "lm_head.weight".to_string(), // HF standard (untied)
             ],
             _ => vec!["output.weight".to_string()],
         };
@@ -1367,17 +1435,17 @@ impl LlamaModel {
         // Load final norm — try multiple candidate names.
         let final_norm_candidates: Vec<String> = match config.arch {
             ModelArch::Qwen2 | ModelArch::Qwen3 => vec![
-                "output_norm.weight".to_string(),          // GGUF-derived
-                "model.norm.weight".to_string(),           // HF standard
+                "output_norm.weight".to_string(), // GGUF-derived
+                "model.norm.weight".to_string(),  // HF standard
             ],
             _ => vec![],
         };
         let final_norm_refs: Vec<&str> = final_norm_candidates.iter().map(|s| s.as_str()).collect();
 
         let final_norm = if !final_norm_refs.is_empty() {
-            weights.try_get_tensor(&final_norm_refs).map(|tensor_data| {
-                RmsNorm::new(f32_bytes_to_f32(tensor_data), config.rms_norm_eps)
-            })
+            weights
+                .try_get_tensor(&final_norm_refs)
+                .map(|tensor_data| RmsNorm::new(f32_bytes_to_f32(tensor_data), config.rms_norm_eps))
         } else {
             None
         };
@@ -1417,8 +1485,8 @@ impl LlamaModel {
             #[cfg(feature = "cuda")]
             cached_output_f16,
             weight_store: None,
-        #[cfg(feature = "cuda")]
-        gpu_decode_session: None,
+            #[cfg(feature = "cuda")]
+            gpu_decode_session: None,
         })
     }
 
@@ -1605,8 +1673,8 @@ impl LlamaModel {
             #[cfg(feature = "cuda")]
             cached_output_f16,
             weight_store: Some(store),
-        #[cfg(feature = "cuda")]
-        gpu_decode_session: None,
+            #[cfg(feature = "cuda")]
+            gpu_decode_session: None,
         })
     }
 
@@ -1817,8 +1885,7 @@ impl LlamaModel {
 
         // FFN weights — architecture-dependent naming
         let (w1_data, w2_data, w3_data) = match config.arch {
-            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama
-            | ModelArch::Qwen35 => {
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama | ModelArch::Qwen35 => {
                 let w1 = read_tensor_f32_bytes(&format!("{prefix}ffn_gate.weight")).ok_or_else(
                     || RunnerError::ModelLoad("missing ffn_gate.weight in store".into()),
                 )?;
@@ -1855,54 +1922,53 @@ impl LlamaModel {
         };
 
         // Use explicit Qwen2/Qwen3 dimensions from config
-        let (w1_in, w1_out, w2_in, w2_out, w3_in, w3_out) =
-            if matches!(
-                config.arch,
-                ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35
-            ) {
-                let hidden = config.embed_dim;
-                let intermediate = config.intermediate_dim;
-                (
-                    hidden,
-                    intermediate,
-                    intermediate,
-                    hidden,
-                    hidden,
-                    intermediate,
-                )
-            } else {
-                let w1_name = format!("{prefix}feed_forward.w1.weight");
-                let w2_name = format!("{prefix}feed_forward.w2.weight");
-                let w3_name = format!("{prefix}feed_forward.w3.weight");
-                let (w1_in, w1_out) = store
-                    .tensor_info(&w1_name)
-                    .map(|t| {
-                        (
-                            t.shape.first().copied().unwrap_or(0),
-                            t.shape.get(1).copied().unwrap_or(0),
-                        )
-                    })
-                    .unwrap_or((0, 0));
-                let (w2_in, w2_out) = store
-                    .tensor_info(&w2_name)
-                    .map(|t| {
-                        (
-                            t.shape.first().copied().unwrap_or(0),
-                            t.shape.get(1).copied().unwrap_or(0),
-                        )
-                    })
-                    .unwrap_or((0, 0));
-                let (w3_in, w3_out) = store
-                    .tensor_info(&w3_name)
-                    .map(|t| {
-                        (
-                            t.shape.first().copied().unwrap_or(0),
-                            t.shape.get(1).copied().unwrap_or(0),
-                        )
-                    })
-                    .unwrap_or((0, 0));
-                (w1_in, w1_out, w2_in, w2_out, w3_in, w3_out)
-            };
+        let (w1_in, w1_out, w2_in, w2_out, w3_in, w3_out) = if matches!(
+            config.arch,
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35
+        ) {
+            let hidden = config.embed_dim;
+            let intermediate = config.intermediate_dim;
+            (
+                hidden,
+                intermediate,
+                intermediate,
+                hidden,
+                hidden,
+                intermediate,
+            )
+        } else {
+            let w1_name = format!("{prefix}feed_forward.w1.weight");
+            let w2_name = format!("{prefix}feed_forward.w2.weight");
+            let w3_name = format!("{prefix}feed_forward.w3.weight");
+            let (w1_in, w1_out) = store
+                .tensor_info(&w1_name)
+                .map(|t| {
+                    (
+                        t.shape.first().copied().unwrap_or(0),
+                        t.shape.get(1).copied().unwrap_or(0),
+                    )
+                })
+                .unwrap_or((0, 0));
+            let (w2_in, w2_out) = store
+                .tensor_info(&w2_name)
+                .map(|t| {
+                    (
+                        t.shape.first().copied().unwrap_or(0),
+                        t.shape.get(1).copied().unwrap_or(0),
+                    )
+                })
+                .unwrap_or((0, 0));
+            let (w3_in, w3_out) = store
+                .tensor_info(&w3_name)
+                .map(|t| {
+                    (
+                        t.shape.first().copied().unwrap_or(0),
+                        t.shape.get(1).copied().unwrap_or(0),
+                    )
+                })
+                .unwrap_or((0, 0));
+            (w1_in, w1_out, w2_in, w2_out, w3_in, w3_out)
+        };
 
         let w1 = Linear::from_f32_weight_with_dims(&w1_data, None, w1_in, w1_out);
         let w2 = Linear::from_f32_weight_with_dims(&w2_data, None, w2_in, w2_out);
@@ -1930,8 +1996,9 @@ impl LlamaModel {
         // RMSNorm weights — architecture-dependent names (with fallbacks)
         let attention_norm_name = match config.arch {
             ModelArch::Gemma => format!("{prefix}input_layernorm.weight"),
-            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama
-            | ModelArch::Qwen35 => format!("{prefix}attn_norm.weight"),
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama | ModelArch::Qwen35 => {
+                format!("{prefix}attn_norm.weight")
+            }
             _ => format!("{prefix}attention_norm.weight"),
         };
 
@@ -1942,8 +2009,7 @@ impl LlamaModel {
             .or_else(|| {
                 if matches!(
                     config.arch,
-                    ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama
-                        | ModelArch::Qwen35
+                    ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama | ModelArch::Qwen35
                 ) {
                     weights.tensors.get(&format!("{prefix}attn_norm.weight"))
                 } else {
@@ -1983,7 +2049,7 @@ impl LlamaModel {
 
         // Attention weights — architecture-dependent naming
         let suffix = config.attn_weight_suffix();
-        
+
         // Qwen3.5 uses fused attn_qkv for attention layers too
         let (wq_data, wk_data, wv_data) = if config.arch == ModelArch::Qwen35 {
             // Try fused attn_qkv first
@@ -1994,11 +2060,11 @@ impl LlamaModel {
                 let q_dim = n_heads * head_dim;
                 let k_dim = n_kv_heads * head_dim;
                 let v_dim = n_kv_heads * head_dim;
-                
+
                 let q_bytes = q_dim * config.embed_dim * 4;
                 let k_bytes = k_dim * config.embed_dim * 4;
                 let v_bytes = v_dim * config.embed_dim * 4;
-                
+
                 if attn_qkv_data.len() >= q_bytes + k_bytes + v_bytes {
                     let wq = &attn_qkv_data[0..q_bytes];
                     let wk = &attn_qkv_data[q_bytes..q_bytes + k_bytes];
@@ -2007,16 +2073,23 @@ impl LlamaModel {
                 } else {
                     return Err(RunnerError::ModelLoad(format!(
                         "attn_qkv.weight for attention layer {} too small: {} bytes",
-                        layer_idx, attn_qkv_data.len()
+                        layer_idx,
+                        attn_qkv_data.len()
                     )));
                 }
             } else {
                 // Fall back to separate projections
-                let wq = weights.tensors.get(&format!("{prefix}attn_q.weight"))
+                let wq = weights
+                    .tensors
+                    .get(&format!("{prefix}attn_q.weight"))
                     .ok_or_else(|| RunnerError::ModelLoad("missing attn_q.weight".to_string()))?;
-                let wk = weights.tensors.get(&format!("{prefix}attn_k.weight"))
+                let wk = weights
+                    .tensors
+                    .get(&format!("{prefix}attn_k.weight"))
                     .ok_or_else(|| RunnerError::ModelLoad("missing attn_k.weight".to_string()))?;
-                let wv = weights.tensors.get(&format!("{prefix}attn_v.weight"))
+                let wv = weights
+                    .tensors
+                    .get(&format!("{prefix}attn_v.weight"))
                     .ok_or_else(|| RunnerError::ModelLoad("missing attn_v.weight".to_string()))?;
                 (wq.clone(), wk.clone(), wv.clone())
             }
@@ -2094,45 +2167,46 @@ impl LlamaModel {
 
         // Use explicit dimensions from config for Qwen2/Qwen3/Llama to avoid
         // shape-metadata inconsistencies in GGUF K-family quantizations.
-        let (wq_in, wq_out, wk_in, wk_out, wv_in, wv_out, wo_in, wo_out) = if config.arch == ModelArch::Qwen35 {
-            let hidden = config.embed_dim;
-            let kv = config.num_kv_heads * config.head_dim;
-            // attn_q packs Q and the output gate interleaved per head:
-            // [n_heads * head_dim * 2]. Gate splitting happens in the forward
-            // reference (docs/spec-qwen35-native-reference.md stage 3).
-            let q_full = config.num_heads * config.head_dim * 2;
-            let q_dim = config.num_heads * config.head_dim;
-            (hidden, q_full, hidden, kv, hidden, kv, q_dim, hidden)
-        } else if matches!(
-            config.arch,
-            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama
-        ) {
-            let hidden = config.embed_dim;
-            let kv = config.num_kv_heads * config.head_dim;
-            (hidden, hidden, hidden, kv, hidden, kv, hidden, hidden)
-        } else {
-            let wq_name = match config.arch {
-                ModelArch::Gemma => format!("{prefix}q_proj{}", config.attn_weight_suffix()),
-                _ => format!("{prefix}attention.wq.weight"),
+        let (wq_in, wq_out, wk_in, wk_out, wv_in, wv_out, wo_in, wo_out) =
+            if config.arch == ModelArch::Qwen35 {
+                let hidden = config.embed_dim;
+                let kv = config.num_kv_heads * config.head_dim;
+                // attn_q packs Q and the output gate interleaved per head:
+                // [n_heads * head_dim * 2]. Gate splitting happens in the forward
+                // reference (docs/spec-qwen35-native-reference.md stage 3).
+                let q_full = config.num_heads * config.head_dim * 2;
+                let q_dim = config.num_heads * config.head_dim;
+                (hidden, q_full, hidden, kv, hidden, kv, q_dim, hidden)
+            } else if matches!(
+                config.arch,
+                ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama
+            ) {
+                let hidden = config.embed_dim;
+                let kv = config.num_kv_heads * config.head_dim;
+                (hidden, hidden, hidden, kv, hidden, kv, hidden, hidden)
+            } else {
+                let wq_name = match config.arch {
+                    ModelArch::Gemma => format!("{prefix}q_proj{}", config.attn_weight_suffix()),
+                    _ => format!("{prefix}attention.wq.weight"),
+                };
+                let wk_name = match config.arch {
+                    ModelArch::Gemma => format!("{prefix}k_proj{}", config.attn_weight_suffix()),
+                    _ => format!("{prefix}attention.wk.weight"),
+                };
+                let wv_name = match config.arch {
+                    ModelArch::Gemma => format!("{prefix}v_proj{}", config.attn_weight_suffix()),
+                    _ => format!("{prefix}attention.wv.weight"),
+                };
+                let wo_name = match config.arch {
+                    ModelArch::Gemma => format!("{prefix}o_proj{}", config.attn_weight_suffix()),
+                    _ => format!("{prefix}attention.wo.weight"),
+                };
+                let (wq_out, wq_in) = weights.tensor_shape(&wq_name);
+                let (wk_out, wk_in) = weights.tensor_shape(&wk_name);
+                let (wv_out, wv_in) = weights.tensor_shape(&wv_name);
+                let (wo_out, wo_in) = weights.tensor_shape(&wo_name);
+                (wq_in, wq_out, wk_in, wk_out, wv_in, wv_out, wo_in, wo_out)
             };
-            let wk_name = match config.arch {
-                ModelArch::Gemma => format!("{prefix}k_proj{}", config.attn_weight_suffix()),
-                _ => format!("{prefix}attention.wk.weight"),
-            };
-            let wv_name = match config.arch {
-                ModelArch::Gemma => format!("{prefix}v_proj{}", config.attn_weight_suffix()),
-                _ => format!("{prefix}attention.wv.weight"),
-            };
-            let wo_name = match config.arch {
-                ModelArch::Gemma => format!("{prefix}o_proj{}", config.attn_weight_suffix()),
-                _ => format!("{prefix}attention.wo.weight"),
-            };
-            let (wq_out, wq_in) = weights.tensor_shape(&wq_name);
-            let (wk_out, wk_in) = weights.tensor_shape(&wk_name);
-            let (wv_out, wv_in) = weights.tensor_shape(&wv_name);
-            let (wo_out, wo_in) = weights.tensor_shape(&wo_name);
-            (wq_in, wq_out, wk_in, wk_out, wv_in, wv_out, wo_in, wo_out)
-        };
         // Attention biases. Qwen2/Qwen3 carry `attn_q/k/v.bias`; Llama, Gemma and
         // the llama-style default do not, so the lookups simply return None there.
         // Linear::forward adds bias[o] to every output row, which is exactly how
@@ -2185,8 +2259,7 @@ impl LlamaModel {
 
         // FFN weights — architecture-dependent naming
         let (w1_data, w2_data, w3_data) = match config.arch {
-            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama
-            | ModelArch::Qwen35 => {
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Llama | ModelArch::Qwen35 => {
                 let w1 = weights
                     .tensors
                     .get(&format!("{prefix}ffn_gate.weight"))
@@ -2284,10 +2357,15 @@ impl LlamaModel {
         // Helper: get tensor by trying multiple candidate names (GGUF-style first, then HF)
         let get_tensor = |candidates: &[String]| -> Result<Vec<u8>> {
             let refs: Vec<&str> = candidates.iter().map(|s| s.as_str()).collect();
-            weights.try_get_tensor(&refs).map(|data| data.clone())
-                .ok_or_else(|| RunnerError::ModelLoad(
-                    format!("Tensor not found. Tried: {}", candidates.join(", "))
-                ))
+            weights
+                .try_get_tensor(&refs)
+                .map(|data| data.clone())
+                .ok_or_else(|| {
+                    RunnerError::ModelLoad(format!(
+                        "Tensor not found. Tried: {}",
+                        candidates.join(", ")
+                    ))
+                })
         };
 
         // Helper: convert f32 bytes to Vec<f32> for norms/biases
@@ -2300,7 +2378,9 @@ impl LlamaModel {
         // Helper: try to get an optional bias tensor from multiple candidate names
         let get_optional_bias = |candidates: &[String]| -> Option<Vec<f32>> {
             let refs: Vec<&str> = candidates.iter().map(|s| s.as_str()).collect();
-            weights.try_get_tensor(&refs).map(|data| parse_f32_vec(data))
+            weights
+                .try_get_tensor(&refs)
+                .map(|data| parse_f32_vec(data))
         };
 
         // RMSNorm weights — try GGUF-style first, then HF-standard names
@@ -2325,8 +2405,7 @@ impl LlamaModel {
                 attention_norm_candidates.join(", ")
             ))
         })?;
-        let attention_norm =
-            RmsNorm::new(parse_f32_vec(&attention_norm_data), config.rms_norm_eps);
+        let attention_norm = RmsNorm::new(parse_f32_vec(&attention_norm_data), config.rms_norm_eps);
 
         let ffn_norm_candidates: Vec<String> = match config.arch {
             ModelArch::Gemma => vec![
@@ -2684,16 +2763,23 @@ impl LlamaModel {
 
         // Load fused QKV projection: [n_embd, 2*key_dim + value_dim] in GGUF storage
         // Split into QK part [n_embd, 2*key_dim] and V part [n_embd, value_dim]
-        let attn_qkv_data = weights.tensors.get(&format!("{prefix}attn_qkv.weight"))
-            .ok_or_else(|| RunnerError::ModelLoad(format!(
-                "missing {prefix}attn_qkv.weight for DeltaNet layer {}", layer_idx
-            )))?;
+        let attn_qkv_data = weights
+            .tensors
+            .get(&format!("{prefix}attn_qkv.weight"))
+            .ok_or_else(|| {
+                RunnerError::ModelLoad(format!(
+                    "missing {prefix}attn_qkv.weight for DeltaNet layer {}",
+                    layer_idx
+                ))
+            })?;
 
         let qk_bytes_len = 2 * key_dim * d_model * 4;
         if attn_qkv_data.len() < qk_bytes_len + value_dim * d_model * 4 {
             return Err(RunnerError::ModelLoad(format!(
                 "attn_qkv.weight for layer {} too small: {} bytes (expected >= {})",
-                layer_idx, attn_qkv_data.len(), qk_bytes_len + value_dim * d_model * 4
+                layer_idx,
+                attn_qkv_data.len(),
+                qk_bytes_len + value_dim * d_model * 4
             )));
         }
 
@@ -2702,15 +2788,25 @@ impl LlamaModel {
 
         // Load beta and alpha projections: [n_embd, n_v_heads] each in GGUF storage
         // Concatenate into in_proj_ba: [n_embd, 2*n_v_heads]
-        let ssm_beta_data = weights.tensors.get(&format!("{prefix}ssm_beta.weight"))
-            .ok_or_else(|| RunnerError::ModelLoad(format!(
-                "missing {prefix}ssm_beta.weight for DeltaNet layer {}", layer_idx
-            )))?;
+        let ssm_beta_data = weights
+            .tensors
+            .get(&format!("{prefix}ssm_beta.weight"))
+            .ok_or_else(|| {
+                RunnerError::ModelLoad(format!(
+                    "missing {prefix}ssm_beta.weight for DeltaNet layer {}",
+                    layer_idx
+                ))
+            })?;
 
-        let ssm_alpha_data = weights.tensors.get(&format!("{prefix}ssm_alpha.weight"))
-            .ok_or_else(|| RunnerError::ModelLoad(format!(
-                "missing {prefix}ssm_alpha.weight for DeltaNet layer {}", layer_idx
-            )))?;
+        let ssm_alpha_data = weights
+            .tensors
+            .get(&format!("{prefix}ssm_alpha.weight"))
+            .ok_or_else(|| {
+                RunnerError::ModelLoad(format!(
+                    "missing {prefix}ssm_alpha.weight for DeltaNet layer {}",
+                    layer_idx
+                ))
+            })?;
 
         // Concatenate beta and alpha into a single [n_embd, 2*n_v_heads] tensor
         let mut in_proj_ba_data = Vec::with_capacity(ssm_beta_data.len() + ssm_alpha_data.len());
@@ -2718,25 +2814,45 @@ impl LlamaModel {
         in_proj_ba_data.extend_from_slice(ssm_alpha_data);
 
         // Load scalar tensors
-        let dt_bias_data = weights.tensors.get(&format!("{prefix}ssm_dt.bias"))
-            .ok_or_else(|| RunnerError::ModelLoad(format!(
-                "missing {prefix}ssm_dt.bias for DeltaNet layer {}", layer_idx
-            )))?;
+        let dt_bias_data = weights
+            .tensors
+            .get(&format!("{prefix}ssm_dt.bias"))
+            .ok_or_else(|| {
+                RunnerError::ModelLoad(format!(
+                    "missing {prefix}ssm_dt.bias for DeltaNet layer {}",
+                    layer_idx
+                ))
+            })?;
 
-        let a_log_data = weights.tensors.get(&format!("{prefix}ssm_a"))
-            .ok_or_else(|| RunnerError::ModelLoad(format!(
-                "missing {prefix}ssm_a for DeltaNet layer {}", layer_idx
-            )))?;
+        let a_log_data = weights
+            .tensors
+            .get(&format!("{prefix}ssm_a"))
+            .ok_or_else(|| {
+                RunnerError::ModelLoad(format!(
+                    "missing {prefix}ssm_a for DeltaNet layer {}",
+                    layer_idx
+                ))
+            })?;
 
-        let norm_weight_data = weights.tensors.get(&format!("{prefix}ssm_norm.weight"))
-            .ok_or_else(|| RunnerError::ModelLoad(format!(
-                "missing {prefix}ssm_norm.weight for DeltaNet layer {}", layer_idx
-            )))?;
+        let norm_weight_data = weights
+            .tensors
+            .get(&format!("{prefix}ssm_norm.weight"))
+            .ok_or_else(|| {
+                RunnerError::ModelLoad(format!(
+                    "missing {prefix}ssm_norm.weight for DeltaNet layer {}",
+                    layer_idx
+                ))
+            })?;
 
-        let out_proj_data = weights.tensors.get(&format!("{prefix}ssm_out.weight"))
-            .ok_or_else(|| RunnerError::ModelLoad(format!(
-                "missing {prefix}ssm_out.weight for DeltaNet layer {}", layer_idx
-            )))?;
+        let out_proj_data = weights
+            .tensors
+            .get(&format!("{prefix}ssm_out.weight"))
+            .ok_or_else(|| {
+                RunnerError::ModelLoad(format!(
+                    "missing {prefix}ssm_out.weight for DeltaNet layer {}",
+                    layer_idx
+                ))
+            })?;
 
         // Parse scalar tensors
         let dt_bias = parse_f32_vec(dt_bias_data);
@@ -2747,30 +2863,49 @@ impl LlamaModel {
             "DEBUG DeltaNet layer {}: in_proj_qkv shape=[{}, {}], in_proj_z shape=[{}, {}], \
              dt_bias len={}, A_log len={}, norm len={}",
             layer_idx,
-            d_model, 2 * key_dim,
-            d_model, value_dim,
+            d_model,
+            2 * key_dim,
+            d_model,
+            value_dim,
             dt_bias.len(),
             a_log.len(),
             norm_weight.len()
         );
 
         // Detect FFN type: MoE or dense
-        let has_moe = weights.tensors.contains_key(&format!("{prefix}ffn_gate_exps.weight"));
+        let has_moe = weights
+            .tensors
+            .contains_key(&format!("{prefix}ffn_gate_exps.weight"));
 
         if has_moe {
             // Load MoE expert tensors (3D: [out, in, n_experts])
-            let gate_exps_data = weights.tensors.get(&format!("{prefix}ffn_gate_exps.weight"))
-                .ok_or_else(|| RunnerError::ModelLoad(format!(
-                    "missing {prefix}ffn_gate_exps.weight for MoE layer {}", layer_idx
-                )))?;
-            let up_exps_data = weights.tensors.get(&format!("{prefix}ffn_up_exps.weight"))
-                .ok_or_else(|| RunnerError::ModelLoad(format!(
-                    "missing {prefix}ffn_up_exps.weight for MoE layer {}", layer_idx
-                )))?;
-            let down_exps_data = weights.tensors.get(&format!("{prefix}ffn_down_exps.weight"))
-                .ok_or_else(|| RunnerError::ModelLoad(format!(
-                    "missing {prefix}ffn_down_exps.weight for MoE layer {}", layer_idx
-                )))?;
+            let gate_exps_data = weights
+                .tensors
+                .get(&format!("{prefix}ffn_gate_exps.weight"))
+                .ok_or_else(|| {
+                    RunnerError::ModelLoad(format!(
+                        "missing {prefix}ffn_gate_exps.weight for MoE layer {}",
+                        layer_idx
+                    ))
+                })?;
+            let up_exps_data = weights
+                .tensors
+                .get(&format!("{prefix}ffn_up_exps.weight"))
+                .ok_or_else(|| {
+                    RunnerError::ModelLoad(format!(
+                        "missing {prefix}ffn_up_exps.weight for MoE layer {}",
+                        layer_idx
+                    ))
+                })?;
+            let down_exps_data = weights
+                .tensors
+                .get(&format!("{prefix}ffn_down_exps.weight"))
+                .ok_or_else(|| {
+                    RunnerError::ModelLoad(format!(
+                        "missing {prefix}ffn_down_exps.weight for MoE layer {}",
+                        layer_idx
+                    ))
+                })?;
 
             // Parse 3D tensors as flat f32 slices
             let gate_exps = parse_f32_vec(gate_exps_data);
@@ -2778,30 +2913,55 @@ impl LlamaModel {
             let down_exps = parse_f32_vec(down_exps_data);
 
             // Load shared expert weights
-            let shared_gate_data = weights.tensors.get(&format!("{prefix}ffn_gate_shexp.weight"))
-                .ok_or_else(|| RunnerError::ModelLoad(format!(
-                    "missing {prefix}ffn_gate_shexp.weight for MoE layer {}", layer_idx
-                )))?;
-            let shared_up_data = weights.tensors.get(&format!("{prefix}ffn_up_shexp.weight"))
-                .ok_or_else(|| RunnerError::ModelLoad(format!(
-                    "missing {prefix}ffn_up_shexp.weight for MoE layer {}", layer_idx
-                )))?;
-            let shared_down_data = weights.tensors.get(&format!("{prefix}ffn_down_shexp.weight"))
-                .ok_or_else(|| RunnerError::ModelLoad(format!(
-                    "missing {prefix}ffn_down_shexp.weight for MoE layer {}", layer_idx
-                )))?;
+            let shared_gate_data = weights
+                .tensors
+                .get(&format!("{prefix}ffn_gate_shexp.weight"))
+                .ok_or_else(|| {
+                    RunnerError::ModelLoad(format!(
+                        "missing {prefix}ffn_gate_shexp.weight for MoE layer {}",
+                        layer_idx
+                    ))
+                })?;
+            let shared_up_data = weights
+                .tensors
+                .get(&format!("{prefix}ffn_up_shexp.weight"))
+                .ok_or_else(|| {
+                    RunnerError::ModelLoad(format!(
+                        "missing {prefix}ffn_up_shexp.weight for MoE layer {}",
+                        layer_idx
+                    ))
+                })?;
+            let shared_down_data = weights
+                .tensors
+                .get(&format!("{prefix}ffn_down_shexp.weight"))
+                .ok_or_else(|| {
+                    RunnerError::ModelLoad(format!(
+                        "missing {prefix}ffn_down_shexp.weight for MoE layer {}",
+                        layer_idx
+                    ))
+                })?;
 
             // Load router gate (maps n_embd -> n_expert scores)
-            let router_gate_data = weights.tensors.get(&format!("{prefix}ffn_gate_inp.weight"))
-                .ok_or_else(|| RunnerError::ModelLoad(format!(
-                    "missing {prefix}ffn_gate_inp.weight (router) for MoE layer {}", layer_idx
-                )))?;
+            let router_gate_data = weights
+                .tensors
+                .get(&format!("{prefix}ffn_gate_inp.weight"))
+                .ok_or_else(|| {
+                    RunnerError::ModelLoad(format!(
+                        "missing {prefix}ffn_gate_inp.weight (router) for MoE layer {}",
+                        layer_idx
+                    ))
+                })?;
 
             // Load shared expert gate scale (1D, maps n_embd -> 1 sigmoid gate per token)
-            let shexp_gate_scale_data = weights.tensors.get(&format!("{prefix}ffn_gate_inp_shexp.weight"))
-                .ok_or_else(|| RunnerError::ModelLoad(format!(
-                    "missing {prefix}ffn_gate_inp_shexp.weight for MoE layer {}", layer_idx
-                )))?;
+            let shexp_gate_scale_data = weights
+                .tensors
+                .get(&format!("{prefix}ffn_gate_inp_shexp.weight"))
+                .ok_or_else(|| {
+                    RunnerError::ModelLoad(format!(
+                        "missing {prefix}ffn_gate_inp_shexp.weight for MoE layer {}",
+                        layer_idx
+                    ))
+                })?;
 
             let shared_gate = parse_f32_vec(shared_gate_data);
             let shared_up = parse_f32_vec(shared_up_data);
@@ -2826,8 +2986,13 @@ impl LlamaModel {
             eprintln!(
                 "DEBUG MoE layer {}: n_experts={}, n_ff_exp={}, n_embd={}, \
                  gate_exps.len={}, up_exps.len={}, down_exps.len={}",
-                layer_idx, n_experts, n_ff_exp, n_embd,
-                gate_exps.len(), up_exps.len(), down_exps.len()
+                layer_idx,
+                n_experts,
+                n_ff_exp,
+                n_embd,
+                gate_exps.len(),
+                up_exps.len(),
+                down_exps.len()
             );
 
             let hybrid_config = HybridDeltaNetConfig {
@@ -2871,21 +3036,51 @@ impl LlamaModel {
             // Dense FFN path (existing code)
             let (w1_data, w2_data, w3_data) = match config.arch {
                 ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35 | ModelArch::Llama => {
-                    let w1 = weights.tensors.get(&format!("{prefix}ffn_gate.weight"))
-                        .ok_or_else(|| RunnerError::ModelLoad("missing ffn_gate.weight".to_string()))?;
-                    let w2 = weights.tensors.get(&format!("{prefix}ffn_down.weight"))
-                        .ok_or_else(|| RunnerError::ModelLoad("missing ffn_down.weight".to_string()))?;
-                    let w3 = weights.tensors.get(&format!("{prefix}ffn_up.weight"))
-                        .ok_or_else(|| RunnerError::ModelLoad("missing ffn_up.weight".to_string()))?;
+                    let w1 = weights
+                        .tensors
+                        .get(&format!("{prefix}ffn_gate.weight"))
+                        .ok_or_else(|| {
+                            RunnerError::ModelLoad("missing ffn_gate.weight".to_string())
+                        })?;
+                    let w2 = weights
+                        .tensors
+                        .get(&format!("{prefix}ffn_down.weight"))
+                        .ok_or_else(|| {
+                            RunnerError::ModelLoad("missing ffn_down.weight".to_string())
+                        })?;
+                    let w3 = weights
+                        .tensors
+                        .get(&format!("{prefix}ffn_up.weight"))
+                        .ok_or_else(|| {
+                            RunnerError::ModelLoad("missing ffn_up.weight".to_string())
+                        })?;
                     (w1, w2, w3)
                 }
                 _ => {
-                    let w1 = weights.tensors.get(&format!("{prefix}feed_forward.w1.weight"))
-                        .ok_or_else(|| RunnerError::ModelLoad(format!("missing {prefix}feed_forward.w1.weight")))?;
-                    let w2 = weights.tensors.get(&format!("{prefix}feed_forward.w2.weight"))
-                        .ok_or_else(|| RunnerError::ModelLoad(format!("missing {prefix}feed_forward.w2.weight")))?;
-                    let w3 = weights.tensors.get(&format!("{prefix}feed_forward.w3.weight"))
-                        .ok_or_else(|| RunnerError::ModelLoad(format!("missing {prefix}feed_forward.w3.weight")))?;
+                    let w1 = weights
+                        .tensors
+                        .get(&format!("{prefix}feed_forward.w1.weight"))
+                        .ok_or_else(|| {
+                            RunnerError::ModelLoad(format!(
+                                "missing {prefix}feed_forward.w1.weight"
+                            ))
+                        })?;
+                    let w2 = weights
+                        .tensors
+                        .get(&format!("{prefix}feed_forward.w2.weight"))
+                        .ok_or_else(|| {
+                            RunnerError::ModelLoad(format!(
+                                "missing {prefix}feed_forward.w2.weight"
+                            ))
+                        })?;
+                    let w3 = weights
+                        .tensors
+                        .get(&format!("{prefix}feed_forward.w3.weight"))
+                        .ok_or_else(|| {
+                            RunnerError::ModelLoad(format!(
+                                "missing {prefix}feed_forward.w3.weight"
+                            ))
+                        })?;
                     (w1, w2, w3)
                 }
             };
@@ -3114,8 +3309,11 @@ impl LlamaModel {
     /// Each entry is [key_step, value_step] for that layer.
     /// Call before generation to apply tuned compression levels.
     pub fn set_delta_steps(&mut self, steps: Vec<[f32; 2]>) {
-        assert_eq!(steps.len(), self.config.num_layers,
-            "delta_steps length must match num_layers");
+        assert_eq!(
+            steps.len(),
+            self.config.num_layers,
+            "delta_steps length must match num_layers"
+        );
         self.delta_steps = steps;
     }
 
@@ -3164,11 +3362,20 @@ impl LlamaModel {
         coarse_step: f32,
         threshold: f32,
     ) {
-        assert_eq!(attn_perturbs.len(), self.config.num_layers,
-            "attn_perturbs length must match num_layers");
+        assert_eq!(
+            attn_perturbs.len(),
+            self.config.num_layers,
+            "attn_perturbs length must match num_layers"
+        );
         self.delta_steps = attn_perturbs
             .iter()
-            .map(|&p| if p < threshold { [coarse_step, coarse_step] } else { [base_step, base_step] })
+            .map(|&p| {
+                if p < threshold {
+                    [coarse_step, coarse_step]
+                } else {
+                    [base_step, base_step]
+                }
+            })
             .collect();
     }
 
@@ -3248,9 +3455,11 @@ impl LlamaModel {
                 "[DEBUG] KV caches initialized: {} layers",
                 self.config.num_layers
             );
-            
+
             // Initialize delta-encoded KV caches (Route C) when delta kernel is available.
-            let has_delta_kernel = self.dispatch_layers.as_ref()
+            let has_delta_kernel = self
+                .dispatch_layers
+                .as_ref()
                 .and_then(|layers| layers.iter().find_map(|l| l.as_ref()))
                 .map(|layer| layer.attention.has_delta_decode_kernel())
                 .unwrap_or(false);
@@ -3324,7 +3533,9 @@ impl LlamaModel {
                     // conversion). No per-call rebuild expected — cache should
                     // be populated by build_dispatch_layers().
                     let built = match layer {
-                        HybridBlock::Attention(attn_layer) => Self::build_layer_dispatch(attn_layer),
+                        HybridBlock::Attention(attn_layer) => {
+                            Self::build_layer_dispatch(attn_layer)
+                        }
                         _ => continue, // DeltaNet/MoE layers don't have standard dispatch
                     };
                     if let Some(cache) = self.dispatch_layers.as_mut() {
@@ -3414,8 +3625,10 @@ impl LlamaModel {
                 let weight = &output.weight;
                 output_f16_owned = Some(
                     (0..hidden)
-                        .flat_map(|k| (0..vocab).map(move |v| half::f16::from_f32(weight[v * hidden + k])))
-                        .collect()
+                        .flat_map(|k| {
+                            (0..vocab).map(move |v| half::f16::from_f32(weight[v * hidden + k]))
+                        })
+                        .collect(),
                 );
                 output_f16_owned.as_ref().unwrap().as_slice()
             }
@@ -3468,14 +3681,18 @@ impl LlamaModel {
     /// for those layer types before this can be used.
     #[cfg(feature = "cuda")]
     pub fn init_gpu_decode_session(&mut self) -> Result<()> {
-        use crate::kernel::cuda_bridge::{get_bridge, CudaBridge};
-        use crate::kernel::gpu_decode_session::{GpuDecodeBuffers, GpuDecodeSession, LayerGpuWeights};
+        use crate::kernel::cuda_bridge::{CudaBridge, get_bridge};
+        use crate::kernel::gpu_decode_session::{
+            GpuDecodeBuffers, GpuDecodeSession, LayerGpuWeights,
+        };
         use crate::kernel::helper_kernels::HelperKernels;
 
         let bridge = get_bridge();
 
         // Helper: convert f32 weights to f16 and upload to GPU
-        let upload_f16 = |bridge: &CudaBridge, src: &[f32]| -> crate::error::Result<cudarc::driver::CudaSlice<half::f16>> {
+        let upload_f16 = |bridge: &CudaBridge,
+                          src: &[f32]|
+         -> crate::error::Result<cudarc::driver::CudaSlice<half::f16>> {
             let f16_data = f32_to_f16(src);
             let mut slice = bridge.alloc_f16(f16_data.len())?;
             bridge.h2d_f16(&f16_data, &mut slice)?;
@@ -3498,12 +3715,19 @@ impl LlamaModel {
                     let w_down = upload_f16(&bridge, &attn_layer.feed_forward.w2.weight)?;
 
                     layer_weights.push(LayerGpuWeights {
-                        wq, wk, wv, wo, w_gate, w_up, w_down,
+                        wq,
+                        wk,
+                        wv,
+                        wo,
+                        w_gate,
+                        w_up,
+                        w_down,
                     });
                 }
                 HybridBlock::DeltaNet(_) | HybridBlock::Qwen35DeltaNet(_) => {
                     return Err(RunnerError::ModelLoad(
-                        "GPU decode session not yet supported for hybrid (DeltaNet/MoE) layers".to_string(),
+                        "GPU decode session not yet supported for hybrid (DeltaNet/MoE) layers"
+                            .to_string(),
                     ));
                 }
             }
@@ -3520,8 +3744,12 @@ impl LlamaModel {
         };
 
         let buffers = GpuDecodeBuffers::new(
-            n_embd, n_heads, n_kv_heads, head_dim,
-            inter_size, self.vocab_size as usize,
+            n_embd,
+            n_heads,
+            n_kv_heads,
+            head_dim,
+            inter_size,
+            self.vocab_size as usize,
         )?;
 
         // Helper kernels (residuals + SwiGLU) require context/stream access.
@@ -3548,8 +3776,10 @@ impl LlamaModel {
             helper_kernels,
         ));
 
-        println!("[GPU-SESSION] Initialized GPU decode session: {} layers, n_embd={}, vocab={}",
-            self.config.num_layers, n_embd, self.vocab_size);
+        println!(
+            "[GPU-SESSION] Initialized GPU decode session: {} layers, n_embd={}, vocab={}",
+            self.config.num_layers, n_embd, self.vocab_size
+        );
         Ok(())
     }
 
@@ -3559,8 +3789,14 @@ impl LlamaModel {
     /// Keeps all activations in VRAM across layers — only 2 PCIe transfers
     /// per token total (input embedding upload + logits download).
     #[cfg(feature = "cuda")]
-    pub fn forward_with_gpu_session(&mut self, hidden: &[f32], start_pos: usize) -> Result<Vec<f32>> {
-        let session = self.gpu_decode_session.as_mut()
+    pub fn forward_with_gpu_session(
+        &mut self,
+        hidden: &[f32],
+        start_pos: usize,
+    ) -> Result<Vec<f32>> {
+        let session = self
+            .gpu_decode_session
+            .as_mut()
             .ok_or_else(|| RunnerError::Kernel("GPU decode session not initialized".into()))?;
 
         // Apply final norm on CPU before upload (norm is cheap, keeps GPU path simple)
@@ -3618,7 +3854,9 @@ impl LlamaModel {
 
             // Initialize delta caches if available
             #[cfg(feature = "cuda")]
-            let has_delta_kernel = self.dispatch_layers.as_ref()
+            let has_delta_kernel = self
+                .dispatch_layers
+                .as_ref()
                 .and_then(|layers| layers.iter().find_map(|l| l.as_ref()))
                 .map(|layer| layer.attention.has_delta_decode_kernel())
                 .unwrap_or(false);
@@ -3699,7 +3937,7 @@ impl LlamaModel {
             h = layer_dispatch.forward(
                 ctx,
                 &h,
-                1, // batch_size (single sequence)
+                1,                   // batch_size (single sequence)
                 chunk_size as usize, // seq_len (multiple positions in chunk)
                 start_pos,
                 &mut key_caches[layer_idx],
@@ -3717,7 +3955,6 @@ impl LlamaModel {
         let last_start = (chunk_size - 1) * hidden_dim;
         Ok(h[last_start..].to_vec())
     }
-
 
     /// Get the model architecture string from GGUF header.
     pub fn architecture(header: &GgufHeader) -> Option<&str> {
@@ -4013,10 +4250,15 @@ impl LlamaModel {
         sampling_config: &crate::transformer::SamplingConfig,
         rng: &mut rand::rngs::StdRng,
         stop_tokens: &[u32],
-        collector: &std::sync::Arc<std::sync::Mutex<crate::diagnostics::spectral::SpectralProfilerCollector>>,
+        collector: &std::sync::Arc<
+            std::sync::Mutex<crate::diagnostics::spectral::SpectralProfilerCollector>,
+        >,
         controller: &mut crate::diagnostics::spectral::AdaptiveResponseController,
         eval_interval: usize,
-    ) -> Result<(Vec<u32>, Vec<(usize, crate::diagnostics::spectral::DegeneracyResponse)>)> {
+    ) -> Result<(
+        Vec<u32>,
+        Vec<(usize, crate::diagnostics::spectral::DegeneracyResponse)>,
+    )> {
         use crate::diagnostics::spectral::DegeneracyResponse;
 
         let mut generated = Vec::new();
@@ -4100,7 +4342,10 @@ impl LlamaModel {
                         // Apply bounded temperature increase
                         current_config.temperature = (base_temperature + delta).min(2.0);
                     }
-                    DegeneracyResponse::SuggestTruncate { keep_last_n, reason } => {
+                    DegeneracyResponse::SuggestTruncate {
+                        keep_last_n,
+                        reason,
+                    } => {
                         // Log the suggestion — actual truncation is handled by caller
                         tracing::warn!(
                             context_length,
@@ -4117,8 +4362,8 @@ impl LlamaModel {
 
                 // Decay temperature back toward base over time (avoid permanent shift)
                 if current_config.temperature > base_temperature {
-                    current_config.temperature = base_temperature
-                        + (current_config.temperature - base_temperature) * 0.8;
+                    current_config.temperature =
+                        base_temperature + (current_config.temperature - base_temperature) * 0.8;
                 }
             }
 

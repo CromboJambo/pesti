@@ -6,9 +6,9 @@
 //! (one input upload, one output download).
 
 use crate::error::Result;
-use crate::kernel::cuda_bridge::{get_bridge, CudaBridge};
-use cudarc::driver::{DevicePtr, DevicePtrMut};
+use crate::kernel::cuda_bridge::{CudaBridge, get_bridge};
 use crate::kernel::helper_kernels::HelperKernels;
+use cudarc::driver::{DevicePtr, DevicePtrMut};
 use half::f16;
 
 /// Pre-allocated GPU buffers for one decode step.
@@ -88,7 +88,8 @@ impl GpuDecodeBuffers {
 
     /// Total VRAM used by these buffers in bytes.
     pub fn total_bytes(&self) -> usize {
-        let f16_bytes = (2 * self.n_embd + self.n_heads * self.head_dim
+        let f16_bytes = (2 * self.n_embd
+            + self.n_heads * self.head_dim
             + 2 * self.n_kv_heads * self.head_dim
             + 3 * self.n_embd
             + 2 * self.intermediate_size
@@ -182,15 +183,22 @@ impl GpuDecodeSession {
         // Run all layers on GPU (pass buffers mutably to avoid borrow conflict with layer_weights)
         let hk_ref = self.helper_kernels.as_ref();
         for (layer_idx, weights) in self.layer_weights.iter().enumerate() {
-            Self::forward_layer_gpu_impl(&bridge, &mut self.buffers, weights, hk_ref, layer_idx, start_pos)?;
+            Self::forward_layer_gpu_impl(
+                &bridge,
+                &mut self.buffers,
+                weights,
+                hk_ref,
+                layer_idx,
+                start_pos,
+            )?;
         }
 
         // Apply output head if available: logits = hidden_out @ W_head^T
         if let Some(ref head_w) = self.output_head_w {
             bridge.gemm_f16_d2d(
-                &self.buffers.hidden_out,   // [1, n_embd] f16
-                head_w,                     // [vocab_size, n_embd] f16
-                &mut self.buffers.logits,   // [1, vocab_size] f16
+                &self.buffers.hidden_out, // [1, n_embd] f16
+                head_w,                   // [vocab_size, n_embd] f16
+                &mut self.buffers.logits, // [1, vocab_size] f16
                 1,
                 vocab_size,
                 n_embd,
@@ -230,20 +238,48 @@ impl GpuDecodeSession {
         let inter_size = bufs.intermediate_size;
 
         // 2a. Q projection: q_buf = hidden_in @ Wq^T
-        bridge.gemm_f16_d2d(&bufs.hidden_in, &weights.wq, &mut bufs.q_buf, 1, q_size, n_embd)?;
+        bridge.gemm_f16_d2d(
+            &bufs.hidden_in,
+            &weights.wq,
+            &mut bufs.q_buf,
+            1,
+            q_size,
+            n_embd,
+        )?;
 
         // 2b. K projection: k_buf = hidden_in @ Wk^T
-        bridge.gemm_f16_d2d(&bufs.hidden_in, &weights.wk, &mut bufs.k_buf, 1, kv_size, n_embd)?;
+        bridge.gemm_f16_d2d(
+            &bufs.hidden_in,
+            &weights.wk,
+            &mut bufs.k_buf,
+            1,
+            kv_size,
+            n_embd,
+        )?;
 
         // 2c. V projection: v_buf = hidden_in @ Wv^T
-        bridge.gemm_f16_d2d(&bufs.hidden_in, &weights.wv, &mut bufs.v_buf, 1, kv_size, n_embd)?;
+        bridge.gemm_f16_d2d(
+            &bufs.hidden_in,
+            &weights.wv,
+            &mut bufs.v_buf,
+            1,
+            kv_size,
+            n_embd,
+        )?;
 
         // 3. Attention: attn_out = attention(q_buf, k_buf, v_buf)
         // TODO: Integrate with existing fused_decode_attention kernel using GPU buffers.
         // Placeholder: use q_buf directly as attention output (no separate attn_out buffer).
 
         // 4. Output projection: post_attn = q_buf @ Wo^T (q_buf acts as attention output)
-        bridge.gemm_f16_d2d(&bufs.q_buf, &weights.wo, &mut bufs.post_attn, 1, n_embd, q_size)?;
+        bridge.gemm_f16_d2d(
+            &bufs.q_buf,
+            &weights.wo,
+            &mut bufs.post_attn,
+            1,
+            n_embd,
+            q_size,
+        )?;
 
         // 5. Residual: hidden_out = hidden_in + post_attn
         if let Some(hk) = helper_kernels {
@@ -258,10 +294,24 @@ impl GpuDecodeSession {
         }
 
         // 6a. FFN gate projection: gate_buf = hidden_out @ W_gate^T
-        bridge.gemm_f16_d2d(&bufs.hidden_out, &weights.w_gate, &mut bufs.gate_buf, 1, inter_size, n_embd)?;
+        bridge.gemm_f16_d2d(
+            &bufs.hidden_out,
+            &weights.w_gate,
+            &mut bufs.gate_buf,
+            1,
+            inter_size,
+            n_embd,
+        )?;
 
         // 6b. FFN up projection: up_buf = hidden_out @ W_up^T
-        bridge.gemm_f16_d2d(&bufs.hidden_out, &weights.w_up, &mut bufs.up_buf, 1, inter_size, n_embd)?;
+        bridge.gemm_f16_d2d(
+            &bufs.hidden_out,
+            &weights.w_up,
+            &mut bufs.up_buf,
+            1,
+            inter_size,
+            n_embd,
+        )?;
 
         // 6c. SwiGLU: gate_buf = silu(gate_buf) * up_buf (in-place on gate_buf)
         if let Some(hk) = helper_kernels {
@@ -272,7 +322,14 @@ impl GpuDecodeSession {
         }
 
         // 6d. FFN down projection: down_buf = gate_buf @ W_down^T
-        bridge.gemm_f16_d2d(&bufs.gate_buf, &weights.w_down, &mut bufs.down_buf, 1, n_embd, inter_size)?;
+        bridge.gemm_f16_d2d(
+            &bufs.gate_buf,
+            &weights.w_down,
+            &mut bufs.down_buf,
+            1,
+            n_embd,
+            inter_size,
+        )?;
 
         // 7. Residual: hidden_out = hidden_out + down_buf
         if let Some(hk) = helper_kernels {

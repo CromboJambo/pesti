@@ -513,7 +513,9 @@ pub fn cpu_gemm_f32(
     }
 
     // Return flattened row-major f32
-    result.to_vec2::<f32>().map(|mat| mat.into_iter().flatten().collect())
+    result
+        .to_vec2::<f32>()
+        .map(|mat| mat.into_iter().flatten().collect())
 }
 
 /// Create or retrieve a cached CPU weight tensor from an f32 slice.

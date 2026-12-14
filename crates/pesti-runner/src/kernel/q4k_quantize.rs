@@ -230,7 +230,16 @@ mod tests {
     #[test]
     fn q4k_pack_all_groups_no_crosstalk() {
         let mut scales = [0u8; 12];
-        let pairs: [(u8, u8); 8] = [(3, 7), (61, 2), (12, 45), (0, 63), (28, 13), (17, 12), (5, 58), (63, 0)];
+        let pairs: [(u8, u8); 8] = [
+            (3, 7),
+            (61, 2),
+            (12, 45),
+            (0, 63),
+            (28, 13),
+            (17, 12),
+            (5, 58),
+            (63, 0),
+        ];
         for (j, &(sc, m)) in pairs.iter().enumerate() {
             pack_scale_min_k4(j, &mut scales, sc, m);
         }

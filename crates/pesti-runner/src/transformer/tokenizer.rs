@@ -214,9 +214,17 @@ impl PestiTokenizer {
     /// Load a tokenizer directly from an HF-format `tokenizer.json` file.
     /// This is the primary path for safetensors models (no GGUF involved).
     pub fn from_hf_file(path: &Path) -> Result<Self, RunnerError> {
-        let tokenizer = tokenizers::Tokenizer::from_file(path)
-            .map_err(|e| RunnerError::Tokenizer(format!("Failed to load HF tokenizer from {}: {}", path.display(), e)))?;
-        debug!(vocab = tokenizer.get_vocab_size(false), "Loaded HF tokenizer from file");
+        let tokenizer = tokenizers::Tokenizer::from_file(path).map_err(|e| {
+            RunnerError::Tokenizer(format!(
+                "Failed to load HF tokenizer from {}: {}",
+                path.display(),
+                e
+            ))
+        })?;
+        debug!(
+            vocab = tokenizer.get_vocab_size(false),
+            "Loaded HF tokenizer from file"
+        );
         Ok(Self::MistralRs(tokenizer))
     }
 
@@ -419,7 +427,9 @@ pub fn load_tokenizer_from_gguf(
 
 /// Load tokenizer from an HF model directory (looks for `tokenizer.json`).
 /// Returns the tokenizer along with vocab size extracted from it.
-pub fn load_tokenizer_from_hf_dir(dir: &Path) -> Result<(GgufTokenizerConfig, PestiTokenizer), RunnerError> {
+pub fn load_tokenizer_from_hf_dir(
+    dir: &Path,
+) -> Result<(GgufTokenizerConfig, PestiTokenizer), RunnerError> {
     let tok_path = dir.join("tokenizer.json");
     if !tok_path.exists() {
         return Err(RunnerError::Tokenizer(format!(

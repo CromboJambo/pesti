@@ -7,10 +7,10 @@
 //! FFN uses SwiGLU: gate = x @ W1^T, up = x @ W3^T,
 //!   output = (silu(gate) * up) @ W2^T
 
-#[cfg(feature = "cuda")]
-use crate::kernel::rope::RopeKernel;
 use crate::diagnostics::spectral::SpectralProfilerCollector;
 use crate::kernel::delta_kvcache::DeltaKvCache;
+#[cfg(feature = "cuda")]
+use crate::kernel::rope::RopeKernel;
 use crate::softmask::{Softmask, segmented_softmax};
 use crate::transformer::kv_cache::LayerKvCache;
 use crate::transformer::linear::Linear;
@@ -358,7 +358,10 @@ impl Attention {
             if let Some(profiler) = &self.profiler {
                 if profiler.lock().unwrap().is_enabled() {
                     let layer_idx = profiler.lock().unwrap().current_layer();
-                    profiler.lock().unwrap().update_decode_head(layer_idx, h, &weights);
+                    profiler
+                        .lock()
+                        .unwrap()
+                        .update_decode_head(layer_idx, h, &weights);
                 }
             }
 
@@ -516,7 +519,9 @@ impl TransformerLayer {
 
         // Attention sub-layer: x + attn(RMSNorm(x))
         let normed = self.attention_norm.forward(x, 1);
-        let attn_out = self.attention.forward_with_cache_delta(&normed, kv_cache, pos, delta_cache);
+        let attn_out = self
+            .attention
+            .forward_with_cache_delta(&normed, kv_cache, pos, delta_cache);
 
         // Residual
         let mut h = vec![0.0f32; embed_dim];

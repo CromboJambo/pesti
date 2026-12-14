@@ -72,7 +72,9 @@ impl SafetensorsWeights {
 
     /// Check if any of the candidate tensor names exist.
     pub fn has_tensor(&self, candidates: &[&str]) -> bool {
-        candidates.iter().any(|name| self.tensors.contains_key(*name))
+        candidates
+            .iter()
+            .any(|name| self.tensors.contains_key(*name))
     }
 
     /// Get the shape of a tensor by trying multiple candidate names.

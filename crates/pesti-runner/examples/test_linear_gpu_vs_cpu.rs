@@ -1,7 +1,7 @@
 //! Compare GpuLinearLayer vs CpuLinearLayer outputs for the same input.
 //! This isolates whether the GPU GEMM path produces correct results.
 
-use pesti_runner::kernel::linear::{new_linear_layer, LinearLayer};
+use pesti_runner::kernel::linear::{LinearLayer, new_linear_layer};
 
 fn main() {
     // Create a simple test: 4 inputs -> 3 outputs
@@ -25,7 +25,9 @@ fn main() {
 
     // CPU layer
     let cpu_layer = new_linear_layer(weight.clone(), bias.clone(), in_features, out_features);
-    let cpu_result = cpu_layer.forward(&x, batch_size).expect("CPU forward failed");
+    let cpu_result = cpu_layer
+        .forward(&x, batch_size)
+        .expect("CPU forward failed");
 
     println!("CPU result: {:?}", cpu_result);
 
@@ -33,11 +35,12 @@ fn main() {
     #[cfg(feature = "cuda")]
     {
         if pesti_runner::cuda_runtime::is_available() {
-            let gpu_layer = new_linear_layer(weight.clone(), bias.clone(), in_features, out_features);
+            let gpu_layer =
+                new_linear_layer(weight.clone(), bias.clone(), in_features, out_features);
             match gpu_layer.forward(&x, batch_size) {
                 Ok(gpu_result) => {
                     println!("GPU result: {:?}", gpu_result);
-                    
+
                     // Compare
                     let max_diff = cpu_result
                         .iter()
@@ -45,11 +48,17 @@ fn main() {
                         .map(|(a, b)| (a - b).abs())
                         .fold(0.0f32, f32::max);
                     println!("Max diff: {}", max_diff);
-                    
+
                     if max_diff > 1.0 {
                         println!("ERROR: GPU and CPU results differ significantly!");
                         for (i, (c, g)) in cpu_result.iter().zip(gpu_result.iter()).enumerate() {
-                            println!("  [{}] CPU={:.6} GPU={:.6} diff={:.6}", i, c, g, (c - g).abs());
+                            println!(
+                                "  [{}] CPU={:.6} GPU={:.6} diff={:.6}",
+                                i,
+                                c,
+                                g,
+                                (c - g).abs()
+                            );
                         }
                     } else if max_diff > 0.01 {
                         println!("WARNING: Small numerical differences (expected with F16)");

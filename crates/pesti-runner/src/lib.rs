@@ -6,7 +6,6 @@
 //! Migrated from cuda-oxide to cudarc for stable Rust compatibility.
 
 pub mod cpu_optimized; // Optimized CPU attention with parallelism and cache blocking
-pub mod diagnostics; // Runtime observability: spectral analysis, head health monitoring
 #[cfg(feature = "cuda")]
 pub mod cuda_runtime;
 #[cfg(feature = "cuda")]
@@ -20,6 +19,7 @@ pub mod device;
 pub mod device_discovery;
 #[cfg(not(feature = "cuda"))]
 pub mod device_stub;
+pub mod diagnostics; // Runtime observability: spectral analysis, head health monitoring
 pub mod error;
 #[cfg(not(feature = "cuda"))]
 pub mod error_stub;
@@ -45,8 +45,8 @@ pub mod runtime;
 pub mod safetensors_tokenizer;
 pub mod safetensors_weight_loader;
 pub mod softmask; // Type-safe masking for attention and softmax
-pub mod tier;
 pub mod spec_conformance; // Spec-driven conformance testing for batching features
+pub mod tier;
 pub mod tile_dequant; // Tile-by-tile dequantization for memory efficiency
 pub mod tokenizer;
 pub mod transformer;

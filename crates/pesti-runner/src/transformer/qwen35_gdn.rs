@@ -119,11 +119,7 @@ pub fn silu(x: f32) -> f32 {
 /// triton kernel ggml cites).
 #[inline]
 pub fn softplus(x: f32) -> f32 {
-    if x > 20.0 {
-        x
-    } else {
-        (1.0 + x.exp()).ln()
-    }
+    if x > 20.0 { x } else { (1.0 + x.exp()).ln() }
 }
 
 // ---------------------------------------------------------------------------

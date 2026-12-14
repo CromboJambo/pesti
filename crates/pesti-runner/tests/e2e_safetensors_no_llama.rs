@@ -10,8 +10,10 @@
 //!
 //! This test validates that pesti can drop llama-cpp-sys-2 as a hard dependency.
 
-use pesti_runner::transformer::{LlamaConfig, SamplingConfig, LlamaModel, load_tokenizer_from_gguf, TokenizerBackend};
 use pesti_gguf::parse_gguf;
+use pesti_runner::transformer::{
+    LlamaConfig, LlamaModel, SamplingConfig, TokenizerBackend, load_tokenizer_from_gguf,
+};
 use pesti_safetensors::gguf_converter::convert_gguf_to_safetensors;
 use rand::SeedableRng;
 use std::path::Path;
@@ -39,8 +41,10 @@ fn test_e2e_safetensors_inference() {
     println!("Step 0: Parsing GGUF header for config...");
     let gguf_header = parse_gguf(gguf_path).expect("Failed to parse GGUF header");
     let config = LlamaConfig::from_gguf_header(&gguf_header).expect("Failed to extract config");
-    println!("  Config: arch={:?}, layers={}, dim={}, heads={}", 
-        config.arch, config.num_layers, config.embed_dim, config.num_heads);
+    println!(
+        "  Config: arch={:?}, layers={}, dim={}, heads={}",
+        config.arch, config.num_layers, config.embed_dim, config.num_heads
+    );
     println!();
 
     // Step 1: Convert GGUF → Safetensors (pure Rust)
@@ -59,7 +63,11 @@ fn test_e2e_safetensors_inference() {
     let safetensors_path = std::fs::read_dir(&output_dir)
         .expect("Failed to read output dir")
         .filter_map(|e| e.ok())
-        .find(|e| e.path().extension().map_or(false, |ext| ext == "safetensors"))
+        .find(|e| {
+            e.path()
+                .extension()
+                .map_or(false, |ext| ext == "safetensors")
+        })
         .expect("No safetensors file found")
         .path();
 
@@ -114,7 +122,10 @@ fn test_e2e_safetensors_inference() {
         seed: Some(42),
     };
 
-    println!("Step 5: Generating {} tokens (greedy, pure Rust)...", max_tokens);
+    println!(
+        "Step 5: Generating {} tokens (greedy, pure Rust)...",
+        max_tokens
+    );
     let t_gen = Instant::now();
     let mut rng = rand::rngs::StdRng::seed_from_u64(42);
     let generated_tokens = model
@@ -155,7 +166,5 @@ fn test_e2e_safetensors_inference() {
     let _ = std::fs::remove_dir_all(&output_dir);
 
     println!("=== E2E TEST PASSED ===");
-    println!(
-        "Full Rust path (Safetensors + tokenizers crate) works without llama-cpp-sys-2."
-    );
+    println!("Full Rust path (Safetensors + tokenizers crate) works without llama-cpp-sys-2.");
 }

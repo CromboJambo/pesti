@@ -206,7 +206,7 @@ impl GatedDeltaNetLayer {
 
         // 2. Compute gates
         let alpha_raw = self.alpha_proj.forward(input, 1); // [n_qk × d_state]
-        let beta_raw = self.beta_proj.forward(input, 1);   // [n_qk × d_state]
+        let beta_raw = self.beta_proj.forward(input, 1); // [n_qk × d_state]
 
         // 3. Apply gating functions
         //    α: sigmoid to bound in (0, 1) — ensures bounded state growth
@@ -315,7 +315,9 @@ impl GatedDeltaNetLayer {
         let mut seed: u64 = 12345;
         for _ in 0..(out_features * in_features) {
             // Simple LCG for deterministic pseudo-random initialization
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let u = ((seed >> 33) as f32) / (u32::MAX as f32); // [0, 1)
             let w = (u - 0.5) * 0.1; // [-0.05, 0.05]
             weights.push(w);
@@ -351,13 +353,7 @@ impl GatedDeltaNetLayer {
     /// * `beta` — Write gate [d_state]
     /// * `k` — Key vector [d_state] (should be L2-normalized)
     /// * `v` — Value vector [d_head]
-    pub fn delta_rule_update(
-        state: &mut [f32],
-        alpha: &[f32],
-        beta: &[f32],
-        k: &[f32],
-        v: &[f32],
-    ) {
+    pub fn delta_rule_update(state: &mut [f32], alpha: &[f32], beta: &[f32], k: &[f32], v: &[f32]) {
         let d_state = alpha.len();
         let d_head = v.len();
         assert_eq!(state.len(), d_state * d_head);
@@ -410,7 +406,11 @@ mod tests {
         let v = vec![3.0, 4.0];
         let normed = GatedDeltaNetLayer::l2_normalize(&v, 1e-6);
         let norm_sq: f32 = normed.iter().map(|x| x * x).sum();
-        assert!((norm_sq - 1.0).abs() < 1e-5, "Norm should be 1.0, got {}", norm_sq);
+        assert!(
+            (norm_sq - 1.0).abs() < 1e-5,
+            "Norm should be 1.0, got {}",
+            norm_sq
+        );
         assert!((normed[0] - 0.6).abs() < 1e-5);
         assert!((normed[1] - 0.8).abs() < 1e-5);
     }
@@ -433,9 +433,9 @@ mod tests {
         // State: 2×2 matrix (d_state=2, d_head=2)
         let mut state = vec![1.0, 2.0, 3.0, 4.0]; // [[1, 2], [3, 4]]
         let alpha = vec![0.5, 0.5]; // Decay both channels by half
-        let beta = vec![1.0, 1.0];  // Full write strength
-        let k = vec![1.0, 0.0];     // Write to first state channel only
-        let v = vec![10.0, 20.0];   // Value vector
+        let beta = vec![1.0, 1.0]; // Full write strength
+        let k = vec![1.0, 0.0]; // Write to first state channel only
+        let v = vec![10.0, 20.0]; // Value vector
 
         GatedDeltaNetLayer::delta_rule_update(&mut state, &alpha, &beta, &k, &v);
 
@@ -486,8 +486,8 @@ mod tests {
         let mut state = vec![0.0f32; d_state * d_head];
 
         let alpha = vec![1.0f32; d_state]; // No decay
-        let beta = vec![1.0f32; d_state];  // Full write
-        let k = vec![1.0, 0.0];            // Write to first channel
+        let beta = vec![1.0f32; d_state]; // Full write
+        let k = vec![1.0, 0.0]; // Write to first channel
         let v = vec![1.0, 1.0];
 
         for _ in 0..10 {
@@ -537,7 +537,9 @@ mod tests {
         // v_proj: [4] → [2] (identity on first 2 dims)
         let v_weight = vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         // o_proj: [2] → [4] (identity on first 2 dims, zero elsewhere)
-        let o_weight = vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let o_weight = vec![
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ];
         // alpha_proj: output large positive → sigmoid ≈ 1 (no decay for test)
         let alpha_weight = vec![10.0f32; 8];
         // beta_proj: output 0 → sigmoid = 0.5
@@ -571,7 +573,7 @@ mod tests {
         // After o_proj (identity): [0.5, 0.0, 0.0, 0.0]
 
         let alpha_actual = GatedDeltaNetLayer::sigmoid(10.0); // ≈ 0.99995
-        let beta_actual = GatedDeltaNetLayer::sigmoid(0.0);   // = 0.5
+        let beta_actual = GatedDeltaNetLayer::sigmoid(0.0); // = 0.5
 
         let expected_o0 = beta_actual * 1.0 * 1.0; // β[0] * k[0] * v[0]
         assert!(
@@ -644,9 +646,12 @@ mod tests {
         assert_eq!(output.len(), 8);
 
         // Each qk head should have updated its state
-        let state_h0_nonzero = layer.state[0..4*4].iter().any(|&x| x.abs() > 1e-6);
-        let state_h1_nonzero = layer.state[4*4..8*4].iter().any(|&x| x.abs() > 1e-6);
-        assert!(state_h0_nonzero || state_h1_nonzero, "At least one head state should update");
+        let state_h0_nonzero = layer.state[0..4 * 4].iter().any(|&x| x.abs() > 1e-6);
+        let state_h1_nonzero = layer.state[4 * 4..8 * 4].iter().any(|&x| x.abs() > 1e-6);
+        assert!(
+            state_h0_nonzero || state_h1_nonzero,
+            "At least one head state should update"
+        );
     }
 
     /// Test sequence forward pass produces different outputs at each timestep.
@@ -666,8 +671,12 @@ mod tests {
 
         // Outputs at different timesteps should differ (state is evolving)
         let out_t0: Vec<f32> = outputs[0..d_model].to_vec();
-        let out_t1: Vec<f32> = outputs[d_model..2*d_model].to_vec();
-        let diff: f32 = out_t0.iter().zip(out_t1.iter()).map(|(a, b)| (a - b).abs()).sum();
+        let out_t1: Vec<f32> = outputs[d_model..2 * d_model].to_vec();
+        let diff: f32 = out_t0
+            .iter()
+            .zip(out_t1.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum();
         assert!(diff > 1e-6, "Outputs should differ across timesteps");
     }
 
@@ -754,11 +763,19 @@ mod tests {
         }
 
         let mut state = vec![0.0f32; d_state * d_head];
-        let alpha: Vec<f32> = (0..d_state).map(|i| to_bf16_approx(0.8 + 0.05 * i as f32)).collect();
-        let beta: Vec<f32> = (0..d_state).map(|i| to_bf16_approx(0.4 + 0.1 * i as f32)).collect();
-        let k_raw: Vec<f32> = (0..d_state).map(|i| to_bf16_approx((i as f32 + 1.0) * 0.5)).collect();
+        let alpha: Vec<f32> = (0..d_state)
+            .map(|i| to_bf16_approx(0.8 + 0.05 * i as f32))
+            .collect();
+        let beta: Vec<f32> = (0..d_state)
+            .map(|i| to_bf16_approx(0.4 + 0.1 * i as f32))
+            .collect();
+        let k_raw: Vec<f32> = (0..d_state)
+            .map(|i| to_bf16_approx((i as f32 + 1.0) * 0.5))
+            .collect();
         let k = GatedDeltaNetLayer::l2_normalize(&k_raw, 1e-6);
-        let v: Vec<f32> = (0..d_head).map(|j| to_bf16_approx((j as f32 - 1.5) * 0.3)).collect();
+        let v: Vec<f32> = (0..d_head)
+            .map(|j| to_bf16_approx((j as f32 - 1.5) * 0.3))
+            .collect();
 
         // Run 50 steps with bf16-rounded values
         for _ in 0..50 {
@@ -767,9 +784,16 @@ mod tests {
 
         // State should be finite and bounded
         let all_finite = state.iter().all(|x| x.is_finite());
-        assert!(all_finite, "State contains non-finite values under bf16 simulation");
+        assert!(
+            all_finite,
+            "State contains non-finite values under bf16 simulation"
+        );
 
         let max_val = state.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
-        assert!(max_val < 1000.0, "State exploded under bf16: max {}", max_val);
+        assert!(
+            max_val < 1000.0,
+            "State exploded under bf16: max {}",
+            max_val
+        );
     }
 }

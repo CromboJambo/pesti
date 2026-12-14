@@ -345,8 +345,8 @@ mod tests {
         let s1 = 1.0f32.sin();
         assert!((x[0] - c1).abs() < 1e-6); // idx 0 rotated
         assert!((x[2] - s1).abs() < 1e-6); // idx 2 = partner of idx 0
-                                           // Pair (1,3): angle=0.01 → tiny rotation of (0, 1) → (-sin.01, cos.01)...
-                                           // x[1]=0, x[3]=1: x[1]' = 0*cos - 1*sin = -sin(0.01); x[3]' = 0*sin + 1*cos = cos(0.01)
+        // Pair (1,3): angle=0.01 → tiny rotation of (0, 1) → (-sin.01, cos.01)...
+        // x[1]=0, x[3]=1: x[1]' = 0*cos - 1*sin = -sin(0.01); x[3]' = 0*sin + 1*cos = cos(0.01)
         let c2 = 0.01f32.cos();
         let s2 = 0.01f32.sin();
         assert!((x[1] - (-s2)).abs() < 1e-6);

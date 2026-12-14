@@ -38,21 +38,13 @@ pub trait ExecutionPlan: Send + Sync {
     /// This executes the recorded operations using the new buffer addresses.
     /// Must produce bit-for-bit identical results to a fresh execution
     /// with the same inputs.
-    fn replay(
-        &self,
-        plan: &CapturedPlan,
-        bindings: &PointerBindings,
-    ) -> Result<ExecutionOutput>;
+    fn replay(&self, plan: &CapturedPlan, bindings: &PointerBindings) -> Result<ExecutionOutput>;
 
     /// Update pointer bindings without recapture (e.g., context growth).
     ///
     /// For CPU plans: updates the buffer pointers in the recorded operations.
     /// For CUDA plans: uses CudaGraphExec's parameter update API.
-    fn update_bindings(
-        &self,
-        plan: &mut CapturedPlan,
-        updates: &BindingUpdates,
-    ) -> Result<()>;
+    fn update_bindings(&self, plan: &mut CapturedPlan, updates: &BindingUpdates) -> Result<()>;
 
     /// Get metadata about the captured plan (operation count, memory footprint).
     fn plan_info(&self, plan: &CapturedPlan) -> PlanInfo;
@@ -79,12 +71,7 @@ pub struct CaptureContext {
 
 impl CaptureContext {
     /// Create a capture context with derived fields.
-    pub fn new(
-        model_id: String,
-        num_layers: usize,
-        hidden_dim: usize,
-        num_heads: usize,
-    ) -> Self {
+    pub fn new(model_id: String, num_layers: usize, hidden_dim: usize, num_heads: usize) -> Self {
         Self {
             model_id,
             num_layers,
@@ -458,11 +445,7 @@ impl ExecutionPlan for CpuExecutionPlan {
         })
     }
 
-    fn replay(
-        &self,
-        plan: &CapturedPlan,
-        bindings: &PointerBindings,
-    ) -> Result<ExecutionOutput> {
+    fn replay(&self, plan: &CapturedPlan, bindings: &PointerBindings) -> Result<ExecutionOutput> {
         let start = std::time::Instant::now();
 
         // CPU replay: in a real implementation, this would execute the recorded
@@ -483,11 +466,7 @@ impl ExecutionPlan for CpuExecutionPlan {
         })
     }
 
-    fn update_bindings(
-        &self,
-        plan: &mut CapturedPlan,
-        updates: &BindingUpdates,
-    ) -> Result<()> {
+    fn update_bindings(&self, plan: &mut CapturedPlan, updates: &BindingUpdates) -> Result<()> {
         // Update the plan's bindings without recapture.
         if let Some(kv) = updates.kv_cache_base {
             plan.bindings.kv_cache_base = kv;

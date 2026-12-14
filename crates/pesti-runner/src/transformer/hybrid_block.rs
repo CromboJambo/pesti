@@ -34,11 +34,11 @@
 //! 7. o_h = S_t[h]^T · q_h                                — readout
 //! 8. out = out_proj(concat(o_h))
 
+use crate::Result;
 use crate::transformer::layer::{FeedForward, TransformerLayer};
 use crate::transformer::linear::Linear;
 use crate::transformer::qwen35_deltanet::Qwen35DeltaNetLayer;
 use crate::transformer::rms_norm::RmsNorm;
-use crate::Result;
 
 /// Per-layer attention mechanism type for hybrid models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -299,9 +299,11 @@ impl QwenHybridDeltaNetLayer {
         let gate_dim = config.gate_dim();
 
         // in_proj_qkv: [d_model, 2*d_head*n_qk_heads] in GGUF → Linear needs [out, in]
-        let in_proj_qkv = Linear::from_f32_weight_with_dims(in_proj_qkv_data, None, d_model, qk_dim);
+        let in_proj_qkv =
+            Linear::from_f32_weight_with_dims(in_proj_qkv_data, None, d_model, qk_dim);
         let in_proj_z = Linear::from_f32_weight_with_dims(in_proj_z_data, None, d_model, v_dim);
-        let in_proj_ba = Linear::from_f32_weight_with_dims(in_proj_ba_data, None, d_model, gate_dim);
+        let in_proj_ba =
+            Linear::from_f32_weight_with_dims(in_proj_ba_data, None, d_model, gate_dim);
 
         // out_proj: [d_head*n_v_heads, d_model] in GGUF → Linear needs [out, in]
         let out_proj = Linear::from_f32_weight_with_dims(out_proj_data, None, v_dim, d_model);
@@ -386,8 +388,8 @@ impl QwenHybridDeltaNetLayer {
             let v_h: Vec<f32> = v[v_start..v_end].to_vec();
 
             // Extract per-V-head scalar gates
-            let beta_h = gates[h];                    // write gate (scalar)
-            let alpha_gate_h = gates[n_v_heads + h];  // decay modulation (scalar)
+            let beta_h = gates[h]; // write gate (scalar)
+            let alpha_gate_h = gates[n_v_heads + h]; // decay modulation (scalar)
 
             // Compute dt with softplus and bias
             let dt_h = Self::softplus(self.dt_bias[h] + alpha_gate_h);
@@ -560,13 +562,17 @@ impl MoeFFNLayer {
         }
 
         // 2. Select top-k experts
-        let mut expert_indices: Vec<(usize, f32)> = scores.iter().enumerate().map(|(i, &s)| (i, s)).collect();
+        let mut expert_indices: Vec<(usize, f32)> =
+            scores.iter().enumerate().map(|(i, &s)| (i, s)).collect();
         expert_indices.sort_by(|a, b| b.1.total_cmp(&a.1));
         let selected: Vec<usize> = expert_indices[..k].iter().map(|&(i, _)| i).collect();
         let selected_scores: Vec<f32> = expert_indices[..k].iter().map(|&(_, s)| s).collect();
 
         // 3. Softmax over selected scores for weighting
-        let max_score = selected_scores.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        let max_score = selected_scores
+            .iter()
+            .cloned()
+            .fold(f32::NEG_INFINITY, f32::max);
         let mut weights: Vec<f32> = selected_scores
             .iter()
             .map(|&s| (s - max_score).exp())
@@ -590,8 +596,10 @@ impl MoeFFNLayer {
                 let mut g_dot = 0.0f32;
                 let mut u_dot = 0.0f32;
                 for i in 0..n_embd {
-                    g_dot += self.gate_exps[i * n_ff_exp * n_experts + j * n_experts + expert_id] * x[i];
-                    u_dot += self.up_exps[i * n_ff_exp * n_experts + j * n_experts + expert_id] * x[i];
+                    g_dot +=
+                        self.gate_exps[i * n_ff_exp * n_experts + j * n_experts + expert_id] * x[i];
+                    u_dot +=
+                        self.up_exps[i * n_ff_exp * n_experts + j * n_experts + expert_id] * x[i];
                 }
                 gated[j] = Self::swiglu(g_dot);
                 up_out[j] = u_dot;
@@ -607,7 +615,8 @@ impl MoeFFNLayer {
             for j in 0..n_embd {
                 let mut dot = 0.0f32;
                 for i in 0..n_ff_exp {
-                    dot += self.down_exps[i * n_embd * n_experts + j * n_experts + expert_id] * intermediate[i];
+                    dot += self.down_exps[i * n_embd * n_experts + j * n_experts + expert_id]
+                        * intermediate[i];
                 }
                 output[j] += weight * dot;
             }
@@ -774,7 +783,8 @@ impl DeltaNetLayer {
         let w1 = Linear::from_f32_weight_with_dims(w1_data, None, d_model, ffn_intermediate_dim);
         let w2 = Linear::from_f32_weight_with_dims(w2_data, None, ffn_intermediate_dim, d_model);
         let w3 = Linear::from_f32_weight_with_dims(w3_data, None, d_model, ffn_intermediate_dim);
-        let feed_forward = FeedForwardType::Dense(FeedForward::new(w1, w2, w3, ffn_intermediate_dim));
+        let feed_forward =
+            FeedForwardType::Dense(FeedForward::new(w1, w2, w3, ffn_intermediate_dim));
 
         Ok(Self::new(attention_norm, delta_net, ffn_norm, feed_forward))
     }
@@ -1015,7 +1025,9 @@ impl HybridBlock {
         match self {
             HybridBlock::Attention(layer) => {
                 // Process each token through the attention layer sequentially
-                x.iter().map(|token| layer.forward(token, 1, 1, 0)).collect()
+                x.iter()
+                    .map(|token| layer.forward(token, 1, 1, 0))
+                    .collect()
             }
             HybridBlock::DeltaNet(layer) => layer.forward_batch(x),
             HybridBlock::Qwen35DeltaNet(layer) => {
@@ -1059,7 +1071,7 @@ impl HybridBlock {
 mod tests {
     use super::*;
     use crate::transformer::linear::Linear;
-    use rand::{rngs::StdRng, RngExt, SeedableRng};
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
 
     fn make_test_delta_net() -> QwenHybridDeltaNetLayer {
         let config = HybridDeltaNetConfig::test_small();
@@ -1072,10 +1084,18 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
         let scale = 0.02;
 
-        let qk_weight: Vec<f32> = (0..d_model * qk_dim).map(|_| rng.random_range(-scale..scale)).collect();
-        let v_weight: Vec<f32> = (0..d_model * v_dim).map(|_| rng.random_range(-scale..scale)).collect();
-        let gate_weight: Vec<f32> = (0..d_model * gate_dim).map(|_| rng.random_range(-scale..scale)).collect();
-        let out_weight: Vec<f32> = (0..v_dim * d_model).map(|_| rng.random_range(-scale..scale)).collect();
+        let qk_weight: Vec<f32> = (0..d_model * qk_dim)
+            .map(|_| rng.random_range(-scale..scale))
+            .collect();
+        let v_weight: Vec<f32> = (0..d_model * v_dim)
+            .map(|_| rng.random_range(-scale..scale))
+            .collect();
+        let gate_weight: Vec<f32> = (0..d_model * gate_dim)
+            .map(|_| rng.random_range(-scale..scale))
+            .collect();
+        let out_weight: Vec<f32> = (0..v_dim * d_model)
+            .map(|_| rng.random_range(-scale..scale))
+            .collect();
 
         let qk_bytes: Vec<u8> = qk_weight.iter().flat_map(|v| v.to_le_bytes()).collect();
         let v_bytes: Vec<u8> = v_weight.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -1112,22 +1132,40 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(99);
         let scale = 0.02;
 
-        let attn_norm_weight: Vec<f32> = (0..d_model).map(|_| 1.0 + rng.random_range(-0.01..0.01)).collect();
-        let ffn_norm_weight: Vec<f32> = (0..d_model).map(|_| 1.0 + rng.random_range(-0.01..0.01)).collect();
+        let attn_norm_weight: Vec<f32> = (0..d_model)
+            .map(|_| 1.0 + rng.random_range(-0.01..0.01))
+            .collect();
+        let ffn_norm_weight: Vec<f32> = (0..d_model)
+            .map(|_| 1.0 + rng.random_range(-0.01..0.01))
+            .collect();
 
         // Generate projection weights for DeltaNet
         let qk_dim = config.qk_dim();
         let v_dim = config.v_dim();
         let gate_dim = config.gate_dim();
 
-        let in_proj_qkv: Vec<f32> = (0..d_model * qk_dim).map(|_| rng.random_range(-scale..scale)).collect();
-        let in_proj_z: Vec<f32> = (0..d_model * v_dim).map(|_| rng.random_range(-scale..scale)).collect();
-        let in_proj_ba: Vec<f32> = (0..d_model * gate_dim).map(|_| rng.random_range(-scale..scale)).collect();
-        let out_proj: Vec<f32> = (0..v_dim * d_model).map(|_| rng.random_range(-scale..scale)).collect();
+        let in_proj_qkv: Vec<f32> = (0..d_model * qk_dim)
+            .map(|_| rng.random_range(-scale..scale))
+            .collect();
+        let in_proj_z: Vec<f32> = (0..d_model * v_dim)
+            .map(|_| rng.random_range(-scale..scale))
+            .collect();
+        let in_proj_ba: Vec<f32> = (0..d_model * gate_dim)
+            .map(|_| rng.random_range(-scale..scale))
+            .collect();
+        let out_proj: Vec<f32> = (0..v_dim * d_model)
+            .map(|_| rng.random_range(-scale..scale))
+            .collect();
 
-        let w1_weight: Vec<f32> = (0..d_model * ffn_intermediate).map(|_| rng.random_range(-scale..scale)).collect();
-        let w2_weight: Vec<f32> = (0..ffn_intermediate * d_model).map(|_| rng.random_range(-scale..scale)).collect();
-        let w3_weight: Vec<f32> = (0..d_model * ffn_intermediate).map(|_| rng.random_range(-scale..scale)).collect();
+        let w1_weight: Vec<f32> = (0..d_model * ffn_intermediate)
+            .map(|_| rng.random_range(-scale..scale))
+            .collect();
+        let w2_weight: Vec<f32> = (0..ffn_intermediate * d_model)
+            .map(|_| rng.random_range(-scale..scale))
+            .collect();
+        let w3_weight: Vec<f32> = (0..d_model * ffn_intermediate)
+            .map(|_| rng.random_range(-scale..scale))
+            .collect();
 
         let in_proj_qkv_bytes: Vec<u8> = in_proj_qkv.iter().flat_map(|v| v.to_le_bytes()).collect();
         let in_proj_z_bytes: Vec<u8> = in_proj_z.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -1168,7 +1206,8 @@ mod tests {
             let w1 = Linear::from_f32_weight_with_dims(&w1_bytes, None, d_model, ffn_intermediate);
             let w2 = Linear::from_f32_weight_with_dims(&w2_bytes, None, ffn_intermediate, d_model);
             let w3 = Linear::from_f32_weight_with_dims(&w3_bytes, None, d_model, ffn_intermediate);
-            let feed_forward = FeedForwardType::Dense(FeedForward::new(w1, w2, w3, ffn_intermediate));
+            let feed_forward =
+                FeedForwardType::Dense(FeedForward::new(w1, w2, w3, ffn_intermediate));
 
             DeltaNetLayer::new(attention_norm, delta_net, ffn_norm, feed_forward)
         })
@@ -1178,8 +1217,8 @@ mod tests {
     fn test_config_qk_dim() {
         let config = HybridDeltaNetConfig::qwen3_5_9b();
         assert_eq!(config.qk_dim(), 2 * 128 * 32); // 8192
-        assert_eq!(config.v_dim(), 128 * 32);       // 4096
-        assert_eq!(config.gate_dim(), 2 * 32);      // 64
+        assert_eq!(config.v_dim(), 128 * 32); // 4096
+        assert_eq!(config.gate_dim(), 2 * 32); // 64
     }
 
     #[test]
@@ -1189,14 +1228,19 @@ mod tests {
 
         // Create a test input
         let mut rng = StdRng::seed_from_u64(123);
-        let x: Vec<f32> = (0..d_model).map(|_| rng.random_range(-1.0f32..1.0)).collect();
+        let x: Vec<f32> = (0..d_model)
+            .map(|_| rng.random_range(-1.0f32..1.0))
+            .collect();
 
         // Forward pass should work and produce output of correct size
         let out = layer.forward(&x);
         assert_eq!(out.len(), d_model, "output dimension should match d_model");
 
         // Output should be finite
-        assert!(out.iter().all(|v| v.is_finite()), "output contains non-finite values");
+        assert!(
+            out.iter().all(|v| v.is_finite()),
+            "output contains non-finite values"
+        );
     }
 
     #[test]
@@ -1206,7 +1250,9 @@ mod tests {
 
         let mut rng = StdRng::seed_from_u64(456);
         for step in 0..10 {
-            let x: Vec<f32> = (0..d_model).map(|_| rng.random_range(-1.0f32..1.0)).collect();
+            let x: Vec<f32> = (0..d_model)
+                .map(|_| rng.random_range(-1.0f32..1.0))
+                .collect();
             let out = layer.forward(&x);
             assert_eq!(out.len(), d_model);
             assert!(out.iter().all(|v| v.is_finite()));
@@ -1229,7 +1275,10 @@ mod tests {
         for _ in 0..5 {
             layer.forward(&x);
         }
-        assert!(layer.state_norm() > 0.0, "state should be non-zero after forward");
+        assert!(
+            layer.state_norm() > 0.0,
+            "state should be non-zero after forward"
+        );
 
         // Reset and verify state is zero
         layer.reset_state();
@@ -1239,8 +1288,8 @@ mod tests {
     #[test]
     fn test_softplus() {
         assert!((QwenHybridDeltaNetLayer::softplus(0.0) - 0.6931).abs() < 1e-4); // ln(2)
-        assert!(QwenHybridDeltaNetLayer::softplus(20.0) > 19.0);               // saturation
-        assert!(QwenHybridDeltaNetLayer::softplus(-20.0) < 0.001);             // underflow
+        assert!(QwenHybridDeltaNetLayer::softplus(20.0) > 19.0); // saturation
+        assert!(QwenHybridDeltaNetLayer::softplus(-20.0) < 0.001); // underflow
     }
 
     #[test]
@@ -1253,7 +1302,7 @@ mod tests {
     fn test_delta_net_state_size() {
         let state = DeltaNetState::new_for_heads(4, 16, 8);
         assert_eq!(state.n_heads(), 4);
-        assert_eq!(state.states[0].len(), 16);   // d_state rows
+        assert_eq!(state.states[0].len(), 16); // d_state rows
         assert_eq!(state.states[0][0].len(), 8); // d_head cols
     }
 
@@ -1263,11 +1312,16 @@ mod tests {
         let d_model = 64; // test_small config
 
         let mut rng = StdRng::seed_from_u64(789);
-        let x: Vec<f32> = (0..d_model).map(|_| rng.random_range(-1.0f32..1.0)).collect();
+        let x: Vec<f32> = (0..d_model)
+            .map(|_| rng.random_range(-1.0f32..1.0))
+            .collect();
 
         let out = layer.forward(&x);
         assert_eq!(out.len(), d_model, "output dimension should match d_model");
-        assert!(out.iter().all(|v| v.is_finite()), "output contains non-finite values");
+        assert!(
+            out.iter().all(|v| v.is_finite()),
+            "output contains non-finite values"
+        );
     }
 
     #[test]

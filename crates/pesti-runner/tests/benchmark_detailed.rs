@@ -128,10 +128,7 @@ fn benchmark_detailed() {
             .map(|(i, _)| i)
             .find(|&i| i > 200)
             .unwrap_or(generated_text.len());
-        println!(
-            "Output: {}",
-            &generated_text[..safe_len]
-        );
+        println!("Output: {}", &generated_text[..safe_len]);
     }
 
     println!();

@@ -78,19 +78,34 @@ pub enum RunnerError {
 impl From<crate::error::RunnerError> for RunnerError {
     fn from(e: crate::error::RunnerError) -> Self {
         match e {
-            crate::error::RunnerError::Gemm { arch, m, n, k, detail } => {
-                RunnerError::Gemm { arch, m, n, k, detail }
-            }
-            crate::error::RunnerError::Attention { num_heads, head_dim, seq, detail } => {
-                RunnerError::Attention {
-                    num_heads,
-                    head_dim,
-                    seq,
-                    detail: AttentionError::LaunchFailed(detail.to_string()),
-                }
-            }
+            crate::error::RunnerError::Gemm {
+                arch,
+                m,
+                n,
+                k,
+                detail,
+            } => RunnerError::Gemm {
+                arch,
+                m,
+                n,
+                k,
+                detail,
+            },
+            crate::error::RunnerError::Attention {
+                num_heads,
+                head_dim,
+                seq,
+                detail,
+            } => RunnerError::Attention {
+                num_heads,
+                head_dim,
+                seq,
+                detail: AttentionError::LaunchFailed(detail.to_string()),
+            },
             crate::error::RunnerError::Kernel(s) => RunnerError::Kernel(s),
-            crate::error::RunnerError::Cuda(e) => RunnerError::Cuda(CudaError::Other(e.to_string())),
+            crate::error::RunnerError::Cuda(e) => {
+                RunnerError::Cuda(CudaError::Other(e.to_string()))
+            }
             crate::error::RunnerError::ModelLoad(s) => RunnerError::ModelLoad(s),
             crate::error::RunnerError::Tokenizer(s) => RunnerError::Tokenizer(s),
             crate::error::RunnerError::Device(s) => RunnerError::Internal(s),
@@ -100,7 +115,9 @@ impl From<crate::error::RunnerError> for RunnerError {
             crate::error::RunnerError::Gguf(e) => RunnerError::Gguf(e),
             crate::error::RunnerError::Asset(s) => RunnerError::Internal(s),
             crate::error::RunnerError::Internal(s) => RunnerError::Internal(s),
-            crate::error::RunnerError::Dequant(name, msg) => RunnerError::Internal(format!("dequant error for '{}': {}", name, msg)),
+            crate::error::RunnerError::Dequant(name, msg) => {
+                RunnerError::Internal(format!("dequant error for '{}': {}", name, msg))
+            }
             crate::error::RunnerError::MissingHeaderField(s) => RunnerError::MissingHeaderField(s),
             crate::error::RunnerError::Dispatch(e) => RunnerError::Kernel(e.to_string()),
         }
@@ -110,11 +127,19 @@ impl From<crate::error::RunnerError> for RunnerError {
 impl From<crate::kernel::DispatchError> for RunnerError {
     fn from(e: crate::kernel::DispatchError) -> Self {
         match e {
-            crate::kernel::DispatchError::CudaNotAvailable => RunnerError::Internal("CUDA not available".to_string()),
-            crate::kernel::DispatchError::Transfer(s) => RunnerError::Kernel(format!("buffer transfer failed: {}", s)),
+            crate::kernel::DispatchError::CudaNotAvailable => {
+                RunnerError::Internal("CUDA not available".to_string())
+            }
+            crate::kernel::DispatchError::Transfer(s) => {
+                RunnerError::Kernel(format!("buffer transfer failed: {}", s))
+            }
             crate::kernel::DispatchError::Kernel(s) => RunnerError::Kernel(s),
-            crate::kernel::DispatchError::ShapeMismatch { expected, got } => RunnerError::Internal(format!("shape mismatch: expected {}, got {}", expected, got)),
-            crate::kernel::DispatchError::Memory(s) => RunnerError::Internal(format!("memory allocation failed: {}", s)),
+            crate::kernel::DispatchError::ShapeMismatch { expected, got } => RunnerError::Internal(
+                format!("shape mismatch: expected {}, got {}", expected, got),
+            ),
+            crate::kernel::DispatchError::Memory(s) => {
+                RunnerError::Internal(format!("memory allocation failed: {}", s))
+            }
             crate::kernel::DispatchError::GpuKernel(s) => RunnerError::Kernel(s),
         }
     }

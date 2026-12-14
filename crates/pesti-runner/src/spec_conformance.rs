@@ -26,7 +26,10 @@ use std::time::Instant;
 #[derive(Debug, Clone)]
 pub enum SpecAssertion {
     /// Throughput must be at least `min_toks_per_sec` for the given batch size.
-    MinThroughput { batch_size: usize, min_toks_per_sec: f64 },
+    MinThroughput {
+        batch_size: usize,
+        min_toks_per_sec: f64,
+    },
     /// Latency for a single token must be at most `max_ms`.
     MaxLatencyMs { max_ms: f64 },
     /// Memory usage (RSS delta) must stay within `max_mb` of baseline.
@@ -67,7 +70,10 @@ pub fn mistral_parity_specs() -> Vec<ConformanceSpec> {
             ],
             max_tokens: 32,
             assertions: vec![
-                SpecAssertion::MinThroughput { batch_size: 2, min_toks_per_sec: 20.0 },
+                SpecAssertion::MinThroughput {
+                    batch_size: 2,
+                    min_toks_per_sec: 20.0,
+                },
                 SpecAssertion::OutputContainsToken { tokens: vec![] }, // sanity: any output
             ],
         },
@@ -89,7 +95,6 @@ pub fn mistral_parity_specs() -> Vec<ConformanceSpec> {
             max_tokens: 32,
             assertions: vec![SpecAssertion::MaxMemoryDeltaMb { max_mb: 512.0 }],
         },
-
         // ── Tier 1: PagedAttention ───────────────────────────────────────────
         ConformanceSpec {
             name: "paged-attention-throughput",
@@ -98,7 +103,10 @@ pub fn mistral_parity_specs() -> Vec<ConformanceSpec> {
                           cache throughput (no fragmentation penalty).",
             prompts: vec!["The history of artificial intelligence began with the"],
             max_tokens: 32,
-            assertions: vec![SpecAssertion::MinThroughput { batch_size: 1, min_toks_per_sec: 10.0 }],
+            assertions: vec![SpecAssertion::MinThroughput {
+                batch_size: 1,
+                min_toks_per_sec: 10.0,
+            }],
         },
         ConformanceSpec {
             name: "paged-attention-memory-efficiency",
@@ -113,7 +121,6 @@ pub fn mistral_parity_specs() -> Vec<ConformanceSpec> {
             max_tokens: 16,
             assertions: vec![SpecAssertion::MaxMemoryDeltaMb { max_mb: 256.0 }],
         },
-
         // ── Tier 1: Speculative Decoding (skeleton — validates when impl lands) ──
         ConformanceSpec {
             name: "speculative-decoding-speedup",
@@ -164,7 +171,10 @@ pub fn run_spec(runner: &LlamaRunner, spec: &ConformanceSpec) -> Result<SpecResu
 
     for assertion in &spec.assertions {
         let result = match assertion {
-            SpecAssertion::MinThroughput { batch_size, min_toks_per_sec } => {
+            SpecAssertion::MinThroughput {
+                batch_size,
+                min_toks_per_sec,
+            } => {
                 if *batch_size == 1 {
                     // Single-sequence throughput check
                     let toks_per_sec = baseline.tokens as f64 / (baseline.total_ms / 1000.0);
@@ -226,10 +236,7 @@ pub fn run_spec(runner: &LlamaRunner, spec: &ConformanceSpec) -> Result<SpecResu
                     assertion: assertion.clone(),
                     passed: delta <= *max_mb,
                     measured_value: delta,
-                    detail: format!(
-                        "RSS delta {:.1}MB (required <= {:.1}MB)",
-                        delta, max_mb
-                    ),
+                    detail: format!("RSS delta {:.1}MB (required <= {:.1}MB)", delta, max_mb),
                 }
             }
             SpecAssertion::OutputContainsToken { tokens } => {
@@ -325,7 +332,11 @@ struct PromptResult {
     token_ids: Vec<u32>,
 }
 
-fn run_single_prompt(runner: &LlamaRunner, prompt: &str, max_tokens: usize) -> Result<PromptResult> {
+fn run_single_prompt(
+    runner: &LlamaRunner,
+    prompt: &str,
+    max_tokens: usize,
+) -> Result<PromptResult> {
     let config = SamplingConfig {
         temperature: 0.7,
         top_k: 40,
@@ -386,7 +397,7 @@ fn current_rss_mb() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llama::{LlamaRunnerBuilder, KvCacheType};
+    use crate::llama::{KvCacheType, LlamaRunnerBuilder};
     use std::env;
 
     /// Get the test model path from env or default to a known location.
@@ -396,9 +407,7 @@ mod tests {
         }
         // Default: look for a small Qwen model in the user's HF cache
         let home = env::var("HOME").ok()?;
-        let default = format!(
-            "{home}/.cache/huggingface/hub/models-Qwen_Qwen2.5-0.5B-Instruct"
-        );
+        let default = format!("{home}/.cache/huggingface/hub/models-Qwen_Qwen2.5-0.5B-Instruct");
         Some(default)
     }
 
@@ -407,8 +416,16 @@ mod tests {
         let specs = mistral_parity_specs();
         assert!(!specs.is_empty(), "spec suite must not be empty");
         for spec in &specs {
-            assert!(spec.tier >= 1 && spec.tier <= 3, "invalid tier: {}", spec.tier);
-            assert!(!spec.prompts.is_empty(), "spec {} has no prompts", spec.name);
+            assert!(
+                spec.tier >= 1 && spec.tier <= 3,
+                "invalid tier: {}",
+                spec.tier
+            );
+            assert!(
+                !spec.prompts.is_empty(),
+                "spec {} has no prompts",
+                spec.name
+            );
             assert!(
                 !spec.assertions.is_empty(),
                 "spec {} has no assertions",
@@ -419,8 +436,15 @@ mod tests {
 
     #[test]
     fn test_tier1_specs_exist() {
-        let tier1 = mistral_parity_specs().iter().filter(|s| s.tier == 1).count();
-        assert!(tier1 >= 5, "expected at least 5 Tier-1 specs, found {}", tier1);
+        let tier1 = mistral_parity_specs()
+            .iter()
+            .filter(|s| s.tier == 1)
+            .count();
+        assert!(
+            tier1 >= 5,
+            "expected at least 5 Tier-1 specs, found {}",
+            tier1
+        );
     }
 
     /// Integration test: run all Tier-1 specs against a real model.

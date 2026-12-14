@@ -11,8 +11,8 @@
 
 #![allow(clippy::redundant_closure)]
 
-use crate::kernel::candle_bridge;
 use crate::kernel::GemmKernel;
+use crate::kernel::candle_bridge;
 use crate::kernel::device_buf::DeviceBuffer;
 use crate::tile_dequant::{self, QuantDtype};
 use half::f16;
@@ -283,29 +283,31 @@ impl Linear {
         // on-the-fly and compute dot product with input.
         for b in 0..m {
             let x_row = &x[b * k..(b + 1) * k];
-            
+
             // Process output features in parallel where possible
             for o in 0..n {
                 let mut acc = 0.0f32;
-                
+
                 // Dequantize and accumulate in tiles to stay cache-friendly
                 let tile_size = 512;
                 for tile_start in (0..k).step_by(tile_size) {
                     let tile_end = (tile_start + tile_size).min(k);
                     let tile_len = tile_end - tile_start;
-                    
+
                     // Dequantize this tile of the weight row
-                    let w_tile = match self.dequantize_weight_tile(raw_bytes, dtype, o, tile_start, tile_len) {
+                    let w_tile = match self
+                        .dequantize_weight_tile(raw_bytes, dtype, o, tile_start, tile_len)
+                    {
                         Ok(w) => w,
                         Err(_) => continue, // Skip tile on dequant error
                     };
-                    
+
                     // Dot product for this tile
                     for (i, &w) in w_tile.iter().enumerate() {
                         acc += x_row[tile_start + i] * w;
                     }
                 }
-                
+
                 output[b * n + o] = acc;
             }
         }
@@ -333,45 +335,57 @@ impl Linear {
     ) -> crate::error::Result<Vec<f32>> {
         // Calculate byte offset for this row and element position
         let bytes_per_elem = match dtype {
-            QuantDtype::Q4_0 => 18.0 / 32.0,   // 18 bytes per 32 elements
+            QuantDtype::Q4_0 => 18.0 / 32.0, // 18 bytes per 32 elements
             QuantDtype::Q4_1 => 20.0 / 32.0,
             QuantDtype::Q8_0 => 34.0 / 32.0,
-            QuantDtype::Q4_K => 28.0 / 16.0,   // 28 bytes per 16 elements
+            QuantDtype::Q4_K => 28.0 / 16.0, // 28 bytes per 16 elements
             QuantDtype::Q5_K => 36.0 / 16.0,
             QuantDtype::Q6_K => 42.0 / 16.0,
         };
-        
+
         let row_bytes = (self.in_features as f32 * bytes_per_elem).ceil() as usize;
         let row_offset = row * row_bytes;
-        
+
         if row_offset >= raw_bytes.len() {
             return Ok(vec![0.0f32; len]);
         }
-        
+
         // For block-quantized formats, we need to align to block boundaries
         let block_size = match dtype {
             QuantDtype::Q4_0 | QuantDtype::Q4_1 | QuantDtype::Q8_0 => 32,
             QuantDtype::Q4_K | QuantDtype::Q5_K | QuantDtype::Q6_K => 16,
         };
-        
+
         // Dequantize from block-aligned start
         let aligned_start = (start_elem / block_size) * block_size;
         let dequant_len = len + (start_elem - aligned_start);
-        
+
         let row_data = &raw_bytes[row_offset..(row_offset + row_bytes).min(raw_bytes.len())];
-        
+
         match dtype {
-            QuantDtype::Q4_0 => tile_dequant::dequantize_q4_0_tile(row_data, aligned_start, dequant_len)
-                .map(|v| v[start_elem - aligned_start..].to_vec()),
-            QuantDtype::Q8_0 => tile_dequant::dequantize_q8_0_tile(row_data, aligned_start, dequant_len)
-                .map(|v| v[start_elem - aligned_start..].to_vec()),
-            QuantDtype::Q4_K => tile_dequant::dequantize_q4_k_tile(row_data, aligned_start, dequant_len)
-                .map(|v| v[start_elem - aligned_start..].to_vec()),
-            QuantDtype::Q5_K => tile_dequant::dequantize_q5_k_tile(row_data, aligned_start, dequant_len)
-                .map(|v| v[start_elem - aligned_start..].to_vec()),
-            QuantDtype::Q6_K => tile_dequant::dequantize_q6_k_tile(row_data, aligned_start, dequant_len)
-                .map(|v| v[start_elem - aligned_start..].to_vec()),
-            QuantDtype::Q4_1 => Err(crate::error::RunnerError::Internal("Q4_1 not yet supported in quantized GEMM".into())),
+            QuantDtype::Q4_0 => {
+                tile_dequant::dequantize_q4_0_tile(row_data, aligned_start, dequant_len)
+                    .map(|v| v[start_elem - aligned_start..].to_vec())
+            }
+            QuantDtype::Q8_0 => {
+                tile_dequant::dequantize_q8_0_tile(row_data, aligned_start, dequant_len)
+                    .map(|v| v[start_elem - aligned_start..].to_vec())
+            }
+            QuantDtype::Q4_K => {
+                tile_dequant::dequantize_q4_k_tile(row_data, aligned_start, dequant_len)
+                    .map(|v| v[start_elem - aligned_start..].to_vec())
+            }
+            QuantDtype::Q5_K => {
+                tile_dequant::dequantize_q5_k_tile(row_data, aligned_start, dequant_len)
+                    .map(|v| v[start_elem - aligned_start..].to_vec())
+            }
+            QuantDtype::Q6_K => {
+                tile_dequant::dequantize_q6_k_tile(row_data, aligned_start, dequant_len)
+                    .map(|v| v[start_elem - aligned_start..].to_vec())
+            }
+            QuantDtype::Q4_1 => Err(crate::error::RunnerError::Internal(
+                "Q4_1 not yet supported in quantized GEMM".into(),
+            )),
         }
     }
 
@@ -398,9 +412,14 @@ impl Linear {
                     }
                 }
                 match candle_core::Tensor::from_vec(w_t_data, (k, n), &candle_core::Device::Cpu) {
-                    Ok(tensor) => self.cpu_weight_tensor.get_or_init(|| tensor.clone()).clone(),
+                    Ok(tensor) => self
+                        .cpu_weight_tensor
+                        .get_or_init(|| tensor.clone())
+                        .clone(),
                     Err(e) => {
-                        eprintln!("Warning: failed to create CPU weight tensor: {e}; falling back to naive matmul");
+                        eprintln!(
+                            "Warning: failed to create CPU weight tensor: {e}; falling back to naive matmul"
+                        );
                         return self.forward_cpu_naive(x, batch_size);
                     }
                 }
@@ -587,12 +606,14 @@ mod bench_gemm {
     #[test]
     fn bench_gemm_comparison() {
         // Representative sizes for Qwen2.5-0.5B: dim=896, hidden=14336 (FFN)
-        let k = 896;   // in_features
+        let k = 896; // in_features
         let n = 14336; // out_features (FFN up projection)
-        let m = 1;     // batch size 1 (decode)
+        let m = 1; // batch size 1 (decode)
 
         // Create random weights [n, k] and input [m, k]
-        let weight: Vec<f32> = (0..(n * k)).map(|i| ((i as f32 % 97.0) - 48.0) / 100.0).collect();
+        let weight: Vec<f32> = (0..(n * k))
+            .map(|i| ((i as f32 % 97.0) - 48.0) / 100.0)
+            .collect();
         let x: Vec<f32> = (0..k).map(|i| ((i as f32 % 53.0) - 26.0) / 100.0).collect();
 
         // Transpose weight to [k, n] for GEMM
@@ -622,7 +643,7 @@ mod bench_gemm {
         // Benchmark candle-core GEMM (10 iterations)
         let w_t = candle_bridge::get_or_cache_cpu_weight(&w_t_data, k, n).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(10)); // ensure cache warm
-        
+
         let t_candle_start = Instant::now();
         for _ in 0..10 {
             let result = candle_bridge::cpu_gemm_f32(&x, m, k, &w_t, None).unwrap();
@@ -632,12 +653,16 @@ mod bench_gemm {
         let candle_time = t_candle_start.elapsed().as_secs_f64() / 10.0;
 
         println!("=== GEMM Benchmark (m={}, k={}, n={}) ===", m, k, n);
-        println!("Naive matmul:   {:.3} ms/op ({:.2} GFLOPS)", 
+        println!(
+            "Naive matmul:   {:.3} ms/op ({:.2} GFLOPS)",
             naive_time * 1000.0,
-            (2.0 * m as f64 * k as f64 * n as f64) / naive_time / 1e9);
-        println!("Candle GEMM:    {:.3} ms/op ({:.2} GFLOPS)", 
+            (2.0 * m as f64 * k as f64 * n as f64) / naive_time / 1e9
+        );
+        println!(
+            "Candle GEMM:    {:.3} ms/op ({:.2} GFLOPS)",
             candle_time * 1000.0,
-            (2.0 * m as f64 * k as f64 * n as f64) / candle_time / 1e9);
+            (2.0 * m as f64 * k as f64 * n as f64) / candle_time / 1e9
+        );
         println!("Speedup:        {:.2}x", naive_time / candle_time);
 
         // Verify correctness: both should produce similar results
@@ -655,7 +680,9 @@ mod bench_gemm {
         };
         let candle_result = candle_bridge::cpu_gemm_f32(&x, m, k, &w_t, None).unwrap();
 
-        let max_diff = naive_result.iter().zip(candle_result.iter())
+        let max_diff = naive_result
+            .iter()
+            .zip(candle_result.iter())
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f32, f32::max);
         println!("Max diff between implementations: {:.6e}", max_diff);

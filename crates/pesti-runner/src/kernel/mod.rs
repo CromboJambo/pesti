@@ -78,6 +78,8 @@ pub mod builder_stub;
 pub mod candle_bridge;
 #[cfg(feature = "cuda")]
 pub mod cuda_bridge;
+pub mod decay_trace; // Phase A: temporal metric snapshots + decay-rate traces (TAF anchor log)
+pub mod delta_kvcache; // Delta-encoded KV cache with provable error bounds E(n) ≤ n·δ/2
 pub mod device_buf;
 pub mod device_tensor;
 pub mod dispatch;
@@ -97,8 +99,6 @@ pub mod gemm_stub;
 pub mod gpu_decode_session;
 pub mod helper_kernels; // GPU-resident decode session: eliminates H2D/D2H round-trips between layers
 #[cfg(feature = "cuda")]
-pub mod qwen35_gpu_ffn; // Stage 5a: device-resident f16 FFN + LM head for the native Qwen3.5 engine
-#[cfg(feature = "cuda")]
 pub mod kvcache;
 #[cfg(not(feature = "cuda"))]
 pub mod kvcache_stub;
@@ -111,9 +111,9 @@ pub mod memory_stub;
 pub mod mistralrs_backend;
 #[cfg(feature = "cuda")]
 pub mod q4k_kvcache; // Q4_K quantized KV cache for reduced memory bandwidth
-pub mod delta_kvcache; // Delta-encoded KV cache with provable error bounds E(n) ≤ n·δ/2
-pub mod decay_trace; // Phase A: temporal metric snapshots + decay-rate traces (TAF anchor log)
 pub mod q4k_quantize; // Q4_K quantization (inverse of dequantization)
+#[cfg(feature = "cuda")]
+pub mod qwen35_gpu_ffn; // Stage 5a: device-resident f16 FFN + LM head for the native Qwen3.5 engine
 pub mod rope;
 pub mod selector;
 pub mod slow_friend;

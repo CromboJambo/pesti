@@ -204,22 +204,37 @@ impl Qwen35DeltaNetLayer {
 
         // 6. 1D causal convolution (depthwise) with silu activation on q, k
         let q_conv = Self::depthwise_conv_causal(
-            q, n_v_heads, d_head, cfg.d_conv,
-            &self.ssm_conv1d_weight, &self.ssm_conv1d_bias,
-            &mut self.conv_buffer, 0, // channel offset for q
+            q,
+            n_v_heads,
+            d_head,
+            cfg.d_conv,
+            &self.ssm_conv1d_weight,
+            &self.ssm_conv1d_bias,
+            &mut self.conv_buffer,
+            0, // channel offset for q
         );
         let q_act = Self::silu_slice(&q_conv);
 
         let k_conv = Self::depthwise_conv_causal(
-            k, n_v_heads, d_head, cfg.d_conv,
-            &self.ssm_conv1d_weight, &self.ssm_conv1d_bias,
-            &mut self.conv_buffer, d_inner, // channel offset for k
+            k,
+            n_v_heads,
+            d_head,
+            cfg.d_conv,
+            &self.ssm_conv1d_weight,
+            &self.ssm_conv1d_bias,
+            &mut self.conv_buffer,
+            d_inner, // channel offset for k
         );
 
         let v_conv = Self::depthwise_conv_causal(
-            v, n_v_heads, d_head, cfg.d_conv,
-            &self.ssm_conv1d_weight, &self.ssm_conv1d_bias,
-            &mut self.conv_buffer, 2 * d_inner, // channel offset for v
+            v,
+            n_v_heads,
+            d_head,
+            cfg.d_conv,
+            &self.ssm_conv1d_weight,
+            &self.ssm_conv1d_bias,
+            &mut self.conv_buffer,
+            2 * d_inner, // channel offset for v
         );
 
         // 7. Compute decay rates: a = exp(ssm_a) — but ssm_a is in log space per head
@@ -357,19 +372,21 @@ pub fn load_qwen35_deltanet_layer(
 
     // Load pre-attention RMSNorm
     let attn_norm_name = format!("{prefix}attn_norm.weight");
-    let attn_norm_data = weights.tensors.get(&attn_norm_name)
-        .ok_or_else(|| RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(
-            format!("Missing tensor: {attn_norm_name}")
-        )))?;
+    let attn_norm_data = weights.tensors.get(&attn_norm_name).ok_or_else(|| {
+        RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+            "Missing tensor: {attn_norm_name}"
+        )))
+    })?;
     let attn_norm_weights: Vec<f32> = f32_slice_from_bytes(attn_norm_data)?;
     let attn_norm = RmsNorm::new(attn_norm_weights, config.rms_norm_eps);
 
     // Load fused QKV projection
     let qkv_name = format!("{prefix}attn_qkv.weight");
-    let qkv_data = weights.tensors.get(&qkv_name)
-        .ok_or_else(|| RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(
-            format!("Missing tensor: {qkv_name}")
-        )))?;
+    let qkv_data = weights.tensors.get(&qkv_name).ok_or_else(|| {
+        RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+            "Missing tensor: {qkv_name}"
+        )))
+    })?;
     let qkv_weights: Vec<f32> = f32_slice_from_bytes(qkv_data)?;
     let d_inner = config
         .delta_net_config
@@ -380,66 +397,81 @@ pub fn load_qwen35_deltanet_layer(
 
     // Load gate projection
     let gate_name = format!("{prefix}attn_gate.weight");
-    let gate_data = weights.tensors.get(&gate_name)
-        .ok_or_else(|| RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(
-            format!("Missing tensor: {gate_name}")
-        )))?;
+    let gate_data = weights.tensors.get(&gate_name).ok_or_else(|| {
+        RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+            "Missing tensor: {gate_name}"
+        )))
+    })?;
     let gate_weights: Vec<f32> = f32_slice_from_bytes(gate_data)?;
     let attn_gate = Linear::new(gate_weights, None, config.embed_dim, d_inner);
 
     // Load 1D convolution weights and bias
     let conv_w_name = format!("{prefix}ssm_conv1d.weight");
-    let conv_w_data = weights.tensors.get(&conv_w_name)
-        .ok_or_else(|| RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(
-            format!("Missing tensor: {conv_w_name}")
-        )))?;
+    let conv_w_data = weights.tensors.get(&conv_w_name).ok_or_else(|| {
+        RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+            "Missing tensor: {conv_w_name}"
+        )))
+    })?;
     let ssm_conv1d_weight: Vec<f32> = f32_slice_from_bytes(conv_w_data)?;
 
     let conv_b_name = format!("{prefix}ssm_conv1d.bias");
-    let conv_b_data = weights.tensors.get(&conv_b_name)
-        .ok_or_else(|| RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(
-            format!("Missing tensor: {conv_b_name}")
-        )))?;
+    let conv_b_data = weights.tensors.get(&conv_b_name).ok_or_else(|| {
+        RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+            "Missing tensor: {conv_b_name}"
+        )))
+    })?;
     let ssm_conv1d_bias: Vec<f32> = f32_slice_from_bytes(conv_b_data)?;
 
     // Load time step projection
     let dt_w_name = format!("{prefix}ssm_dt_proj.weight");
-    let dt_w_data = weights.tensors.get(&dt_w_name)
-        .ok_or_else(|| RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(
-            format!("Missing tensor: {dt_w_name}")
-        )))?;
+    let dt_w_data = weights.tensors.get(&dt_w_name).ok_or_else(|| {
+        RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+            "Missing tensor: {dt_w_name}"
+        )))
+    })?;
     let dt_weights: Vec<f32> = f32_slice_from_bytes(dt_w_data)?;
     let ssm_dt_proj = Linear::new(dt_weights, None, config.embed_dim, d_inner);
 
     let dt_b_name = format!("{prefix}ssm_dt_proj.bias");
-    let dt_b_data = weights.tensors.get(&dt_b_name)
-        .ok_or_else(|| RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(
-            format!("Missing tensor: {dt_b_name}")
-        )))?;
+    let dt_b_data = weights.tensors.get(&dt_b_name).ok_or_else(|| {
+        RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+            "Missing tensor: {dt_b_name}"
+        )))
+    })?;
     let ssm_dt_proj_bias: Vec<f32> = f32_slice_from_bytes(dt_b_data)?;
 
     // Load decay rates (ssm_a) — per V head scalars
     let ssm_a_name = format!("{prefix}ssm_a");
-    let ssm_a_data = weights.tensors.get(&ssm_a_name)
-        .ok_or_else(|| RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(
-            format!("Missing tensor: {ssm_a_name}")
-        )))?;
+    let ssm_a_data = weights.tensors.get(&ssm_a_name).ok_or_else(|| {
+        RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+            "Missing tensor: {ssm_a_name}"
+        )))
+    })?;
     let ssm_a: Vec<f32> = f32_slice_from_bytes(ssm_a_data)?;
 
     // Load output projection
     let out_w_name = format!("{prefix}ssm_out.weight");
-    let out_w_data = weights.tensors.get(&out_w_name)
-        .ok_or_else(|| RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(
-            format!("Missing tensor: {out_w_name}")
-        )))?;
+    let out_w_data = weights.tensors.get(&out_w_name).ok_or_else(|| {
+        RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+            "Missing tensor: {out_w_name}"
+        )))
+    })?;
     let out_weights: Vec<f32> = f32_slice_from_bytes(out_w_data)?;
     let ssm_out = Linear::new(out_weights, None, d_inner, config.embed_dim);
 
     // Build DeltaNet config from LlamaConfig
     let delta_config = Qwen35DeltaNetConfig {
         d_model: config.embed_dim,
-        n_v_heads: config.delta_net_config.as_ref().map(|c| c.n_v_heads).unwrap_or(48),
-        d_head: config.delta_net_config.as_ref().map(|c| c.d_head).unwrap_or(128),
+        n_v_heads: config
+            .delta_net_config
+            .as_ref()
+            .map(|c| c.n_v_heads)
+            .unwrap_or(48),
+        d_head: config
+            .delta_net_config
+            .as_ref()
+            .map(|c| c.d_head)
+            .unwrap_or(128),
         d_conv: config.ssm_d_conv.unwrap_or(4),
         d_state: config.ssm_d_state.unwrap_or(128),
         eps: config.rms_norm_eps,
@@ -463,7 +495,7 @@ pub fn load_qwen35_deltanet_layer(
 fn f32_slice_from_bytes(data: &[u8]) -> Result<Vec<f32>> {
     if data.len() % 4 != 0 {
         return Err(RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(
-            format!("Invalid f32 tensor size: {} bytes", data.len())
+            format!("Invalid f32 tensor size: {} bytes", data.len()),
         )));
     }
     let mut result = Vec::with_capacity(data.len() / 4);
@@ -499,9 +531,9 @@ mod tests {
         let d_inner = n_heads * d_head;
 
         // Simple kernel: [1, 0, 0] (identity — just passes through current input)
-        let conv_weight: Vec<f32> = (0..d_inner * d_conv).map(|i| {
-            if i % d_conv == 0 { 1.0 } else { 0.0 }
-        }).collect();
+        let conv_weight: Vec<f32> = (0..d_inner * d_conv)
+            .map(|i| if i % d_conv == 0 { 1.0 } else { 0.0 })
+            .collect();
         let conv_bias = vec![0.0f32; d_inner];
 
         let mut conv_buffer = vec![vec![0.0f32; d_conv]; d_inner];
@@ -510,13 +542,25 @@ mod tests {
         let input = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
 
         let output = Qwen35DeltaNetLayer::depthwise_conv_causal(
-            &input, n_heads, d_head, d_conv,
-            &conv_weight, &conv_bias, &mut conv_buffer, 0,
+            &input,
+            n_heads,
+            d_head,
+            d_conv,
+            &conv_weight,
+            &conv_bias,
+            &mut conv_buffer,
+            0,
         );
 
         // With identity kernel [1, 0, 0], output should equal input
         for i in 0..d_inner {
-            assert!((output[i] - input[i]).abs() < 1e-6, "Mismatch at {}: got {}, expected {}", i, output[i], input[i]);
+            assert!(
+                (output[i] - input[i]).abs() < 1e-6,
+                "Mismatch at {}: got {}, expected {}",
+                i,
+                output[i],
+                input[i]
+            );
         }
 
         // Conv buffer should now contain the input
@@ -550,10 +594,16 @@ mod tests {
         let ssm_out = Linear::new(vec![0.01f32; d_inner * 8], None, d_inner, 8);
 
         let mut layer = Qwen35DeltaNetLayer::from_components(
-            attn_norm, attn_qkv, attn_gate,
-            ssm_conv1d_weight, ssm_conv1d_bias,
-            ssm_dt_proj, ssm_dt_proj_bias,
-            ssm_a, ssm_out, config.clone(),
+            attn_norm,
+            attn_qkv,
+            attn_gate,
+            ssm_conv1d_weight,
+            ssm_conv1d_bias,
+            ssm_dt_proj,
+            ssm_dt_proj_bias,
+            ssm_a,
+            ssm_out,
+            config.clone(),
         );
 
         // Do a forward pass to populate state and conv buffer
@@ -569,7 +619,10 @@ mod tests {
 
         // Both state and conv buffer should be zero
         let all_zero_state = layer.state_ref().iter().all(|&x| x == 0.0);
-        let all_zero_conv = layer.conv_buffer.iter().all(|buf| buf.iter().all(|&x| x == 0.0));
+        let all_zero_conv = layer
+            .conv_buffer
+            .iter()
+            .all(|buf| buf.iter().all(|&x| x == 0.0));
         assert!(all_zero_state, "State should be zero after reset");
         assert!(all_zero_conv, "Conv buffer should be zero after reset");
     }
@@ -588,20 +641,50 @@ mod tests {
 
         let d_inner = config.d_inner();
         let attn_norm = RmsNorm::new(vec![1.0f32; 16], 1e-5);
-        let attn_qkv = Linear::new((0..(16 * 3 * d_inner)).map(|i| 0.01 * (i % 7) as f32).collect(), None, 16, 3 * d_inner);
-        let attn_gate = Linear::new((0..(16 * d_inner)).map(|i| 0.01 * (i % 5) as f32).collect(), None, 16, d_inner);
+        let attn_qkv = Linear::new(
+            (0..(16 * 3 * d_inner))
+                .map(|i| 0.01 * (i % 7) as f32)
+                .collect(),
+            None,
+            16,
+            3 * d_inner,
+        );
+        let attn_gate = Linear::new(
+            (0..(16 * d_inner)).map(|i| 0.01 * (i % 5) as f32).collect(),
+            None,
+            16,
+            d_inner,
+        );
         let ssm_conv1d_weight = vec![0.1f32; d_inner * 3];
         let ssm_conv1d_bias = vec![0.0f32; d_inner];
-        let ssm_dt_proj = Linear::new((0..(16 * d_inner)).map(|i| 0.01 * (i % 3) as f32).collect(), None, 16, d_inner);
+        let ssm_dt_proj = Linear::new(
+            (0..(16 * d_inner)).map(|i| 0.01 * (i % 3) as f32).collect(),
+            None,
+            16,
+            d_inner,
+        );
         let ssm_dt_proj_bias = vec![0.0f32; d_inner];
         let ssm_a = vec![-1.0f32, -1.5f32];
-        let ssm_out = Linear::new((0..(d_inner * 16)).map(|i| 0.01 * (i % 11) as f32).collect(), None, d_inner, 16);
+        let ssm_out = Linear::new(
+            (0..(d_inner * 16))
+                .map(|i| 0.01 * (i % 11) as f32)
+                .collect(),
+            None,
+            d_inner,
+            16,
+        );
 
         let mut layer = Qwen35DeltaNetLayer::from_components(
-            attn_norm, attn_qkv, attn_gate,
-            ssm_conv1d_weight, ssm_conv1d_bias,
-            ssm_dt_proj, ssm_dt_proj_bias,
-            ssm_a, ssm_out, config.clone(),
+            attn_norm,
+            attn_qkv,
+            attn_gate,
+            ssm_conv1d_weight,
+            ssm_conv1d_bias,
+            ssm_dt_proj,
+            ssm_dt_proj_bias,
+            ssm_a,
+            ssm_out,
+            config.clone(),
         );
 
         // Run 10 decode steps with random-ish inputs

@@ -5,7 +5,6 @@
 //! - Prefill mode: process full prompt batch
 //! - Decode mode: auto-regressive single-token generation
 
-use crate::{Result, RunnerError};
 use crate::inference_engine::InferenceEngine;
 #[cfg(feature = "cuda")]
 use crate::kernel::attention::{AttentionArch, AttentionConfig};
@@ -15,6 +14,7 @@ use crate::kernel::attention_stub::{AttentionArch, AttentionConfig};
 use crate::kernel::kvcache::Kvcache;
 #[cfg(not(feature = "cuda"))]
 use crate::kernel::kvcache_stub::Kvcache;
+use crate::{Result, RunnerError};
 
 /// Configuration for a transformer model.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -501,9 +501,10 @@ impl CpuModel {
 
     /// Embed a single token into hidden space.
     pub fn embed(&self, token: u32, _seq_len: usize) -> Result<Vec<f32>> {
-        let embeddings = self.token_embeddings.as_ref().ok_or_else(|| {
-            RunnerError::Internal("Token embeddings not loaded".to_string())
-        })?;
+        let embeddings = self
+            .token_embeddings
+            .as_ref()
+            .ok_or_else(|| RunnerError::Internal("Token embeddings not loaded".to_string()))?;
 
         // Simple lookup: each row is hidden_size elements
         Ok(
@@ -514,9 +515,10 @@ impl CpuModel {
 
     /// Apply output head to get logits.
     pub fn apply_output_head(&self, hidden: &[f32]) -> Result<Vec<f32>> {
-        let output_weights = self.output_weights.as_ref().ok_or_else(|| {
-            RunnerError::Internal("Output weights not loaded".to_string())
-        })?;
+        let output_weights = self
+            .output_weights
+            .as_ref()
+            .ok_or_else(|| RunnerError::Internal("Output weights not loaded".to_string()))?;
 
         // Simple matrix-vector multiply: logits = hidden @ output_weights.T
         let mut logits = vec![0.0f32; self.vocab_size];
@@ -555,9 +557,10 @@ impl CpuModel {
 
     /// Encode text to token IDs.
     pub fn encode(&self, text: &str) -> Result<Vec<u32>> {
-        let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
-            RunnerError::Internal("Tokenizer not loaded".to_string())
-        })?;
+        let tokenizer = self
+            .tokenizer
+            .as_ref()
+            .ok_or_else(|| RunnerError::Internal("Tokenizer not loaded".to_string()))?;
 
         let encoding = tokenizer
             .encode(text)
@@ -568,9 +571,10 @@ impl CpuModel {
 
     /// Decode token IDs to text.
     pub fn decode_tokens(&self, tokens: &[u32]) -> Result<String> {
-        let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
-            RunnerError::Internal("Tokenizer not loaded".to_string())
-        })?;
+        let tokenizer = self
+            .tokenizer
+            .as_ref()
+            .ok_or_else(|| RunnerError::Internal("Tokenizer not loaded".to_string()))?;
 
         // tokenizers library expects Vec<u32>, we already have Vec<u32>
         let encoding = tokenizer

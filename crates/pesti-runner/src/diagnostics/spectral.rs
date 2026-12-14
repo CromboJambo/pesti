@@ -17,8 +17,6 @@ use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use serde::{Deserialize, Serialize};
 
-
-
 /// Spectral statistics for a single attention matrix.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttentionSpectrum {
@@ -75,9 +73,9 @@ pub struct SpectralProfileReport {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileSummary {
     pub total_heads: usize,
-    pub healthy_heads: usize,      // degeneracy < 0.3
-    pub suspect_heads: usize,      // 0.3 ≤ degeneracy < 0.7
-    pub degenerate_heads: usize,   // degeneracy ≥ 0.7
+    pub healthy_heads: usize,    // degeneracy < 0.3
+    pub suspect_heads: usize,    // 0.3 ≤ degeneracy < 0.7
+    pub degenerate_heads: usize, // degeneracy ≥ 0.7
     pub avg_effective_rank: f64,
     pub min_effective_rank: f64,
     pub max_degeneracy: f64,
@@ -99,12 +97,20 @@ pub struct SpectralProfiler {
 impl SpectralProfiler {
     /// Create a new profiler with default parameters.
     pub fn new() -> Self {
-        Self { k: 10, oversample: 5, power_iter: 2 }
+        Self {
+            k: 10,
+            oversample: 5,
+            power_iter: 2,
+        }
     }
 
     /// Create a profiler with custom parameters.
     pub fn with_params(k: usize, oversample: usize, power_iter: usize) -> Self {
-        Self { k, oversample, power_iter }
+        Self {
+            k,
+            oversample,
+            power_iter,
+        }
     }
 
     /// Compute spectral statistics for an attention matrix.
@@ -160,12 +166,8 @@ impl SpectralProfiler {
         let mp_distance = self.marchenko_pastur_distance(&top_eigenvalues, n, n);
 
         // Degeneracy score
-        let degeneracy_score = self.compute_degeneracy(
-            effective_rank,
-            n as f64,
-            &top_eigenvalues,
-            mp_distance,
-        );
+        let degeneracy_score =
+            self.compute_degeneracy(effective_rank, n as f64, &top_eigenvalues, mp_distance);
 
         AttentionSpectrum {
             layer,
@@ -191,7 +193,7 @@ impl SpectralProfiler {
     /// 6. Top-k eigenvalues of A ≈ top-k eigenvalues of B
     fn randomized_top_k_eigenvalues(&self, a: &Array2<f64>) -> Vec<f64> {
         let n = a.nrows();
-        let l = (self.k + self.oversample).min(n);  // Target dimension
+        let l = (self.k + self.oversample).min(n); // Target dimension
 
         if n <= 32 {
             // For small matrices, just do full eigendecomposition
@@ -199,7 +201,7 @@ impl SpectralProfiler {
         }
 
         // Generate random Gaussian matrix Ω (n × l)
-        let mut rng = StdRng::seed_from_u64(42);  // Deterministic for reproducibility
+        let mut rng = StdRng::seed_from_u64(42); // Deterministic for reproducibility
         let omega: Array2<f64> = Array2::from_shape_fn((n, l), |(_, _)| {
             // Box-Muller transform for standard normal distribution
             let u1: f64 = rng.random::<f64>().max(1e-10);
@@ -254,7 +256,9 @@ impl SpectralProfiler {
             for i in 0..j {
                 let qi = q.column(i).to_vec();
                 let dot: f64 = v.iter().zip(qi.iter()).map(|(a, b)| a * b).sum();
-                v.iter_mut().zip(qi.iter()).for_each(|(v_i, q_i)| *v_i -= dot * q_i);
+                v.iter_mut()
+                    .zip(qi.iter())
+                    .for_each(|(v_i, q_i)| *v_i -= dot * q_i);
             }
 
             // Normalize
@@ -361,12 +365,7 @@ impl SpectralProfiler {
     /// ρ(x) = (1/(2πx)) · √((4-x)·x) for x ∈ [0, 4]
     ///
     /// We normalize eigenvalues by their trace to compare distributions.
-    pub fn marchenko_pastur_distance(
-        &self,
-        eigenvalues: &[f64],
-        n: usize,
-        m: usize,
-    ) -> f64 {
+    pub fn marchenko_pastur_distance(&self, eigenvalues: &[f64], n: usize, m: usize) -> f64 {
         if eigenvalues.is_empty() || n == 0 {
             return 0.0;
         }
@@ -381,7 +380,7 @@ impl SpectralProfiler {
         // For β = n/m = 1 (square attention), MP support is [0, 4]
         // Scale eigenvalues to compare with MP on [0, 4]
         let beta = n as f64 / m as f64;
-        let lambda_max_mp = 4.0 * beta;  // Upper edge of MP support
+        let lambda_max_mp = 4.0 * beta; // Upper edge of MP support
 
         // Compute KL divergence: Σ p_i · log(p_i / q_i)
         // where q_i is the MP density at the corresponding point
@@ -392,7 +391,7 @@ impl SpectralProfiler {
             }
             // Scale λ to MP support [0, 4β]
             let x_scaled = if total > 1e-15 {
-                (λ / total) * n as f64 * lambda_max_mp  // Map to MP scale
+                (λ / total) * n as f64 * lambda_max_mp // Map to MP scale
             } else {
                 0.0
             };
@@ -402,7 +401,7 @@ impl SpectralProfiler {
                 let x = x_scaled;
                 ((lambda_max_mp - x) * x).sqrt() / (std::f64::consts::PI * 2.0 * x)
             } else if x_scaled <= 1e-10 || x_scaled >= lambda_max_mp - 1e-10 {
-                1e-10  // Small value outside support
+                1e-10 // Small value outside support
             } else {
                 1e-10
             };
@@ -410,7 +409,7 @@ impl SpectralProfiler {
             kl += p * (p / q).ln();
         }
 
-        kl.max(0.0)  // KL divergence is non-negative
+        kl.max(0.0) // KL divergence is non-negative
     }
 
     /// Compute degeneracy score from spectral statistics.
@@ -542,9 +541,9 @@ impl Default for HeadHealthTracker {
 #[derive(Debug, Clone)]
 pub struct SpectralDriftDetector {
     /// Baseline effective ranks captured during initial generation steps
-    baseline_ranks: Vec<Vec<f64>>,  // [layer][head]
+    baseline_ranks: Vec<Vec<f64>>, // [layer][head]
     /// Current EMA of effective ranks
-    current_ranks: Vec<Vec<f64>>,   // [layer][head]
+    current_ranks: Vec<Vec<f64>>, // [layer][head]
     /// Number of steps in baseline window
     baseline_window: usize,
     /// Steps since last drift check
@@ -558,7 +557,7 @@ pub struct SpectralDriftDetector {
     /// Last computed drift score (0 = no drift, 1 = maximum)
     pub last_drift_score: f64,
     /// Heads with significant drift since baseline
-    pub drifted_heads: Vec<(usize, usize, f64)>,  // (layer, head, relative_drift)
+    pub drifted_heads: Vec<(usize, usize, f64)>, // (layer, head, relative_drift)
 }
 
 impl SpectralDriftDetector {
@@ -574,7 +573,7 @@ impl SpectralDriftDetector {
             baseline_updates: 0,
             steps_since_check: 0,
             check_interval,
-            drift_threshold: 0.5,  // Alert when rank changes by >50%
+            drift_threshold: 0.5, // Alert when rank changes by >50%
             last_drift_score: 0.0,
             drifted_heads: Vec::new(),
         }
@@ -614,8 +613,7 @@ impl SpectralDriftDetector {
                         } else if n > 1.0 {
                             // Running average of raw inputs
                             let old_avg = self.baseline_ranks[layer][head];
-                            self.baseline_ranks[layer][head] =
-                                old_avg + (rank - old_avg) / n;
+                            self.baseline_ranks[layer][head] = old_avg + (rank - old_avg) / n;
                         }
                     }
                 }
@@ -661,8 +659,9 @@ impl SpectralDriftDetector {
         };
 
         // Sort by drift magnitude (most drifted first)
-        self.drifted_heads.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
-        self.drifted_heads.truncate(10);  // Keep top 10
+        self.drifted_heads
+            .sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+        self.drifted_heads.truncate(10); // Keep top 10
 
         !self.drifted_heads.is_empty()
     }
@@ -686,7 +685,7 @@ impl SpectralDriftDetector {
 
 impl Default for SpectralDriftDetector {
     fn default() -> Self {
-        Self::new(5, 10)  // 5-step baseline, check every 10 steps
+        Self::new(5, 10) // 5-step baseline, check every 10 steps
     }
 }
 
@@ -705,7 +704,7 @@ pub struct SpectralProfilerCollector {
     enabled: bool,
     current_layer_idx: usize,
     /// Per-head health trackers for online monitoring (decode-time)
-    head_trackers: Vec<Vec<HeadHealthTracker>>,  // [layer][head]
+    head_trackers: Vec<Vec<HeadHealthTracker>>, // [layer][head]
     /// Spectral drift detector for long-generation monitoring
     drift_detector: SpectralDriftDetector,
 }
@@ -747,7 +746,9 @@ impl SpectralProfilerCollector {
             head_trackers: vec![vec![HeadHealthTracker::default(); num_heads]; num_layers],
             drift_detector: SpectralDriftDetector::new(5, 10),
         };
-        collector.drift_detector.init_structure(num_layers, num_heads);
+        collector
+            .drift_detector
+            .init_structure(num_layers, num_heads);
         collector
     }
 
@@ -781,12 +782,7 @@ impl SpectralProfilerCollector {
     }
 
     /// Analyze and record an attention matrix directly.
-    pub fn analyze_head(
-        &mut self,
-        layer: usize,
-        head: usize,
-        attention: &Array2<f32>,
-    ) {
+    pub fn analyze_head(&mut self, layer: usize, head: usize, attention: &Array2<f32>) {
         if !self.enabled {
             return;
         }
@@ -801,20 +797,24 @@ impl SpectralProfilerCollector {
         }
 
         let total_heads = self.spectra.len();
-        let healthy = self.spectra.iter().filter(|s| s.degeneracy_score < 0.3).count();
+        let healthy = self
+            .spectra
+            .iter()
+            .filter(|s| s.degeneracy_score < 0.3)
+            .count();
         let suspect = self
             .spectra
             .iter()
             .filter(|s| (0.3..0.7).contains(&s.degeneracy_score))
             .count();
-        let degenerate = self.spectra.iter().filter(|s| s.degeneracy_score >= 0.7).count();
-
-        let avg_effective_rank: f64 = self
+        let degenerate = self
             .spectra
             .iter()
-            .map(|s| s.effective_rank)
-            .sum::<f64>()
-            / total_heads as f64;
+            .filter(|s| s.degeneracy_score >= 0.7)
+            .count();
+
+        let avg_effective_rank: f64 =
+            self.spectra.iter().map(|s| s.effective_rank).sum::<f64>() / total_heads as f64;
         let min_effective_rank = self
             .spectra
             .iter()
@@ -850,12 +850,7 @@ impl SpectralProfilerCollector {
     /// During decode, attention is a single row (1 × seq_len) — the new query
     /// attending to all cached keys. We compute effective rank from this vector
     /// and update the EMA-based health tracker.
-    pub fn update_decode_head(
-        &mut self,
-        layer: usize,
-        head: usize,
-        attention_vector: &[f32],
-    ) {
+    pub fn update_decode_head(&mut self, layer: usize, head: usize, attention_vector: &[f32]) {
         if !self.enabled || attention_vector.is_empty() {
             return;
         }
@@ -867,7 +862,10 @@ impl SpectralProfilerCollector {
             return;
         }
 
-        let probs: Vec<f64> = attention_vector.iter().map(|&x| (x as f64) / total).collect();
+        let probs: Vec<f64> = attention_vector
+            .iter()
+            .map(|&x| (x as f64) / total)
+            .collect();
         let entropy: f64 = probs
             .iter()
             .filter(|&&p| p > 1e-15)
@@ -886,7 +884,10 @@ impl SpectralProfilerCollector {
 
     /// Get health status for all heads.
     pub fn head_health(&self) -> Vec<Vec<&HeadHealthTracker>> {
-        self.head_trackers.iter().map(|l| l.iter().collect()).collect()
+        self.head_trackers
+            .iter()
+            .map(|l| l.iter().collect())
+            .collect()
     }
 
     /// Update spectral drift detection using current head tracker state.
@@ -937,13 +938,21 @@ impl SpectralProfilerCollector {
             return None;
         }
         let total_heads = self.spectra.len();
-        let healthy = self.spectra.iter().filter(|s| s.degeneracy_score < 0.3).count();
+        let healthy = self
+            .spectra
+            .iter()
+            .filter(|s| s.degeneracy_score < 0.3)
+            .count();
         let suspect = self
             .spectra
             .iter()
             .filter(|s| (0.3..0.7).contains(&s.degeneracy_score))
             .count();
-        let degenerate = self.spectra.iter().filter(|s| s.degeneracy_score >= 0.7).count();
+        let degenerate = self
+            .spectra
+            .iter()
+            .filter(|s| s.degeneracy_score >= 0.7)
+            .count();
 
         let report = SpectralProfileReport {
             run_id: self.run_id.clone(),
@@ -966,7 +975,6 @@ impl SpectralProfilerCollector {
     }
 }
 
-
 // ============================================================================
 // Phase 3: Adaptive Response
 // ============================================================================
@@ -985,15 +993,9 @@ pub enum DegeneracyResponse {
     },
     /// Increase sampling temperature to encourage exploration when attention
     /// is collapsing (model too confident / repetitive).
-    AdjustTemperature {
-        delta: f32,
-        reason: String,
-    },
+    AdjustTemperature { delta: f32, reason: String },
     /// Suggest truncating old context when long-context drift is detected.
-    SuggestTruncate {
-        keep_last_n: usize,
-        reason: String,
-    },
+    SuggestTruncate { keep_last_n: usize, reason: String },
 }
 
 /// Configuration for the adaptive response controller.
@@ -1043,7 +1045,7 @@ pub struct AdaptiveResponseController {
     consecutive_warnings: usize,
     consecutive_criticals: usize,
     /// Log of all responses for post-hoc analysis
-    response_log: Vec<(usize, DegeneracyResponse)>,  // (step, response)
+    response_log: Vec<(usize, DegeneracyResponse)>, // (step, response)
 }
 
 impl AdaptiveResponseController {
@@ -1096,9 +1098,8 @@ impl AdaptiveResponseController {
 
             // Otherwise boost temperature to encourage exploration
             let excess = degenerate_fraction - self.config.critical_threshold;
-            let delta = (self.config.max_temperature_delta).min(
-                (excess * 10.0) as f32 * self.config.temperature_delta_per_percent,
-            );
+            let delta = (self.config.max_temperature_delta)
+                .min((excess * 10.0) as f32 * self.config.temperature_delta_per_percent);
             if delta > 0.01 {
                 let response = DegeneracyResponse::AdjustTemperature {
                     delta: delta.max(self.config.temperature_delta_per_percent),
@@ -1111,9 +1112,7 @@ impl AdaptiveResponseController {
                 self.response_log.push((step, response.clone()));
                 return response;
             }
-        } else if degenerate_fraction >= self.config.warning_threshold
-            || suspect_fraction >= 0.3
-        {
+        } else if degenerate_fraction >= self.config.warning_threshold || suspect_fraction >= 0.3 {
             // Warning: some heads degenerate or many suspect
             self.consecutive_warnings += 1;
             self.consecutive_criticals = 0;
@@ -1183,7 +1182,10 @@ impl SpectralProfilerCollector {
                 }
             }
         }
-        (degenerate as f64 / total as f64, suspect as f64 / total as f64)
+        (
+            degenerate as f64 / total as f64,
+            suspect as f64 / total as f64,
+        )
     }
 
     /// Evaluate adaptive response using current health state.
@@ -1198,7 +1200,6 @@ impl SpectralProfilerCollector {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1206,7 +1207,7 @@ mod tests {
     #[test]
     fn test_drift_detector_no_drift() {
         let mut detector = SpectralDriftDetector::new(2, 5);
-        detector.init_structure(1, 2);  // 1 layer, 2 heads
+        detector.init_structure(1, 2); // 1 layer, 2 heads
 
         // Simulate stable generation (same ranks every step)
         for _ in 0..10 {
@@ -1219,7 +1220,7 @@ mod tests {
     #[test]
     fn test_drift_detector_detects_collapse() {
         let mut detector = SpectralDriftDetector::new(2, 5);
-        detector.init_structure(1, 2);  // 1 layer, 2 heads
+        detector.init_structure(1, 2); // 1 layer, 2 heads
 
         // Establish baseline with healthy ranks
         for _ in 0..5 {
@@ -1288,10 +1289,16 @@ mod tests {
         let spectrum = profiler.analyze_attention(0, 0, &a);
 
         // Rank-1 should have high degeneracy
-        assert!(spectrum.degeneracy_score > 0.5,
-            "Rank-1 matrix should be degenerate, got {}", spectrum.degeneracy_score);
-        assert_eq!(spectrum.numerical_rank, 1,
-            "Rank-1 matrix should have numerical rank 1, got {}", spectrum.numerical_rank);
+        assert!(
+            spectrum.degeneracy_score > 0.5,
+            "Rank-1 matrix should be degenerate, got {}",
+            spectrum.degeneracy_score
+        );
+        assert_eq!(
+            spectrum.numerical_rank, 1,
+            "Rank-1 matrix should have numerical rank 1, got {}",
+            spectrum.numerical_rank
+        );
     }
 
     #[test]
@@ -1314,8 +1321,11 @@ mod tests {
 
         // Local attention should be relatively healthy (not fully degenerate)
         // It has higher rank than uniform attention because rows differ
-        assert!(spectrum.degeneracy_score < 0.8,
-            "Local attention should not be fully degenerate, got {}", spectrum.degeneracy_score);
+        assert!(
+            spectrum.degeneracy_score < 0.8,
+            "Local attention should not be fully degenerate, got {}",
+            spectrum.degeneracy_score
+        );
     }
 
     #[test]
@@ -1327,10 +1337,16 @@ mod tests {
         let spectrum = profiler.analyze_attention(0, 0, &a);
 
         // All rows identical means rank-1, which is degenerate
-        assert_eq!(spectrum.numerical_rank, 1,
-            "Uniform attention should have numerical rank 1, got {}", spectrum.numerical_rank);
-        assert!(spectrum.degeneracy_score > 0.5,
-            "Rank-1 uniform attention should be degenerate, got {}", spectrum.degeneracy_score);
+        assert_eq!(
+            spectrum.numerical_rank, 1,
+            "Uniform attention should have numerical rank 1, got {}",
+            spectrum.numerical_rank
+        );
+        assert!(
+            spectrum.degeneracy_score > 0.5,
+            "Rank-1 uniform attention should be degenerate, got {}",
+            spectrum.degeneracy_score
+        );
     }
 
     #[test]
@@ -1340,7 +1356,7 @@ mod tests {
         let n = 10;
         let mut a = Array2::<f64>::zeros((n, n));
         for i in 0..n {
-            a[[i, i]] = (n - i) as f64;  // Eigenvalues: 10, 9, 8, ..., 1
+            a[[i, i]] = (n - i) as f64; // Eigenvalues: 10, 9, 8, ..., 1
         }
         let eigs = profiler.full_top_k_eigenvalues(&a);
         assert_eq!(eigs.len(), 10);
@@ -1359,16 +1375,12 @@ mod tests {
     fn test_collector_enabled_flag() {
         // Collector should be disabled by default (no env var)
         unsafe { std::env::remove_var("PESTI_SPECTRAL_PROFILE") };
-        let collector = SpectralProfilerCollector::new(
-            "test-model".to_string(), 10, 2, 4
-        );
+        let collector = SpectralProfilerCollector::new("test-model".to_string(), 10, 2, 4);
         assert!(!collector.enabled);
 
         // Should be enabled with env var
         unsafe { std::env::set_var("PESTI_SPECTRAL_PROFILE", "1") };
-        let collector = SpectralProfilerCollector::new(
-            "test-model".to_string(), 10, 2, 4
-        );
+        let collector = SpectralProfilerCollector::new("test-model".to_string(), 10, 2, 4);
         assert!(collector.enabled);
         unsafe { std::env::remove_var("PESTI_SPECTRAL_PROFILE") };
     }

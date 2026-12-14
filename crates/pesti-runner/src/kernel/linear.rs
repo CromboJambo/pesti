@@ -187,8 +187,10 @@ impl GpuLinearLayer {
         out_features: usize,
     ) -> Self {
         // Check if f32 mode is enabled via environment variable
-        let use_f32 = std::env::var("PESTI_GPU_F32").map(|v| v == "1" || v == "true").unwrap_or(false);
-        
+        let use_f32 = std::env::var("PESTI_GPU_F32")
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false);
+
         if use_f32 {
             Self {
                 weight_f16: vec![],
@@ -201,7 +203,8 @@ impl GpuLinearLayer {
                 out_features,
             }
         } else {
-            let weight_f16: Vec<half::f16> = weight.iter().map(|&v| half::f16::from_f32(v)).collect();
+            let weight_f16: Vec<half::f16> =
+                weight.iter().map(|&v| half::f16::from_f32(v)).collect();
             drop(weight);
             Self {
                 weight_f16,
@@ -242,9 +245,15 @@ impl GpuLinearLayer {
                 crate::error::RunnerError::Kernel(format!("cudaMalloc f32 weights failed: {:?}", e))
             })?
         };
-        bridge.stream().memcpy_htod(weights, &mut w_dev).map_err(|e| {
-            crate::error::RunnerError::Kernel(format!("cudaMemcpy H2D f32 weights failed: {:?}", e))
-        })?;
+        bridge
+            .stream()
+            .memcpy_htod(weights, &mut w_dev)
+            .map_err(|e| {
+                crate::error::RunnerError::Kernel(format!(
+                    "cudaMemcpy H2D f32 weights failed: {:?}",
+                    e
+                ))
+            })?;
         *guard = Some(w_dev);
         Ok(guard.as_ref().unwrap().clone())
     }
