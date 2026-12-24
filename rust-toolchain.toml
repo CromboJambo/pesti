@@ -1,0 +1,5 @@
+# Pinned toolchain per ADR-019 Phase 1 (crabjar specs/ADRs/ADR-019).
+# Deliberate upgrades only: bump the channel after verifying builds/tests pass.
+[toolchain]
+channel = "1.97.1"
+components = ["rustfmt", "clippy"]
