@@ -1,7 +1,7 @@
 # nvdriver + cuda-rust Integration Spec — Open-Stack GPU for PESTI on ftw3
 
-**Date**: 2026-12-08
-**Status**: Proposed (pending ftw3 boot fix)
+**Date**: 2026-12-08 (updated 2026-12-25 with ftw3 validation results)
+**Status**: Phases 0–1 validated on ftw3 GA104 bare-metal (2026-12-25, see §1a); Phase 2+ pending
 **Target Hardware**: ftw3 (RTX 3070 Ti, GA104, sm_86, 8 GB VRAM)
 **Related Specs**: GATED-DELTANET-INTEGRATION-SPEC.md, STRATA-TECHNIQUES-SPEC.md, gpu-correctness-fix.md
 **Reference Repos**:
@@ -17,6 +17,61 @@ Two complementary open-source layers sit below PESTI's inference code:
 2. **NVIDIA/cuda-rust** — official NVIDIA Rust CUDA platform: host runtime crates (bindings, contexts, streams, async) plus two device-side kernel programming models (`cuda-oxide` for SIMT, `cutile-rs` for Tile). Solves the "hand-write PTX" problem and gives us fused QKV/MoE kernels off the shelf.
 
 **Hybrid strategy**: Keep `cudarc` for existing GEMM/attention paths (working code, don't touch). Route **new heavy dev work** (Gated DeltaNet kernels, new attention variants) through cuda-rust. Vendor cuda-rust crates as needed to get things working — don't wait for API stability. The layers are independent: you can adopt either without the other.
+
+## 1a. Validated Experiment — 2026-12-25 (ftw3, GA104 bare-metal)
+
+First bare-metal nvdriver validation on RTX 3070 Ti (`10de:2482`, GA104), kernel 7.3.10-artix1-1
+(Artix, GCC 16.2.1, IBT enabled, `CONFIG_MODVERSIONS` unset → built-in UVM path, bridge modules skipped).
+Paired A/B against stock 580.196.11 in a single maintenance window (~50 min strata downtime).
+
+### Results
+
+| Measure | Stock 580.196.11 | nvidia_rs (master, 2026-12-25) |
+|---|---|---|
+| Offline validation gate | — | 5070 tests / 0 failed (`initramfs` step skipped: no busybox on ftw3, environmental) |
+| CUDA smoke (`tools/vm/ga10x_cuda_smoke.py`, 8 checks) | PASS | PASS (incl. multiproc) |
+| Decode tok/s — Qwen2.5-Coder-1.5B Q4_K_M, ngl=99, 64 tok, t=0 seed=42 | 137.0 / 137.4 | 137.9 / 138.5 (parity, +0.7%, within noise) |
+| Output integrity (same prompt/seed, 512-token gen) | 954 chars | byte-identical |
+| Memory clock under CUDA load | P0 9501 MHz | P0 9501 MHz |
+| BAR1 total | 8192 MiB | 8192 MiB |
+
+Harness note: decode A/B used llama.cpp (`llama-server`, same binary both arms) because ftw3 has no
+pesti CUDA build; pesti-native parity (Phase 2) remains untested on nvdriver.
+
+### Unlock verdicts on this hardware (negative results included)
+
+- **Resizable BAR1: no-op.** Firmware ReBAR already enabled; stock reports full 8 GiB BAR1.
+- **`disable_cuda_p2`: no-op.** No Force-P2 memory lock observed on GA104 GDDR6X / R580.196.x — both
+  drivers reach P0 9501 MHz under CUDA load. The +3% figure in upstream docs is RTX 4060 (GDDR6)-specific.
+- **`mem_clk_offset_mhz` sweep: deferred** to a dedicated window (VBIOS clamp on GA104 unknown).
+
+### Bring-up friction (lessons for production cutover)
+
+1. **Firmware `.fwversion` strict check**: the default `ga10x_gsp_rm=580` profile rejects any blob whose
+   embedded version ≠ 580.178.04 — including a newer 580.196.11 blob copied into place under an old name.
+   Fix: extract the real `gsp_ga10x.bin` from the stock package (Arch: `nvidia-580xx-utils-580.178.04-*`
+   in pacman cache → `/usr/lib/firmware/nvidia/580.178.04/`) and stage it at
+   `/lib/firmware/nvidia/580.178.04/`. Left staged on ftw3 (harmless to stock, required for nvdriver boots).
+2. **riod blocks module swaps**: its 30 s GPU-idle poller (`--idle-gpu-percent`) holds transient libcuda
+   opens that keep `nvidia_rs` refcount > 0 and trigger GSP boot retries. Stop riod (and all GPU services)
+   before rmmod/insmod.
+3. **Unload refcnt mystery**: after a successful boot, `rmmod nvidia_rs` stayed "in use" (refcnt 1) with no
+   device holders even after stopping riod; reboot was the clean restore. Unresolved — investigate before
+   any production cutover.
+4. **Display stack pins `nvidia_drm`**: ftw3 runs SDDM/Xorg on the GPU; stop the display manager before
+   unloading the stock stack. nvdriver provides no GA104 display output (upstream KNOWN_LIMITATIONS #737) —
+   plan for headless operation under nvdriver.
+5. **Manual insmod only** (no `install.sh`, no modprobe.d blacklist, no autoload changes): reboot is always
+   the rollback. This held true across three failed rmmod attempts during the window.
+
+### Precedent
+
+Upstream field report 2026-12-14: RTX 3070 LHR (GA104, `10de:2488`, 8 GiB) VFIO guest — CUDA smoke
+all-pass, Ollama 9B decode parity (70.83 vs 71.18 tok/s), byte-identical output, headless with
+modeset/drm blocked. Our run is the first **bare-metal** GA104 GeForce validation and extends coverage
+to `10de:2482` (RTX 3070 Ti).
+
+Artifacts: `ftw3:~/experiments/nvdriver-ftw3-results/`, runbook `~/experiments/RUNBOOK-nvdriver-ftw3.md`.
 
 ## 2. Architecture Stack
 
@@ -45,6 +100,8 @@ PESTI (Rust inference framework)              ← our code
 | RTX 3060 Ti | GA104 | ✅ Reports working | ✅ | ✅ vkcube, scanout | ✅ Desktop scanout |
 
 **Status**: GA104 partial silicon support. RTX 3060 Ti (same chip) has confirmed CUDA core + display reports. For PESTI inference (compute, not display), partial CUDA SM is sufficient for GEMM/attention kernels.
+
+**Update 2026-12-25**: first bare-metal GeForce GA104 validation completed on ftw3 (`10de:2482`, RTX 3070 Ti) — full CUDA driver-API parity + decode parity vs stock; see §1a. Upstream matrix still lists GA104 as pending (closed PR #556 was the only prior report, VFIO-scope).
 
 ### 3.2 Techniques to Adopt from nvdriver
 
@@ -111,22 +168,24 @@ cuda-rust is "early-stage research project" (their words). Expect API breakage. 
 
 ### Phase 0: ftw3 Recovery (Prerequisite)
 **Trigger**: User fixes boot issue on ftw3
+**Status**: DONE 2026-12-25 — ftw3 up on kernel 7.3.10-artix1-1, stock 580.196.11, strata serving fleet models.
 **Tasks**:
-- [ ] Confirm ftw3 boots and is reachable via Tailscale
-- [ ] Check current NVIDIA driver state: `nvidia-smi`, `lsmod | grep nvidia`, `dmesg | grep -i nvidia`
-- [ ] Document boot issue root cause (driver-related? kernel module? firmware?)
-- [ ] Verify system RAM for Q4_K_M layer offloading (~16 GB model needs 8+ GB system RAM)
+- [x] Confirm ftw3 boots and is reachable via Tailscale (2026-12-25: SSH + LAN + dinit services healthy)
+- [x] Check current NVIDIA driver state: `nvidia-smi`, `lsmod | grep nvidia`, `dmesg | grep -i nvidia` (stock stack: nvidia/uvm/drm/modeset, 580.196.11)
+- [ ] Document boot issue root cause (driver-related? kernel module? firmware?) — *issue no longer blocking; root cause never isolated, deprioritized*
+- [x] Verify system RAM for Q4_K_M layer offloading — *15 GB total on ftw3; tight for a 27B UD-Q4_K_M (~16 GB) offload, revisit at Phase 4*
 
 ### Phase 1: nvdriver Installation on ftw3
 **Goal**: Replace proprietary NVIDIA kernel driver with nvdriver, validate PESTI + cudarc works
+**Status**: MOSTLY DONE 2026-12-25 (manual-insmod variant; pesti-native checks pending) — see §1a for full results.
 **Tasks**:
-- [ ] Build nvdriver for GA104: `ARCH=x86_64 make modules` (requires kernel headers)
-- [ ] Validate build: `sh tools/validate_all.sh` (36-step gate)
-- [ ] Install nvdriver `.ko`, blacklist proprietary `nvidia.ko`
-- [ ] Verify: `nvidia-smi` works (nvdriver provides compatible userspace interface)
-- [ ] Run PESTI CPU inference test (baseline, no GPU): `cargo run -p pesti-cli -- generate --model <small-model>`
-- [ ] Run PESTI GPU GEMM test: `cargo run --release -p pesti-runner --example test_gemm_layout --features cuda`
-- [ ] **Success criteria**: `nvidia-smi` reports RTX 3070 Ti, cuBLAS GEMM test passes with max_diff < 1e-3
+- [x] Build nvdriver for GA104: `ARCH=x86_64 make modules` (requires kernel headers) — *built clean on 7.3.10-artix1-1; hygiene gate 18/18, IBT enforced*
+- [x] Validate build: `sh tools/validate_all.sh` (36-step gate) — *offline gate: 5070 tests / 0 failed; `initramfs` step skipped (no busybox on ftw3)*
+- [~] Install nvdriver `.ko`, blacklist proprietary `nvidia.ko` — *deliberately NOT done: manual insmod only so reboot = rollback (§1a friction #5). Blacklist/install.sh deferred until production-cutover decision*
+- [x] Verify: `nvidia-smi` works (nvdriver provides compatible userspace interface) — *RTX 3070 Ti reported, full telemetry incl. fan/temp/power/P-state*
+- [ ] Run PESTI CPU inference test (baseline, no GPU): `cargo run -p pesti-cli -- generate --model <small-model>` — *not run; ftw3 has no pesti build, llama.cpp harness used for A/B instead*
+- [~] Run PESTI GPU GEMM test: `cargo run --release -p pesti-runner --example test_gemm_layout --features cuda` — *replaced at driver level by `ga10x_cuda_smoke.py` 8/8 PASS; pesti-native GEMM check still owed*
+- [~] **Success criteria**: `nvidia-smi` reports RTX 3070 Ti ✓, cuBLAS GEMM test passes with max_diff < 1e-3 — *pending pesti build on ftw3 under nvdriver*
 
 ### Phase 2: GPU Correctness Validation on nvdriver
 **Goal**: Resolve the existing GPU garbage-token issue (`gpu-correctness-fix.md`) with nvdriver as the driver layer
@@ -184,7 +243,7 @@ cuda-rust is "early-stage research project" (their words). Expect API breakage. 
 
 | Risk | Likelihood | Impact | Mitigation |
 |------|------------|--------|------------|
-| GA104 partial silicon support insufficient for PESTI kernels | Medium | High | Test with RTX 3060 Ti first (same chip, confirmed working); fall back to proprietary driver if needed |
+| GA104 partial silicon support insufficient for PESTI kernels | ~~Medium~~ **Low** (driver level) / Medium (pesti kernels) | High | Driver-API parity confirmed 2026-12-25 (§1a: smoke 8/8, decode parity, byte-identical output); pesti's own cudarc GEMM/attention kernels still untested on nvdriver — run Phase 2 before downgrading further |
 | nvdriver + cudarc compatibility issues | Low | Medium | nvdriver explicitly supports unmodified `libcuda.so`; PESTI unchanged |
 | Boot issue is NOT driver-related | Medium | Low | Phase 0 diagnosis clarifies; nvdriver still valuable as clean-room alternative |
 | GPU correctness issue persists on nvdriver | Medium | High | Isolate: if garbage tokens continue, issue is in PESTI's CUDA bridge, not driver |
@@ -198,6 +257,7 @@ cuda-rust is "early-stage research project" (their words). Expect API breakage. 
 1. **Replace or supplement proprietary driver?**
    - Recommendation: **Supplement**. Keep proprietary driver as fallback, use nvdriver for clean-room validation and when proprietary driver causes boot issues.
    - Rationale: nvdriver GA104 support is partial (75%); proprietary driver is fully validated. Use both where possible.
+   - **Data update 2026-12-25 (§1a)**: paired A/B shows decode parity (+0.7%, noise) and byte-identical output; the two advertised bandwidth unlocks (BAR1, `disable_cuda_p2`) are no-ops on this card. nvdriver's value on ftw3 today is clean-room validation + boot-failure insurance, **not performance**. Revisit after the `mem_clk_offset_mhz` sweep and a strata-on-nvdriver keep-test.
 
 2. **Adopt nvdriver's 36-step validation gate?**
    - Recommendation: **Yes, adapted**. Start with GEMM layout test + divergence diagnostic as the minimum gate.
