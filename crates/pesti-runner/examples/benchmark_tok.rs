@@ -117,10 +117,14 @@ fn main() {
         println!("Avg time per token: {:.0}ms", 1000.0 / tok_per_sec);
     }
 
-    // Decode output
-    let generated_text = {
-        let tok = model.tokenizer.as_ref().expect("No tokenizer");
-        tok.decode(&result_tokens).expect("Failed to decode")
+    // Decode output (tokenizer is optional — weights-only load paths have none)
+    let generated_text = match model.tokenizer.as_ref() {
+        Some(tok) => tok.decode(&result_tokens).expect("Failed to decode"),
+        None => format!(
+            "<no tokenizer attached; {} token ids: {:?}>",
+            result_tokens.len(),
+            &result_tokens[..result_tokens.len().min(16)]
+        ),
     };
     println!();
     println!(
