@@ -42,6 +42,17 @@ pub struct DeltaFusedDecodeAttentionKernel {
 
 #[cfg(feature = "cuda")]
 impl DeltaFusedDecodeAttentionKernel {
+    /// Maximum sequence length this kernel can attend over.
+    ///
+    /// The PTX (`ptx/fused_decode_attention_delta.ptx`) allocates fixed shared
+    /// arrays of 512 floats each (scores/weights/suffix_w, lines 30-34) and its
+    /// position loop is bounded solely by `seq_len` — a launch with larger
+    /// `seq_len` writes past the shared allocation into adjacent state. Callers
+    /// must not exceed this capacity; `launch` enforces it (F-7, conformance
+    /// register 2026-12-27). Routing in dispatch.rs caps before launch and falls
+    /// through to the non-delta fused kernel beyond capacity.
+    pub const MAX_SEQ_LEN: usize = 512;
+
     /// Launch fused attention kernel with delta-encoded KV cache.
     ///
     /// # Arguments
@@ -70,6 +81,17 @@ impl DeltaFusedDecodeAttentionKernel {
         head_dim: usize,
         output: u64,
     ) -> Result<(), String> {
+        // F-7 enforcement: the PTX shared arrays are fixed at 512 positions.
+        // Routing (dispatch.rs) caps seq_len before launch; this guard makes any
+        // bypass fail loudly instead of corrupting adjacent shared memory.
+        if seq_len > Self::MAX_SEQ_LEN {
+            return Err(format!(
+                "delta decode kernel capacity exceeded: seq_len {seq_len} > {} \
+                 (PTX shared arrays are fixed-size; use a non-delta kernel)",
+                Self::MAX_SEQ_LEN
+            ));
+        }
+
         let mut q_v: u64 = q;
         let mut k_base_v: u64 = k_base;
         let mut v_base_v: u64 = v_base;

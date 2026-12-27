@@ -11,10 +11,10 @@ declared bound — results.
 Status: harness lives in `src/differential.rs`, enforced by `cargo run --bin conformance --
 kernels` and gated in CI (`.github/workflows/conformance.yml` — runs on push to main, the
 branch this repo actually pushes to). Eight findings have been registered during development
-(F-1 … F-8); F-1, F-2, F-3 are resolved — the register below is kept as the audit trail.
-Open: F-4/F-5 (latent fake-GPU backends), F-6 (device-ordinal limitation), F-7 (capacity
-hazard, routing verified), F-8 (silent tile skip). A crate-wide F-1-class audit on
-2026-12-27 found zero live instances in compiled code.
+(F-1 … F-8); F-1, F-2, F-3 and F-7 (routing-level) are resolved — the register below is kept
+as the audit trail. Open: F-4/F-5 (latent fake-GPU backends), F-6 (device-ordinal limitation),
+F-8 (silent tile skip). A crate-wide F-1-class audit on 2026-12-27 found zero live instances
+in compiled code.
 
 ## Guarantee tiers
 
@@ -195,7 +195,7 @@ implementation is single-device — same honesty class as F-4/F-5.
   per-device runtime init. This touches production memory paths — treat as its own project,
   not a drive-by.
 
-### F-7 — delta decode attention: unbounded routing vs fixed 512-float shared arrays (open, SUSPECT)
+### F-7 — delta decode attention: unbounded routing vs fixed 512-float shared arrays (fixed at routing 2026-12-27; full-path empirical confirmation open)
 
 Routing verified in code 2026-12-27 (audit + parent re-read):
 
@@ -212,12 +212,15 @@ tokens, `scores[pos]`/`weights[pos]` writes run past the shared allocation into 
 state. The accumulation itself is correct (fma across positions, single store) — this is a
 capacity hazard, not an F-1-class overwrite.
 
-- Status: SUSPECT pending empirical confirmation — needs a >512-token generation through the
-  DispatchContext path on a cuda build where `build_delta_fused_decode_attention_kernel`
-  succeeds (if the build fails, runtime.rs falls back and the route is dead).
-- Fix shape: clamp `seq_len <= 512` in the Rust launcher with fallback to the non-delta fused
-  kernel, or add a `setp.ge.u32` guard + early exit in the PTX. The launcher clamp is the
-  smaller change; it alters production routing behavior, so it waits on a decision.
+- Status: FIXED at routing level 2026-12-27 — `dispatch.rs` routing condition now caps
+  `start_pos + 1 <= DeltaFusedDecodeAttentionKernel::MAX_SEQ_LEN` (512, named const on the
+  kernel cross-referencing the PTX shared layout) and falls through to the non-delta fused
+  kernel beyond capacity; `launch()` additionally returns a hard error past capacity so any
+  future bypass fails loudly instead of corrupting shared memory. The PTX itself is unchanged
+  (no empirical validation vehicle on either GPU for a PTX edit this session).
+- Still open: empirical confirmation — a >512-token generation through the DispatchContext
+  path on a cuda build where `build_delta_fused_decode_attention_kernel` succeeds, verifying
+  the fallback produces coherent output past the cap.
 
 ### F-8 — transformer linear CPU path silently skips weight tiles on dequant error (open)
 

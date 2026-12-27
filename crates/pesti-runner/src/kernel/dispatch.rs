@@ -1996,8 +1996,17 @@ impl AttentionDispatch {
         // Route C: Use delta-aware decode attention kernel for single-token decode.
         // Reads i8 deltas directly on GPU — ~4x less KV bandwidth than full vectors.
         // Takes priority over standard fused decode when available (3x faster).
+        // Bounded by the PTX shared-array capacity (F-7): beyond MAX_SEQ_LEN the
+        // kernel would write out of bounds, so fall through to the non-delta fused
+        // kernel below — correct results, no fixed-capacity hazard.
         #[cfg(feature = "cuda")]
-        if self.has_delta_decode_kernel() && batch_size == 1 && seq_len == 1 && start_pos + 1 >= 2 {
+        if self.has_delta_decode_kernel()
+            && batch_size == 1
+            && seq_len == 1
+            && start_pos + 1 >= 2
+            && start_pos + 1
+                <= crate::kernel::fused_decode_attention_delta::DeltaFusedDecodeAttentionKernel::MAX_SEQ_LEN
+        {
             return self.forward_gpu_decode_delta(
                 ctx,
                 &q_rope_t,
