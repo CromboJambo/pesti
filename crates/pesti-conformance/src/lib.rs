@@ -16,6 +16,11 @@ mod integration_tests;
 #[cfg(test)]
 mod q4k_conformance;
 
+/// Kernel-level differential conformance harness.
+/// Spec: CONFORMANCE.md (crate root) — guarantee tiers, oracle rules, and the
+/// known-violations register live there; this module is their executable form.
+pub mod differential;
+
 /// Error type for conformance testing.
 #[derive(Debug)]
 pub enum ConformanceError {
@@ -237,7 +242,7 @@ fn run_single_model_conformance(model_path: &Path, config: &ConformanceConfig) -
 /// Run actual pesti inference on a model using LlamaModel.load_gguf() + forward pass.
 fn run_pesti_inference(model_path: &Path) -> Result<String> {
     // Load the model via pesti-runner's LlamaModel (pure-Rust transformer path)
-    let model = pesti_runner::LlamaModel::load_gguf(model_path)
+    let mut model = pesti_runner::LlamaModel::load_gguf(model_path)
         .map_err(|e| ConformanceError::ModelLoad(format!("Failed to load model: {}", e)))?;
 
     // Dispatch is already initialized in load_gguf (line 386/451)
@@ -246,7 +251,7 @@ fn run_pesti_inference(model_path: &Path) -> Result<String> {
     let seq_len = 4usize; // Small context for conformance test (deterministic)
 
     // Initialize token embeddings from loaded weights
-    let embed_dim = model.embed_dim;
+    let embed_dim = model.config.embed_dim;
     let _vocab_size = model.vocab_size;
 
     // Create a simple input: single token [0] for conformance test
@@ -299,10 +304,10 @@ fn run_pesti_inference(model_path: &Path) -> Result<String> {
     Ok(format!(
         "peasti: tokens={} embed_dim={} layers={} heads={} kv_heads={} sampled_token={}",
         input_tokens.len(),
-        model.embed_dim,
-        model.num_layers,
-        model.num_heads,
-        model.num_kv_heads,
+        model.config.embed_dim,
+        model.config.num_layers,
+        model.config.num_heads,
+        model.config.num_kv_heads,
         sampled_token
     ))
 }

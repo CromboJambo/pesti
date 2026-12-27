@@ -8,6 +8,12 @@ description = "Differential conformance testing for pesti against reference impl
 name = "conformance"
 path = "src/main.rs"
 
+[features]
+# Forwards to pesti-runner's CUDA kernel paths and pulls cudarc for safe-API
+# context construction in the differential harness. CUDA *cases* additionally
+# probe device availability at runtime and skip when no GPU is present.
+cuda = ["pesti-runner/cuda", "dep:cudarc"]
+
 [dependencies]
 pesti-runner = { path = "../pesti-runner" }
 pesti-gguf = { path = "../pesti-gguf" }
@@ -18,3 +24,4 @@ tempfile = "3.9"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 md-5 = "0.10"
+cudarc = { version = "0.19", default-features = false, features = ["std", "driver"], optional = true }

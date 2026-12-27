@@ -28,6 +28,12 @@ enum Commands {
         #[arg(long)]
         floor_file: Option<std::path::PathBuf>,
     },
+    /// Run kernel-level differential conformance (oracle vs backends; see CONFORMANCE.md)
+    Kernels {
+        /// Only run cases whose name contains this substring
+        #[arg(long)]
+        filter: Option<String>,
+    },
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -67,6 +73,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!("Error: {:?}", e);
                     std::process::exit(1);
                 }
+            }
+        }
+        Commands::Kernels { filter } => {
+            let report = pesti_conformance::differential::run_suite(filter.as_deref());
+            report.print();
+            if report.unexpected_failures() > 0 {
+                std::process::exit(1);
             }
         }
     }
