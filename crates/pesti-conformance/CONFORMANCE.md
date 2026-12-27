@@ -9,8 +9,8 @@ Determinism *is* the product: backend selection changes speed, never — or only
 declared bound — results.
 
 Status: harness lives in `src/differential.rs`, enforced by `cargo run --bin conformance --
-kernels`. Three violations were registered during development (F-1, F-2, F-3); F-1 and F-3 are
-resolved, F-2 open — see the register for the audit trail.
+kernels`. Three violations were registered during development (F-1, F-2, F-3); all three are
+resolved — the register below is kept as the audit trail.
 
 ## Guarantee tiers
 
@@ -43,7 +43,7 @@ backend under test, or the comparison is tautological.
 |------|---------|------|-------------|
 | `rope_cpu_oracle_parity` | CPU (independent reimpl) | `BitIdentical` | Pass |
 | `rope_cpu_offset_start37` | CPU (independent reimpl) | `BitIdentical` | Pass |
-| `gemm_stub_matmul_noop` *(non-cuda builds)* | CPU stub trait `matmul` | `BitIdentical` | **KnownViolation F-2** |
+| `gemm_cpu_stub_parity` *(non-cuda builds)* | CPU stub trait `matmul` | `BoundedError {1e-5, 1e-5}` | Pass (F-2 fixed 2026-12-27; observed max_abs 0.0 — bit-identical on test input, tier stays BoundedError for cross-crate robustness) |
 | `gemm_blocked_k32_beta0` *(cuda builds)* | CPU blocked kernel | `BitIdentical` | Pass (observed 0.0) |
 | `gemm_blocked_k64_beta1` *(cuda builds)* | CPU blocked kernel | `BoundedError {1e-5, 1e-5}` | Pass (observed max_abs 1.9e-6, 2026-12-27) |
 | `gemm_blocked_k64_beta0` *(cuda builds)* | CPU blocked kernel | `BoundedError {1e-5, 1e-5}` | Pass (F-1 fixed 2026-12-27; observed max_abs 1.7e-6 post-fix) |
@@ -81,20 +81,24 @@ contributed. Correct for `k <= 32` and for `beta = 1` (the recursion accumulates
   that fell back to CPU GEMM computed only the last 32-wide k-slice — this was a live
   correctness bug, not just a test finding. Fixed.
 
-### F-2 — CPU-only builds export a silent no-op GEMM
+### F-2 — CPU-only builds export a silent no-op GEMM (resolved 2026-12-27)
 
 `pesti-runner/src/kernel/gemm_stub.rs:126-139`: without the `cuda` feature,
-`CpuGemmKernel::matmul` returns `Ok(())` having written nothing — and its `is_available()`
-returns `true`, so callers cannot detect the stub. The real blocked kernel
-exists only behind the feature gate (`gemm.rs`). Any caller that does not check
-`is_available()` beyond the stub's always-`true` implementation gets silent zeros.
-In non-cuda builds `InferenceEngine.cpu_gemm` *is* this stub, so every GEMM in the
-engine produces zeros silently.
+`CpuGemmKernel::matmul` returned `Ok(())` having written nothing — and its `is_available()`
+returned `true`, so callers could not detect the stub. The real blocked kernel
+exists only behind the feature gate (`gemm.rs`). Worse than a fallback-only problem: in
+non-cuda builds `InferenceEngine.gemm` **is** this stub (`inference_engine.rs:63`), so every
+GEMM on the engine's primary path produced zeros silently.
 
-- Case: `gemm_stub_matmul_noop` (compiled in non-cuda builds; the no-op is deterministic, so
-  this is a semantic violation, not a race).
-- Fix proposal: either implement the stub's `matmul` by delegating to a naive reference, or
-  make it return `Err(GemmError::NotAvailable)` — silent zeros are the worst option.
+- Case: `gemm_stub_matmul_noop` (compiled in non-cuda builds; the no-op was deterministic, so
+  this was a semantic violation, not a race).
+- **Resolution**: implemented the stub's `matmul` as the naive single-pass reference — pre-scale
+  C by beta, then accumulate `alpha * A @ B` with f32 accumulation (same structure as the
+  F-1-fixed blocked path, without tiling; f16→f32 converted once up front). Chosen over
+  `Err(NotAvailable)`: CPU-only builds are a legitimate configuration and must compute, not
+  error. Case renamed to `gemm_cpu_stub_parity`, flipped to `Pass` under
+  `BoundedError {1e-5, 1e-5}`; observed max_abs 0.0 on the test input (bit-identical), but the
+  tier stays BoundedError because cross-crate FMA contraction is not guaranteed identical.
 
 ### F-3 — `DeviceBuffer::from_cuda_stream` could never allocate (fixed 2026-12-27)
 

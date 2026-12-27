@@ -308,8 +308,8 @@ pub fn run_case(case: &KernelCase) -> ComparisonReport {
 }
 
 /// The full case registry. Feature-gated: CUDA-backend cases require the
-/// `cuda` feature; the stub-GEMM violation case exists only in non-cuda builds
-/// (where the silent no-op is what ships).
+/// `cuda` feature; the CPU GEMM parity case exists only in non-cuda builds
+/// (where the stub trait is what ships).
 pub fn all_cases() -> Vec<KernelCase> {
     let mut cases = vec![rope_cpu_oracle_parity(), rope_cpu_offset_start37()];
 
@@ -323,7 +323,7 @@ pub fn all_cases() -> Vec<KernelCase> {
     ]);
 
     #[cfg(not(feature = "cuda"))]
-    cases.push(gemm_stub_matmul_noop());
+    cases.push(gemm_cpu_stub_parity());
 
     cases
 }
@@ -599,13 +599,16 @@ fn gemm_blocked_k64_beta0() -> KernelCase {
 }
 
 #[cfg(not(feature = "cuda"))]
-fn gemm_stub_matmul_noop() -> KernelCase {
+fn gemm_cpu_stub_parity() -> KernelCase {
     KernelCase {
-        name: "gemm_stub_matmul_noop",
+        name: "gemm_cpu_stub_parity",
         backend: "cpu-gemm-stub",
-        tier: GuaranteeTier::BitIdentical,
-        expectation: Expectation::KnownViolation("F-2"),
-        notes: "F-2: non-cuda builds export a CpuGemmKernel whose trait matmul is a silent no-op.",
+        tier: GuaranteeTier::BoundedError {
+            atol: 1e-5,
+            rtol: 1e-5,
+        },
+        expectation: Expectation::Pass,
+        notes: "F-2 fixed 2026-12-27: the non-cuda stub matmul was a silent no-op; it now computes the naive single-pass reference. Cross-crate FMA contraction keeps this BoundedError rather than BitIdentical.",
         run: Box::new(|| -> Result<CaseOutputs, CaseError> {
             let (m, n, k) = (8usize, 8usize, 8usize);
             let a = to_f16(&det_inputs(0x9E3D_0004, m * k));

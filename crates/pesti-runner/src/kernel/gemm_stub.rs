@@ -126,15 +126,62 @@ impl Default for CpuGemmKernel {
 impl GemmKernel for CpuGemmKernel {
     fn matmul(
         &self,
-        _alpha: f32,
-        _a: &DeviceBuffer<f16>,
-        _b: &DeviceBuffer<f16>,
-        _beta: f32,
-        _c: &mut DeviceBuffer<f32>,
-        _m: usize,
-        _n: usize,
-        _k: usize,
+        alpha: f32,
+        a: &DeviceBuffer<f16>,
+        b: &DeviceBuffer<f16>,
+        beta: f32,
+        c: &mut DeviceBuffer<f32>,
+        m: usize,
+        n: usize,
+        k: usize,
     ) -> Result<(), GemmError> {
+        // F-2 fix (conformance register): this was a silent no-op returning
+        // Ok(()) — InferenceEngine.gemm is this stub in CPU-only builds, so
+        // every engine GEMM produced zeros. Now computes the naive single-pass
+        // reference: pre-scale C by beta, then accumulate alpha * A @ B with
+        // f32 accumulation (same structure as the blocked kernel's F-1-fixed
+        // path, without tiling).
+        let a_host = a.as_slice().ok_or(GemmError::BufferSizeMismatch {
+            expected: m * k,
+            got: 0,
+        })?;
+        let b_host = b.as_slice().ok_or(GemmError::BufferSizeMismatch {
+            expected: k * n,
+            got: 0,
+        })?;
+        let c_host = c.as_mut_slice().ok_or(GemmError::BufferSizeMismatch {
+            expected: m * n,
+            got: 0,
+        })?;
+
+        // Convert f16->f32 once (not per-multiply).
+        let mut a_f32 = vec![0.0f32; m * k];
+        for (dst, src) in a_f32.iter_mut().zip(a_host.iter()) {
+            *dst = src.to_f32();
+        }
+        let mut b_f32 = vec![0.0f32; k * n];
+        for (dst, src) in b_f32.iter_mut().zip(b_host.iter()) {
+            *dst = src.to_f32();
+        }
+
+        if beta == 0.0 {
+            c_host.fill(0.0);
+        } else if beta != 1.0 {
+            for val in c_host.iter_mut() {
+                *val *= beta;
+            }
+        }
+
+        for i in 0..m {
+            for j in 0..n {
+                let mut sum = 0.0f32;
+                for l in 0..k {
+                    sum += a_f32[i * k + l] * b_f32[l * n + j];
+                }
+                c_host[i * n + j] += alpha * sum;
+            }
+        }
+
         Ok(())
     }
 
