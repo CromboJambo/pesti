@@ -1031,6 +1031,59 @@ impl LlamaModel {
         // This reduces memory bandwidth by 4-8x vs f32 for Q4_K/Q8_0 models.
         model.apply_quantized_weights(&weights);
 
+        // Cross-build bisect aid: fingerprint every weight vector + quant
+        // wiring + rope base after construction. Env-gated; diffing two
+        // builds' dumps catches any load/wiring divergence (sums catch
+        // element-wise drift that shallow forward dumps can miss).
+        if std::env::var("PESTI_DEBUG_WEIGHTS").is_ok() {
+            let wsum = |v: &[f32]| -> f64 { v.iter().map(|&x| x as f64).sum() };
+            let qfmt = |l: &crate::transformer::linear::Linear| match l.quant_wired() {
+                Some((n, dt)) => format!("{dt}:{n}"),
+                None => "f32".to_string(),
+            };
+            eprintln!(
+                "[WEIGHTS MODEL] emb={:.8} out={:.8} cfg_rope_base={}",
+                wsum(
+                    &model
+                        .token_embeddings
+                        .as_ref()
+                        .map(|e| e.weight.as_slice())
+                        .unwrap_or(&[])
+                ),
+                wsum(
+                    &model
+                        .output
+                        .as_ref()
+                        .map(|o| o.weight.as_slice())
+                        .unwrap_or(&[])
+                ),
+                model.config.rope_base,
+            );
+            for (i, block) in model.layers.iter().enumerate() {
+                if let HybridBlock::Attention(tl) = block {
+                    eprintln!(
+                        "[WEIGHTS L{i}] wq={:.8}({}) wk={:.8}({}) wv={:.8}({}) wo={:.8}({}) \
+                         w1={:.8}({}) w2={:.8}({}) w3={:.8}({}) rope_base={}",
+                        wsum(&tl.attention.wq.weight),
+                        qfmt(&tl.attention.wq),
+                        wsum(&tl.attention.wk.weight),
+                        qfmt(&tl.attention.wk),
+                        wsum(&tl.attention.wv.weight),
+                        qfmt(&tl.attention.wv),
+                        wsum(&tl.attention.wo.weight),
+                        qfmt(&tl.attention.wo),
+                        wsum(&tl.feed_forward.w1.weight),
+                        qfmt(&tl.feed_forward.w1),
+                        wsum(&tl.feed_forward.w2.weight),
+                        qfmt(&tl.feed_forward.w2),
+                        wsum(&tl.feed_forward.w3.weight),
+                        qfmt(&tl.feed_forward.w3),
+                        tl.attention.rope.base,
+                    );
+                }
+            }
+        }
+
         // Initialize fused attention kernels for GPU dispatch (CUDA only).
         // TEMPORARILY DISABLED — investigating CUDA_ERROR_ILLEGAL_ADDRESS
         // #[cfg(feature = "cuda")]
@@ -3199,6 +3252,31 @@ impl LlamaModel {
             .ok_or_else(|| RunnerError::ModelLoad("missing output layer".to_string()))?;
 
         let logits = output.forward(hidden, 1);
+
+        // Cross-build bisect aid: dump a hidden-state fingerprint and the top-5
+        // logits per call. Env-gated so normal runs are unaffected. Call order
+        // on the CPU path: prefill's last prompt token, then one line per
+        // decode step — diffing two builds' dumps localizes first divergence.
+        if std::env::var("PESTI_DEBUG_HEAD").is_ok() {
+            let mut idx: Vec<usize> = (0..logits.len()).collect();
+            idx.sort_by(|&a, &b| {
+                logits[b]
+                    .partial_cmp(&logits[a])
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let top: Vec<String> = idx
+                .iter()
+                .take(5)
+                .map(|&i| format!("{i}={:.6}", logits[i]))
+                .collect();
+            let checksum: f64 = hidden.iter().map(|&v| v as f64).sum();
+            eprintln!(
+                "[HEAD] dim={} checksum={checksum:.10} top5=[{}]",
+                hidden.len(),
+                top.join(",")
+            );
+        }
+
         Ok(logits)
     }
 
@@ -3302,12 +3380,25 @@ impl LlamaModel {
         let caches = self.cpu_kv_caches.as_mut().unwrap();
         let mut h = hidden.to_vec();
 
+        // Cross-build bisect aid (see apply_output_head): per-layer hidden-state
+        // fingerprints. Env-gated; diffing two builds localizes the first layer
+        // whose output diverges.
+        let debug_layers = std::env::var("PESTI_DEBUG_LAYERS").is_ok();
+        if debug_layers {
+            let checksum: f64 = h.iter().map(|&v| v as f64).sum();
+            eprintln!("[PRE-LAYER] checksum={checksum:.10}");
+        }
+
         for (layer_idx, layer) in self.layers.iter_mut().enumerate() {
             // Set layer index on profiler if attached (for spectral profiling attribution)
             if let HybridBlock::Attention(tl) = layer {
                 tl.set_layer_index(layer_idx);
             }
             h = layer.forward_with_cache(&mut h, &mut caches[layer_idx], start_pos);
+            if debug_layers {
+                let checksum: f64 = h.iter().map(|&v| v as f64).sum();
+                eprintln!("[LAYER {layer_idx}] checksum={checksum:.10}");
+            }
         }
 
         // Apply final norm for architectures that have it (qwen2/qwen3)

@@ -40,6 +40,14 @@ pub struct Linear {
 }
 
 impl Linear {
+    /// Quant-wiring fingerprint for cross-build bisect dumps: raw payload
+    /// length + dtype when the fused dequant path is wired, else None.
+    pub fn quant_wired(&self) -> Option<(usize, String)> {
+        self.quant_data
+            .as_ref()
+            .map(|(bytes, dt)| (bytes.len(), format!("{dt:?}")))
+    }
+
     /// Create a linear layer from CPU weight data.
     pub fn new(
         weight: Vec<f32>,

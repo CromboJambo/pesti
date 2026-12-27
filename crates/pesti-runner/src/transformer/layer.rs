@@ -282,11 +282,28 @@ impl Attention {
     ) -> Vec<f32> {
         let embed_dim = self.num_heads * self.head_dim;
 
+        // Cross-build bisect aid (element-level): at pos==1 dump the first
+        // elements of each sub-stage. Sums proved too weak — this catches
+        // same-sum-different-vector drift and localizes the exact op.
+        let debug_elem = std::env::var("PESTI_DEBUG_ELEM").is_ok() && pos == 1;
+        if debug_elem {
+            eprintln!(
+                "[ELEM x]       {:.7} {:.7} {:.7} {:.7}",
+                x[0], x[1], x[2], x[3]
+            );
+        }
+
         // Project Q, K, V from single token input
         // x is [embed_dim], batch_size=1
         let q_proj = self.wq.forward(x, 1); // [embed_dim]
         let k_proj = self.wk.forward(x, 1); // [kv_dim]
         let v_proj = self.wv.forward(x, 1); // [kv_dim]
+        if debug_elem {
+            eprintln!(
+                "[ELEM q/k/v]   {:.7} {:.7} | {:.7} {:.7} | {:.7} {:.7}",
+                q_proj[0], q_proj[1], k_proj[0], k_proj[1], v_proj[0], v_proj[1]
+            );
+        }
 
         // Apply RoPE to Q (num_heads) and K (num_kv_heads) separately.
         // Must be separate because Q and K may have different head counts (GQA).
@@ -294,18 +311,46 @@ impl Attention {
         let mut k_rotated = k_proj.clone();
 
         // Use GPU RoPE kernel if available, otherwise fall back to CPU.
+        // NOTE: the CPU fallback must live OUTSIDE the cfg gate. An earlier
+        // version gated the whole if/else with #[cfg(feature = "cuda")],
+        // which silently disabled RoPE on no-cuda builds — positional info
+        // was never applied and generation degenerated from token 1
+        // (token 0 matched only because rotation is identity at pos=0).
         #[cfg(feature = "cuda")]
-        if let Some(ref rope_kernel) = self.rope_kernel {
+        let gpu_rope_applied = if let Some(ref rope_kernel) = self.rope_kernel {
             let _ = rope_kernel.apply(&mut q, &mut k_rotated, self.num_heads, 1, pos);
+            true
         } else {
+            false
+        };
+        #[cfg(not(feature = "cuda"))]
+        let gpu_rope_applied = false;
+
+        if !gpu_rope_applied {
             self.rope.apply_single(&mut q, self.num_heads, 1, pos);
             self.rope
                 .apply_single(&mut k_rotated, self.num_kv_heads, 1, pos);
+        }
+        if debug_elem {
+            eprintln!(
+                "[ELEM rope]    {:.7} {:.7} | {:.7} {:.7}",
+                q[0], q[1], k_rotated[0], k_rotated[1]
+            );
         }
 
         // Append K (RoPE-rotated) and V to cache.
         // In delta mode, only the compressed DeltaKvCache is used for attention —
         // the full-precision LayerKvCache is skipped to realize actual memory savings.
+        // Cross-build bisect aid: fingerprint the first write per layer (pos==0).
+        // At pos==0 attention is a no-op (empty cache), so layer-output checksums
+        // are insensitive to K/V — divergence written here only surfaces at the
+        // next position. Env-gated; diff two builds to localize projection drift.
+        if std::env::var("PESTI_DEBUG_KV").is_ok() && pos == 0 {
+            let ck: f64 = k_rotated.iter().map(|&x| x as f64).sum();
+            let cv: f64 = v_proj.iter().map(|&x| x as f64).sum();
+            let cx: f64 = x.iter().map(|&v| v as f64).sum();
+            eprintln!("[KVWRITE pos=0] x={cx:.10} k={ck:.10} v={cv:.10}");
+        }
         if let Some(dc) = delta_cache.as_mut() {
             dc.append(&k_rotated, &v_proj).ok();
         } else {
@@ -323,6 +368,25 @@ impl Attention {
         };
 
         let mut attn_output = vec![0.0f32; embed_dim];
+
+        if debug_elem && delta_cache.is_none() {
+            // Cache contents as token 1 sees them: position 0 (written last
+            // generate-call step) and position 1 (this token's own write).
+            let kv = kv_cache.k_head(0);
+            let vv = kv_cache.v_head(0);
+            let hd = self.head_dim;
+            eprintln!(
+                "[ELEM cache]   k0:{:.7} {:.7} k1:{:.7} {:.7} | v0:{:.7} {:.7} v1:{:.7} {:.7}",
+                kv[0],
+                kv[1],
+                kv[hd],
+                kv[hd + 1],
+                vv[0],
+                vv[1],
+                vv[hd],
+                vv[hd + 1]
+            );
+        }
 
         for h in 0..self.num_heads {
             let kv_group = h / (self.num_heads / self.num_kv_heads);
@@ -373,6 +437,13 @@ impl Attention {
                     out_head[d] += weights[t] * v_pos[d];
                 }
             }
+        }
+
+        if debug_elem {
+            eprintln!(
+                "[ELEM attn]     {:.7} {:.7} {:.7} {:.7}",
+                attn_output[0], attn_output[1], attn_output[2], attn_output[3]
+            );
         }
 
         // Output projection
