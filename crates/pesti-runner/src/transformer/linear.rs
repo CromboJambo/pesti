@@ -279,21 +279,23 @@ impl Linear {
 
         let mut output = vec![0.0f32; m * n];
 
-        // Fused dequantize+GEMM: for each output feature, dequantize weight row
-        // on-the-fly and compute dot product with input. Output features are
-        // rayon-parallel (same pattern as forward_cpu_naive) — decode is m=1,
-        // so parallelism must live over `o`, not the batch dim. Each tile's
-        // dequant is independent; adjacent rows may share superblock reads
-        // (read-only sharing, no synchronization needed).
+        // Fused dequantize+GEMM, parallel over output features. Each weight row
+        // is dequantized EXACTLY ONCE and reused across all batch rows — the
+        // previous per-(b, o) structure re-dequantized every row m times, which
+        // dominated chunked-prefill cost (m up to hundreds). Results stage in
+        // [o][b] layout via par_chunks_mut (disjoint &mut slices per thread);
+        // for m == 1 the staging buffer equals the output layout and the
+        // "transpose" is a straight copy. Accumulation order per (o, b) is
+        // unchanged (tiles ascending, inner i ascending), so results are
+        // bit-identical to the old structure.
         use rayon::prelude::*;
-        for b in 0..m {
-            let x_row = &x[b * k..(b + 1) * k];
-            let out_row = &mut output[b * n..(b + 1) * n];
-            out_row.par_iter_mut().enumerate().for_each(|(o, acc)| {
-                let mut dot = 0.0f32;
+        let tile_size = 512;
+        let mut staged = vec![0.0f32; n * m];
 
-                // Dequantize and accumulate in tiles to stay cache-friendly
-                let tile_size = 512;
+        staged
+            .par_chunks_mut(m)
+            .enumerate()
+            .for_each(|(o, acc_row)| {
                 for tile_start in (0..k).step_by(tile_size) {
                     let tile_end = (tile_start + tile_size).min(k);
                     let tile_len = tile_end - tile_start;
@@ -310,19 +312,32 @@ impl Linear {
                         Ok(w) => w,
                         Err(e) => panic!(
                             "weight tile dequantization failed — row {o}, \
-                             elems {tile_start}..{tile_end}, dtype {dtype:?}: {e}"
+                         elems {tile_start}..{tile_end}, dtype {dtype:?}: {e}"
                         ),
                     };
 
-                    // Dot product for this tile
-                    for (i, &w) in w_tile.iter().enumerate() {
-                        dot += x_row[tile_start + i] * w;
+                    // Dot product for this tile, against every batch row.
+                    for b in 0..m {
+                        let x_row = &x[b * k..(b + 1) * k];
+                        let mut dot = acc_row[b];
+                        for (i, &w) in w_tile.iter().enumerate() {
+                            dot += x_row[tile_start + i] * w;
+                        }
+                        acc_row[b] = dot;
                     }
                 }
-
-                *acc = dot;
             });
-        }
+
+        // Transpose staged [o][m] into row-major [b][n]. One strided-read pass
+        // per matrix — cheap next to the dequant work it amortizes.
+        output
+            .par_chunks_mut(n)
+            .enumerate()
+            .for_each(|(b, out_row)| {
+                for (o, slot) in out_row.iter_mut().enumerate() {
+                    *slot = staged[o * m + b];
+                }
+            });
 
         // Apply bias if present
         if let Some(ref bias) = self.bias {
