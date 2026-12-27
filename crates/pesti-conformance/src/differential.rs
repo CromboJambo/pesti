@@ -311,7 +311,12 @@ pub fn run_case(case: &KernelCase) -> ComparisonReport {
 /// `cuda` feature; the CPU GEMM parity case exists only in non-cuda builds
 /// (where the stub trait is what ships).
 pub fn all_cases() -> Vec<KernelCase> {
-    let mut cases = vec![rope_cpu_oracle_parity(), rope_cpu_offset_start37()];
+    let mut cases = vec![
+        rope_cpu_oracle_parity(),
+        rope_cpu_offset_start37(),
+        softmax_cpu_vs_f64_oracle(),
+        delta_kvcache_bound_holds(),
+    ];
 
     #[cfg(feature = "cuda")]
     cases.extend([
@@ -737,6 +742,154 @@ fn rope_cuda_large_angle() -> KernelCase {
         "start_pos=4096: angles up to ~4103 rad. Measured max_abs 5.7e-4 (2026-12-27). Large-angle range reduction is implementation-defined (outside the ISA [-pi,pi] guarantee), so margin stays generous (~9x).",
         4096,
     )
+}
+
+// ---------------------------------------------------------------------------
+// Cases: softmax precision + delta-KV derived bound (both feature configs)
+// ---------------------------------------------------------------------------
+
+/// Softmax CPU kernel vs an f64 reference oracle.
+///
+/// The oracle computes max-subtracted softmax entirely in f64 and casts once
+/// at the end, so divergence beyond f32 rounding indicates a precision or
+/// stability bug in the shipping implementation (wrong max handling, overflow
+/// before normalization, etc.). Edge-case semantics (all -inf logits) are out
+/// of scope here — covered by pesti-runner unit tests.
+fn softmax_cpu_vs_f64_oracle() -> KernelCase {
+    KernelCase {
+        name: "softmax_cpu_vs_f64_oracle",
+        backend: "cpu-softmax-kernel",
+        tier: GuaranteeTier::BoundedError {
+            atol: 1e-6,
+            rtol: 0.0,
+        },
+        expectation: Expectation::Pass,
+        notes: "CpuSoftmaxKernel vs f64 reference (max-subtract, exp, sum, divide in f64; single cast at end). Tolerance from 2026-12-27 campaign: observed max_abs 7.5e-9 (N=256, logits [-10,10]); atol ~130x margin, headroom for larger N.",
+        run: Box::new(|| -> Result<CaseOutputs, CaseError> {
+            use pesti_runner::kernel::softmax::{CpuSoftmaxKernel, SoftmaxKernel};
+
+            const N: usize = 256;
+            // Logits in [-10, 10]: realistic range, exercises exp over ~4.4 orders.
+            let logits: Vec<f32> = det_inputs(0x50F7_0001, N)
+                .iter()
+                .map(|x| x * 10.0)
+                .collect();
+
+            // f64 reference oracle.
+            let max_val = logits
+                .iter()
+                .map(|&x| x as f64)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let exps: Vec<f64> = logits
+                .iter()
+                .map(|&x| ((x as f64) - max_val).exp())
+                .collect();
+            let sum: f64 = exps.iter().sum();
+            let oracle: Vec<f32> = exps.iter().map(|e| (*e / sum) as f32).collect();
+
+            let kernel = CpuSoftmaxKernel::new();
+            let backend = kernel
+                .forward(&logits)
+                .map_err(|e| CaseError::Harness(format!("softmax error: {e}")))?;
+            let rerun = kernel
+                .forward(&logits)
+                .map_err(|e| CaseError::Harness(format!("softmax rerun: {e}")))?;
+
+            Ok(CaseOutputs {
+                oracle,
+                backend,
+                backend_rerun: rerun,
+            })
+        }),
+    }
+}
+
+/// Delta-KV quantizer against its derived error bound E(n) ≤ n·δ/2.
+///
+/// The only BoundedError case whose tolerance is DERIVED (theorem), not
+/// measured: with per-delta quantization error ≤ δ/2 (round-to-nearest via
+/// floor, no clipping), the triangle inequality bounds reconstruction error
+/// at position n by n·δ/2 from the anchor. Enforced twice: per position
+/// inside run() (with a few-ulp slack for f32 accumulation noise) and at
+/// harness level via compare_f32 with atol = worst-position bound.
+///
+/// Precondition: deltas generated within ±100δ so no clipping occurs —
+/// clipping would legitimately break the δ/2 per-delta bound; the case
+/// asserts the precondition and errors (Harness) if violated. Both sides use
+/// identical f32 accumulation order, so their difference isolates quantization
+/// propagation — the theorem's actual subject.
+fn delta_kvcache_bound_holds() -> KernelCase {
+    KernelCase {
+        name: "delta_kvcache_bound_holds",
+        backend: "cpu-delta-quantizer",
+        tier: GuaranteeTier::BoundedError {
+            // (N-1)·δ/2 with N=64, δ=0.01 — derived from the theorem, not measured.
+            atol: 0.315,
+            rtol: 0.0,
+        },
+        expectation: Expectation::Pass,
+        notes: "DeltaQuantizer round-trip vs derived bound E(n) <= n*delta/2 (triangle inequality; no-clip precondition enforced in-case). atol is the worst-position bound (63 * 0.01 / 2 = 0.315).",
+        run: Box::new(|| -> Result<CaseOutputs, CaseError> {
+            use pesti_runner::kernel::delta_kvcache::DeltaQuantizer;
+
+            const N: usize = 64; // positions n = 0..=N (n=0 is the anchor)
+            const DELTA: f32 = 0.01;
+            let quant = DeltaQuantizer::new(DELTA);
+
+            // Deterministic deltas within ±100δ (no-clip precondition; clip range ±127δ).
+            let deltas: Vec<f32> = det_inputs(0x0D31_7A01, N)
+                .iter()
+                .map(|x| x * 100.0 * DELTA)
+                .collect();
+
+            // Quantize → dequantize; assert the no-clip precondition holds.
+            let mut quantized = Vec::with_capacity(N);
+            for &d in &deltas {
+                let (_, qd, clipped) = quant.quantize(d);
+                if clipped {
+                    return Err(CaseError::Harness(format!(
+                        "generator violated no-clip precondition: delta {d} exceeds ±127δ"
+                    )));
+                }
+                quantized.push(qd);
+            }
+
+            // Same-order f32 accumulation on both sides.
+            let mut oracle = Vec::with_capacity(N + 1);
+            let mut backend = Vec::with_capacity(N + 1);
+            let mut acc_o = 0.0f32;
+            let mut acc_b = 0.0f32;
+            oracle.push(acc_o);
+            backend.push(acc_b);
+            for i in 0..N {
+                acc_o += deltas[i];
+                acc_b += quantized[i];
+                oracle.push(acc_o);
+                backend.push(acc_b);
+
+                // Per-position theorem check with few-ulp slack for f32 noise.
+                let n = (i + 1) as f32;
+                let bound = quant.error_bound_at(i + 1) + 1e-6 * n.max(1.0);
+                let err = (backend[i + 1] - oracle[i + 1]).abs();
+                if err > bound {
+                    return Err(CaseError::Harness(format!(
+                        "derived bound violated at position {}: |err|={err:.3e} > n·δ/2={:.3e}",
+                        i + 1,
+                        quant.error_bound_at(i + 1)
+                    )));
+                }
+            }
+
+            // DeltaQuantizer is a pure function of its input; the rerun field
+            // exists for backends that could be nondeterministic (GPU).
+            let rerun = backend.clone();
+            Ok(CaseOutputs {
+                oracle,
+                backend,
+                backend_rerun: rerun,
+            })
+        }),
+    }
 }
 
 // ---------------------------------------------------------------------------

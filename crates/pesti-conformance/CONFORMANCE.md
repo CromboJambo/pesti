@@ -9,8 +9,10 @@ Determinism *is* the product: backend selection changes speed, never — or only
 declared bound — results.
 
 Status: harness lives in `src/differential.rs`, enforced by `cargo run --bin conformance --
-kernels`. Three violations were registered during development (F-1, F-2, F-3); all three are
-resolved — the register below is kept as the audit trail.
+kernels` and gated in CI (`.github/workflows/conformance.yml` — runs on push to main, the
+branch this repo actually pushes to). Five violations have been registered during development
+(F-1 … F-5); F-1, F-2, F-3 are resolved — the register below is kept as the audit trail.
+F-4 and F-5 are latent fake-GPU backends, open.
 
 ## Guarantee tiers
 
@@ -44,6 +46,8 @@ backend under test, or the comparison is tautological.
 | `rope_cpu_oracle_parity` | CPU (independent reimpl) | `BitIdentical` | Pass |
 | `rope_cpu_offset_start37` | CPU (independent reimpl) | `BitIdentical` | Pass |
 | `gemm_cpu_stub_parity` *(non-cuda builds)* | CPU stub trait `matmul` | `BoundedError {1e-5, 1e-5}` | Pass (F-2 fixed 2026-12-27; observed max_abs 0.0 — bit-identical on test input, tier stays BoundedError for cross-crate robustness) |
+| `softmax_cpu_vs_f64_oracle` *(both configs)* | CPU softmax kernel vs f64 reference | `BoundedError {1e-6, 0}` | Pass (observed max_abs 7.5e-9, 2026-12-27 campaign; atol ~130x margin, headroom for larger N) |
+| `delta_kvcache_bound_holds` *(both configs)* | DeltaQuantizer round-trip | `BoundedError {0.315, 0}` — **derived** (theorem E(n) ≤ n·δ/2), not measured | Pass (observed max_abs 1.6e-2 vs worst-position bound 0.315; per-position check enforced in-case, no-clip precondition asserted) |
 | `gemm_blocked_k32_beta0` *(cuda builds)* | CPU blocked kernel | `BitIdentical` | Pass (observed 0.0) |
 | `gemm_blocked_k64_beta1` *(cuda builds)* | CPU blocked kernel | `BoundedError {1e-5, 1e-5}` | Pass (observed max_abs 1.9e-6, 2026-12-27) |
 | `gemm_blocked_k64_beta0` *(cuda builds)* | CPU blocked kernel | `BoundedError {1e-5, 1e-5}` | Pass (F-1 fixed 2026-12-27; observed max_abs 1.7e-6 post-fix) |
@@ -112,6 +116,55 @@ explicitly — the constructor was the outlier.
 - Found by: first run of `rope_cuda_vs_cpu_pos0` / `rope_cuda_large_angle_pos4096` (H2D failure).
 - Fix: call `try_init_device_info()` inside `from_cuda_stream` (`device_buf.rs`). Both rope CUDA
   cases stay `Expectation::Pass`; no register entry needed once the fix lands.
+
+### F-4 — `softmax_cuda` is a CPU fallback masquerading as a GPU backend (open, latent)
+
+`pesti-runner/src/kernel/softmax.rs:29-36`: `softmax_cuda` computes on the CPU ("For now,
+fall back to CPU for the actual computation — the GPU transfer methods require updating to
+match cudarc's current API") while `CudaSoftmaxKernel::is_available()` returns `true`
+("Assume available if kernel is compiled in", softmax.rs:103-105) without probing a device.
+
+- Severity: results are *correct* (it literally calls the CPU oracle), so this is not a
+  correctness bug — it is a backend-identity violation: dispatch would believe it received
+  GPU acceleration and pay for nothing, and any perf claim built on `CudaSoftmaxKernel` is
+  false. Same honesty class as F-2 (availability lying about what the backend does).
+- Reachability (checked 2026-12-27): **latent** — no construction site for
+  `CudaSoftmaxKernel::new` / `SoftmaxKernelBuilder::cuda` exists outside softmax.rs itself;
+  nothing in production builds it today. The trap is loaded, not fired.
+- Fix shape: either implement the real GPU softmax (the PTX loader pattern from rope/gemm
+  applies) or make `is_available()` probe and return false / `Err(NotAvailable)` until then.
+  Silent CPU fallback behind a CUDA name is the worst option (F-2's lesson).
+
+### F-5 — `CudaAttentionKernel::forward` returns zeros while claiming availability (open, latent)
+
+`pesti-runner/src/kernel/attention.rs:364-384` (cuda builds only; mod.rs:68-73 gates the
+module): `forward` ignores every argument and returns
+`DeviceBuffer::zeros(num_heads * head_dim)` — "For now, return zeros - placeholder until
+full WGMMA integration" (attention.rs:376) — while `is_available()` hardcodes `true`
+("For now, always return true as we have the infrastructure ready", attention.rs:380-384).
+The builder even prints "WGMMA builder created …" (attention.rs:407-413) before handing back
+a kernel that computes nothing. Note the cfg shadowing: in non-cuda builds the same name
+resolves to `attention_stub.rs`'s honest stub (`Err(NotAvailable)` + `is_available() ==
+false`) — the cuda build is the one with the loaded gun.
+
+- Severity if reached: silent zero attention output on a cuda build — worse than F-2's GEMM
+  zeros because attention errors compound per layer into garbage generation with no error
+  signal anywhere.
+- Reachability (checked 2026-12-27): **latent** — `CudaAttentionKernelBuilder::new` has no
+  call site outside attention.rs; `DispatchContext::dispatch_attention` (dispatch.rs:954-1017)
+  explicitly routes to `cpu_attention` ("CPU-only path to eliminate H2D overhead"). Nothing
+  constructs the zeros kernel today.
+- Fix shape: same as F-4 — real WGMMA integration, or `is_available() → false` +
+  `Err(NotAvailable)` until it exists. The zeros placeholder must never ship behind an
+  availability claim.
+
+### Deferred: q4_K round-trip case
+
+The planned `q4k_quantize` round-trip case (BitIdentical candidate) is deferred: no reusable
+dequantization oracle exists in the workspace (searched `crates/` for `dequant*q4k` /
+`q4k_dequant` / `dequantize_q4k` — none), and writing one inside the harness would duplicate
+the logic under test, violating the oracle rule ("an oracle must not share code with the
+backend under test"). Revisit when pesti-gguf exposes a q4_K dequant reference.
 
 ## Enforcement
 
