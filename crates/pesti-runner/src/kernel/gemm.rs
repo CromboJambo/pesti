@@ -184,7 +184,12 @@ impl GemmKernel for CpuGemmKernel {
             b_f32[i] = b_host[i].to_f32();
         }
 
-        // Blocked/tiled GEMM for cache efficiency
+        // Pre-scale C by beta once, then accumulate per-tile partial sums.
+        // F-1 fix (conformance register): the old code assigned
+        // `c = alpha*sum + beta*c` once per k-tile, so with beta=0 every tile
+        // after the first overwrote its predecessor and only the last TILE_K
+        // slice of the contraction contributed. Pre-scaling makes the tile
+        // loop a pure accumulation for any beta.
         if beta == 0.0 {
             c_host.fill(0.0);
         } else if beta != 1.0 {
@@ -205,7 +210,7 @@ impl GemmKernel for CpuGemmKernel {
                             for l in kk..k_end {
                                 sum += a_f32[i * k + l] * b_f32[l * n + j];
                             }
-                            c_host[i * n + j] = alpha * sum + beta * c_host[i * n + j];
+                            c_host[i * n + j] += alpha * sum;
                         }
                     }
                 }

@@ -9,7 +9,8 @@ Determinism *is* the product: backend selection changes speed, never — or only
 declared bound — results.
 
 Status: harness lives in `src/differential.rs`, enforced by `cargo run --bin conformance --
-kernels`. Two known violations are registered below (F-1, F-2) with executable test cases.
+kernels`. Three violations were registered during development (F-1, F-2, F-3); F-1 and F-3 are
+resolved, F-2 open — see the register for the audit trail.
 
 ## Guarantee tiers
 
@@ -45,7 +46,7 @@ backend under test, or the comparison is tautological.
 | `gemm_stub_matmul_noop` *(non-cuda builds)* | CPU stub trait `matmul` | `BitIdentical` | **KnownViolation F-2** |
 | `gemm_blocked_k32_beta0` *(cuda builds)* | CPU blocked kernel | `BitIdentical` | Pass (observed 0.0) |
 | `gemm_blocked_k64_beta1` *(cuda builds)* | CPU blocked kernel | `BoundedError {1e-5, 1e-5}` | Pass (observed max_abs 1.9e-6, 2026-12-27) |
-| `gemm_blocked_k64_beta0` *(cuda builds)* | CPU blocked kernel | `BoundedError {1e-5, 1e-5}` | **KnownViolation F-1** (observed max_abs 6.96 — O(1)) |
+| `gemm_blocked_k64_beta0` *(cuda builds)* | CPU blocked kernel | `BoundedError {1e-5, 1e-5}` | Pass (F-1 fixed 2026-12-27; observed max_abs 1.7e-6 post-fix) |
 | `rope_cuda_vs_cpu_pos0` *(cuda builds)* | CUDA PTX (`cos.approx`/`sin.approx`) | `BoundedError {1e-5, 1e-5}` | Pass (observed 6.3e-7 ≈ ISA bound 2^-20.5) |
 | `rope_cuda_large_angle_pos4096` *(cuda builds)* | CUDA PTX | `BoundedError {5e-3, 5e-3}` | Pass (observed 5.7e-4; range reduction implementation-defined — margin ~9x) |
 
@@ -57,25 +58,28 @@ A case marked `KnownViolation(<id>)` that fails its tier is reported
 updated in the same change. Violations are removed from the register only when the case
 passes its declared tier as a `Pass` expectation.
 
-### F-1 — blocked GEMM overwrites across k-tiles when `beta = 0`
+### F-1 — blocked GEMM overwrites across k-tiles when `beta = 0` (resolved 2026-12-27)
 
-`pesti-runner/src/kernel/gemm.rs:196-213`: the tiled loop *assigns*
+`pesti-runner/src/kernel/gemm.rs:196-213`: the tiled loop *assigned*
 `c[i*n+j] = alpha * sum_tile + beta * c[i*n+j]` once per k-tile. With `beta = 0` each tile
-overwrites the previous one, so only the last `TILE_K = 32` slice of the contraction
-contributes. Correct for `k <= 32` and for `beta = 1` (the recursion accumulates); wrong for
+overwrote the previous one, so only the last `TILE_K = 32` slice of the contraction
+contributed. Correct for `k <= 32` and for `beta = 1` (the recursion accumulates); wrong for
 `beta = 0, k > 32` — which is the common inference GEMM shape (`alpha * A @ B`, no residual).
 
-- Case: `gemm_blocked_k64_beta0` (proves it empirically; observed divergence is O(1), not tolerance-scale).
-- Fix proposal: pre-scale `C` by `beta` once before the tile loops, then accumulate per-tile
-  partial sums (`c[i*n+j] += alpha * sum_tile`).
+- Case: `gemm_blocked_k64_beta0` (proved it empirically; observed divergence was O(1): max_abs 6.96).
+- **Resolution**: pre-scale `C` by `beta` once before the tile loops, then accumulate per-tile
+  partial sums (`c[i*n+j] += alpha * sum_tile`) — exactly the proposed fix. Post-fix observed
+  max_abs 1.7e-6 (reassociation scale, same as the beta=1 path); case flipped to `Pass`.
+  Single-tile `gemm_blocked_k32_beta0` stays `BitIdentical` (pre-scale + accumulate is exact
+  for one tile under round-to-nearest).
 - Re-tier note: the fix changes accumulation order vs the single-pass oracle, so the target
   tier stays `BoundedError`, not `BitIdentical`.
 - Production reachability (confirmed 2026-12-27): `InferenceEngine.cpu_gemm` is this kernel in
   cuda builds (`inference_engine.rs:44,68`). The GPU-failure fallback at
   `inference_engine.rs:315-326` forwards the caller's `beta`; `transformer/linear.rs:241` calls
   `matmul(1.0, &a, b, 0.0, …)` with `k = in_features` (≫ TILE_K). So any cuda-build inference
-  that falls back to CPU GEMM computes only the last 32-wide k-slice — a live correctness bug,
-  not just a test finding.
+  that fell back to CPU GEMM computed only the last 32-wide k-slice — this was a live
+  correctness bug, not just a test finding. Fixed.
 
 ### F-2 — CPU-only builds export a silent no-op GEMM
 
