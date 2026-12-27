@@ -10,9 +10,11 @@ declared bound — results.
 
 Status: harness lives in `src/differential.rs`, enforced by `cargo run --bin conformance --
 kernels` and gated in CI (`.github/workflows/conformance.yml` — runs on push to main, the
-branch this repo actually pushes to). Six violations have been registered during development
-(F-1 … F-6); F-1, F-2, F-3 are resolved — the register below is kept as the audit trail.
-F-4 and F-5 are latent fake-GPU backends; F-6 is a device-ordinal limitation. All three open.
+branch this repo actually pushes to). Eight findings have been registered during development
+(F-1 … F-8); F-1, F-2, F-3 are resolved — the register below is kept as the audit trail.
+Open: F-4/F-5 (latent fake-GPU backends), F-6 (device-ordinal limitation), F-7 (capacity
+hazard, routing verified), F-8 (silent tile skip). A crate-wide F-1-class audit on
+2026-12-27 found zero live instances in compiled code.
 
 ## Guarantee tiers
 
@@ -192,6 +194,53 @@ implementation is single-device — same honesty class as F-4/F-5.
   cudarc's safe API / `stream.alloc`), derive `device_info` from the stream's actual device,
   per-device runtime init. This touches production memory paths — treat as its own project,
   not a drive-by.
+
+### F-7 — delta decode attention: unbounded routing vs fixed 512-float shared arrays (open, SUSPECT)
+
+Routing verified in code 2026-12-27 (audit + parent re-read):
+
+- `dispatch.rs:2000` routes any single-token decode with `start_pos + 1 >= 2` to
+  `forward_gpu_decode_delta` — **no upper bound on position**.
+- `dispatch.rs:2350-2356`: `cache_len = start_pos + 1`, lower-bound guard only (`< 2`).
+- `runtime.rs:314-328`: the delta kernel is built and attached to **all** dispatch layers
+  whenever CUDA is available.
+
+Device side (audit reading of `ptx/fused_decode_attention_delta.ptx`): fixed shared arrays
+`scores[512]`/`weights[512]`/`suffix_w[512]` (6400 bytes, lines 30-34), position loop bounded
+solely by `seq_len` (line 119), no bound check in PTX or launcher. For total context > 512
+tokens, `scores[pos]`/`weights[pos]` writes run past the shared allocation into adjacent
+state. The accumulation itself is correct (fma across positions, single store) — this is a
+capacity hazard, not an F-1-class overwrite.
+
+- Status: SUSPECT pending empirical confirmation — needs a >512-token generation through the
+  DispatchContext path on a cuda build where `build_delta_fused_decode_attention_kernel`
+  succeeds (if the build fails, runtime.rs falls back and the route is dead).
+- Fix shape: clamp `seq_len <= 512` in the Rust launcher with fallback to the non-delta fused
+  kernel, or add a `setp.ge.u32` guard + early exit in the PTX. The launcher clamp is the
+  smaller change; it alters production routing behavior, so it waits on a decision.
+
+### F-8 — transformer linear CPU path silently skips weight tiles on dequant error (open)
+
+`pesti-runner/src/transformer/linear.rs:298-303`: the tiled CPU matmul does
+`Err(_) => continue, // Skip tile on dequant error` — a failed weight-tile dequantization is
+dropped without error or log, and the output element is computed from the remaining tiles.
+When it fires, the result is silently **wrong** (missing partial sums), not failed. Same
+honesty class as F-4/F-5/F-6: silent wrong output until someone trusts it.
+
+- Reachability: fires when `dequantize_weight_tile` errors — on valid GGUF weights this
+  should not happen, but "should not" is the assumption that made F-2 dangerous; whether any
+  input can trigger it is untested.
+- Fix shape: propagate the error instead of `continue`. Behavior change on the error path
+  only; happy path untouched.
+
+### Audit notes (2026-12-27, crate-wide F-1-class sweep)
+
+Zero live F-1 bugs in compiled code. Also found, not registered (hygiene, no conformance
+case): `kernel/cpu_gemm.rs` is an orphaned stale pre-fix copy of the blocked GEMM carrying
+the F-1 pattern (not compiled — no mod decl/`#[path]`/include!/build.rs); four more orphans
+(`fused_decode_attention_q4k.rs`, `identity_test.rs`, `scale_test.rs`, `wgmma_kernel.rs`);
+`helper_kernels.rs::swiglu_f16` hardcodes `grid_size=1` (processes only 256 elements) but has
+zero callers — all sites use the correctly-sized `swiglu_f16_n`. Deletion decisions pending.
 
 ## Enforcement
 
