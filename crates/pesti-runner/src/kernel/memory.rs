@@ -13,7 +13,7 @@
 //! device pointer cast to u64. The backend impl knows how to interpret it.
 
 use cudarc::driver::result::DriverError;
-use cudarc::driver::safe::CudaStream;
+use cudarc::driver::safe::{CudaContext, CudaStream};
 use cudarc::driver::sys;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -212,18 +212,32 @@ impl MemoryBackend for CpuMemoryBackend {
 }
 
 /// CUDA-backed memory using cudarc sys calls.
+///
+/// Owns the [`CudaContext`] its stream belongs to (F-6): every raw driver call
+/// binds that context to the calling thread first, so allocations and transfers
+/// land on this backend's device regardless of which context happens to be
+/// current. Previously raw `cuMemAlloc_v2` ran against whatever context was
+/// bound to the thread (device 0 by luck), and `try_init_device_info` rebound
+/// the thread via `for_default_device()` — silently relocating subsequent
+/// allocations to device 0 while kernels ran on another device's stream.
 #[derive(Clone)]
 pub struct CudaMemoryBackend {
+    ctx: Arc<CudaContext>,
     stream: Arc<CudaStream>,
+    ordinal: usize,
     device_info: crate::cuda_runtime::CudaDeviceInfo,
     enabled: bool,
 }
 
 impl CudaMemoryBackend {
-    pub fn new(stream: Arc<CudaStream>) -> Self {
-        // Try to get device info from the stream's context
+    /// Create a backend for the context/stream pair on device `ordinal`.
+    ///
+    /// `device_info` starts zeroed except for the ordinal; call
+    /// [`try_init_device_info`](Self::try_init_device_info) before allocating
+    /// (`alloc()` rejects everything while `total_memory == 0`).
+    pub fn new(ctx: Arc<CudaContext>, stream: Arc<CudaStream>, ordinal: usize) -> Self {
         let device_info = crate::cuda_runtime::CudaDeviceInfo {
-            ordinal: 0,
+            ordinal,
             name: String::new(),
             compute_capability: (0, 0),
             total_memory: 0,
@@ -231,18 +245,24 @@ impl CudaMemoryBackend {
         };
 
         Self {
+            ctx,
             stream,
+            ordinal,
             device_info,
             enabled: true,
         }
     }
 
     pub fn with_device_info(
+        ctx: Arc<CudaContext>,
         stream: Arc<CudaStream>,
+        ordinal: usize,
         device_info: crate::cuda_runtime::CudaDeviceInfo,
     ) -> Self {
         Self {
+            ctx,
             stream,
+            ordinal,
             device_info,
             enabled: true,
         }
@@ -256,29 +276,66 @@ impl CudaMemoryBackend {
         self.enabled
     }
 
-    /// Try to initialize device info from runtime
+    /// Bind this backend's context to the calling thread.
+    ///
+    /// Raw driver calls (`cuMemAlloc_v2`, `cuMemcpy*`, `cuMemsetD8_v2`) operate
+    /// on the thread's *current* context, not on any particular stream's — bind
+    /// before every call so multi-device use stays correct (F-6). cudarc's safe
+    /// APIs do this internally; these sys calls do not.
+    fn bind(&self) -> Result<(), MemoryError> {
+        self.ctx
+            .bind_to_thread()
+            .map_err(|e| MemoryError::Cuda(format!("bind_to_thread: {e:?}")))
+    }
+
+    /// Try to initialize device info from this backend's own context.
+    ///
+    /// Queries the context the stream belongs to (F-6: previously this called
+    /// `CudaRuntime::for_default_device()`, which created a device-0 context,
+    /// rebound the thread to it, and reported device 0's properties no matter
+    /// which device the backend actually used).
     pub fn try_init_device_info(&mut self) {
         if !self.enabled {
             return;
         }
 
-        // Get device info from CUDA runtime
-        match crate::cuda_runtime::CudaRuntime::for_default_device() {
-            Ok(rt) => {
-                let info = rt.device_info().clone();
-                tracing::info!(
-                    device = %info.name,
-                    sm = format!("{}.{}", info.compute_capability.0, info.compute_capability.1),
-                    free_gib = info.free_memory as f64 / (1024.0 * 1024.0 * 1024.0),
-                    total_gib = info.total_memory as f64 / (1024.0 * 1024.0 * 1024.0),
-                    "CUDA device info"
-                );
-                self.device_info = info;
-            }
+        let name = match self.ctx.name() {
+            Ok(n) => n,
             Err(e) => {
-                tracing::warn!(error = %e, "Could not get device info");
+                tracing::warn!(error = ?e, "Could not query device name");
+                return;
             }
-        }
+        };
+        let compute_capability = match self.ctx.compute_capability() {
+            Ok(cc) => cc,
+            Err(e) => {
+                tracing::warn!(error = ?e, "Could not query compute capability");
+                return;
+            }
+        };
+        let (free_memory, total_memory) = match self.ctx.mem_get_info() {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::warn!(error = ?e, "Could not query memory info");
+                return;
+            }
+        };
+
+        let info = crate::cuda_runtime::CudaDeviceInfo {
+            ordinal: self.ordinal,
+            name,
+            compute_capability,
+            total_memory: total_memory as u64,
+            free_memory: free_memory as u64,
+        };
+        tracing::info!(
+            device = %info.name,
+            sm = format!("{}.{}", info.compute_capability.0, info.compute_capability.1),
+            free_gib = info.free_memory as f64 / (1024.0 * 1024.0 * 1024.0),
+            total_gib = info.total_memory as f64 / (1024.0 * 1024.0 * 1024.0),
+            "CUDA device info"
+        );
+        self.device_info = info;
     }
 }
 
@@ -309,6 +366,10 @@ impl MemoryBackend for CudaMemoryBackend {
             });
         }
 
+        // F-6: bind this backend's context first — raw cuMemAlloc_v2 operates on
+        // the thread's current context, not on any particular stream's.
+        self.bind()?;
+
         // Allocate device memory using sys call
         let mut dptr: sys::CUdeviceptr = 0;
         unsafe {
@@ -337,6 +398,8 @@ impl MemoryBackend for CudaMemoryBackend {
         if ptr == 0 {
             return Ok(());
         }
+        // F-6: frees must run on the allocating device's context.
+        self.bind()?;
         unsafe {
             sys::cuMemFree_v2(ptr)
                 .result()
@@ -345,6 +408,8 @@ impl MemoryBackend for CudaMemoryBackend {
     }
 
     fn h2d(&self, src: &[u8], dst: RawHandle) -> Result<(), MemoryError> {
+        // F-6: transfers must run on the device that owns dst.
+        self.bind()?;
         let dst_ptr = dst.as_u64();
         unsafe {
             sys::cuMemcpyHtoD_v2(dst_ptr, src.as_ptr() as *const std::ffi::c_void, src.len())
@@ -354,6 +419,8 @@ impl MemoryBackend for CudaMemoryBackend {
     }
 
     fn d2h(&self, src: RawHandle, dst: &mut [u8]) -> Result<(), MemoryError> {
+        // F-6: transfers must run on the device that owns src.
+        self.bind()?;
         let src_ptr = src.as_u64();
         unsafe {
             sys::cuMemcpyDtoH_v2(
@@ -367,6 +434,8 @@ impl MemoryBackend for CudaMemoryBackend {
     }
 
     fn d2d(&self, src: RawHandle, dst: RawHandle, bytes: usize) -> Result<(), MemoryError> {
+        // F-6: transfers must run on the device that owns both buffers.
+        self.bind()?;
         let src_ptr = src.as_u64();
         let dst_ptr = dst.as_u64();
         unsafe {
@@ -391,21 +460,33 @@ pub enum MemoryManager {
 }
 
 impl MemoryManager {
-    /// Create a MemoryManager, preferring CUDA if available.
+    /// Create a MemoryManager on device 0, preferring CUDA if available.
     pub fn new() -> Self {
+        Self::new_for_device(0)
+    }
+
+    /// Create a MemoryManager on the given device ordinal, preferring CUDA if
+    /// available (F-6: previously the only entry point was device 0).
+    pub fn new_for_device(ordinal: usize) -> Self {
         if crate::cuda_runtime::is_available()
-            && let Ok(rt) = crate::cuda_runtime::CudaRuntime::for_default_device()
+            && let Ok(rt) = crate::cuda_runtime::CudaRuntime::new(ordinal)
             && let Ok(stream) = rt.new_stream()
         {
             let device_info = rt.device_info().clone();
-            return Self::Cuda(CudaMemoryBackend::with_device_info(stream, device_info));
+            return Self::Cuda(CudaMemoryBackend::with_device_info(
+                rt.context().clone(),
+                stream,
+                ordinal,
+                device_info,
+            ));
         }
         Self::Cpu(CpuMemoryBackend::new(usize::MAX))
     }
 
-    /// Try to create a MemoryManager with explicit CUDA.
-    pub fn with_cuda(stream: Arc<CudaStream>) -> Self {
-        Self::Cuda(CudaMemoryBackend::new(stream))
+    /// Try to create a MemoryManager with explicit CUDA. Device info starts
+    /// zeroed; call `try_init_device_info()` on the backend before allocating.
+    pub fn with_cuda(ctx: Arc<CudaContext>, stream: Arc<CudaStream>, ordinal: usize) -> Self {
+        Self::Cuda(CudaMemoryBackend::new(ctx, stream, ordinal))
     }
 
     pub fn alloc(&self, bytes: usize) -> Result<RawHandle, MemoryError> {

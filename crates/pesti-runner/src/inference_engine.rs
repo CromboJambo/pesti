@@ -158,9 +158,13 @@ impl InferenceEngine {
                 {
                     let s = stream.as_ref().unwrap();
                     let info = cuda_rt.device_info().clone();
-                    let backend = Arc::new(
-                        crate::kernel::memory::CudaMemoryBackend::with_device_info(s.clone(), info),
-                    );
+                    let backend =
+                        Arc::new(crate::kernel::memory::CudaMemoryBackend::with_device_info(
+                            cuda_rt.context().clone(),
+                            s.clone(),
+                            cuda_rt.ordinal(),
+                            info,
+                        ));
 
                     #[cfg(feature = "flash-attention")]
                     {
@@ -278,6 +282,16 @@ impl InferenceEngine {
     #[cfg(feature = "cuda")]
     pub fn cuda_device_info(&self) -> Option<&crate::cuda_runtime::CudaDeviceInfo> {
         self.cuda_runtime.as_ref().map(|rt| rt.device_info())
+    }
+
+    /// Get the CUDA runtime backing this engine's GPU path (None = CPU-only).
+    ///
+    /// F-6: memory backends built from an engine need the runtime's context —
+    /// raw driver calls bind it before every operation so allocations land on
+    /// the engine's device.
+    #[cfg(feature = "cuda")]
+    pub fn cuda_runtime(&self) -> Option<&Arc<crate::cuda_runtime::CudaRuntime>> {
+        self.cuda_runtime.as_ref()
     }
 
     /// Get device info including CUDA details if available.

@@ -11,10 +11,9 @@ declared bound — results.
 Status: harness lives in `src/differential.rs`, enforced by `cargo run --bin conformance --
 kernels` and gated in CI (`.github/workflows/conformance.yml` — runs on push to main, the
 branch this repo actually pushes to). Nine findings have been registered during development
-(F-1 … F-9); eight are resolved — F-1, F-2, F-3, F-4, F-5, F-7 (routing-level), F-8 and F-9 —
-and the register below is kept as the audit trail. Open: F-6 (device-ordinal limitation), the
-only remaining item. A crate-wide F-1-class audit on 2026-12-27 found zero live instances in
-compiled code.
+(F-1 … F-9); all nine are resolved — F-7 at routing level, the rest in place — and the
+register below is kept as the audit trail. A crate-wide F-1-class audit on 2026-12-27 found
+zero live instances in compiled code.
 
 ## Guarantee tiers
 
@@ -180,7 +179,7 @@ dequantization oracle exists in the workspace (searched `crates/` for `dequant*q
 the logic under test, violating the oracle rule ("an oracle must not share code with the
 backend under test"). Revisit when pesti-gguf exposes a q4_K dequant reference.
 
-### F-6 — the CUDA layer is device-0-only by construction (open)
+### F-6 — the CUDA layer is device-0-only by construction (fixed 2026-12-27 — context-owning memory backend; verified on sm_89 + sm_120)
 
 `pesti-runner/src/kernel/memory.rs` carries three hardcoded device-0 assumptions:
 
@@ -200,12 +199,34 @@ assumptions happen to agree there); every production example also uses `CudaCont
 The API shape (stream-taking backend, `with_device_info`) implies device-agnosticism; the
 implementation is single-device — same honesty class as F-4/F-5.
 
-- Harness behavior: non-zero ordinals report `SKIPPED` with a pointer to this entry (guard in
-  the rope CUDA case) rather than a confusing FAIL.
-- Fix shape: bind the stream's context before raw driver calls (or route allocation through
-  cudarc's safe API / `stream.alloc`), derive `device_info` from the stream's actual device,
-  per-device runtime init. This touches production memory paths — treat as its own project,
-  not a drive-by.
+- Harness behavior (at registration): non-zero ordinals reported `SKIPPED` with a pointer to
+  this entry rather than a confusing FAIL. Guard removed 2026-12-27 with the fix.
+- Fixed 2026-12-27 (context-owning backend — the "bind the stream's context" option):
+  - `CudaMemoryBackend` now owns `Arc<CudaContext>` + ordinal; every raw driver call
+    (`alloc`/`free`/`h2d`/`d2h`/`d2d`) binds it via `bind_to_thread()` first, so operations
+    land on the backend's device regardless of the thread's current context.
+  - `try_init_device_info()` queries the backend's own context (`name` /
+    `compute_capability` / `mem_get_info`) instead of `CudaRuntime::for_default_device()` —
+    which previously created a device-0 context and *rebound the thread to it mid-flight*,
+    the exact mechanism behind the CONTEXT_IS_DESTROYED failure.
+  - Ordinal plumbed through constructors (`new` / `with_device_info`),
+    `MemoryManager::new_for_device(ordinal)`, `DeviceBuffer::from_cuda_stream(ctx, stream,
+    ordinal, data)`, and both dispatch.rs memory builders (via a new
+    `InferenceEngine::cuda_runtime()` accessor).
+  - Harness prints the device identity per CUDA case (`conformance: CUDA device N = name
+    (sm_X.Y)`) so cross-GPU runs self-document.
+- Verification 2026-12-27 (jambo: RTX 4070 Ti SUPER + RTX 5060 Ti):
+  - Device 0 (sm_89): 9/9 PASS — numerics bit-identical to the pre-fix campaign values.
+  - Device 1 (sm_120): 9/9 PASS under `PESTI_CONFORMANCE_DEVICE=1` — previously
+    CONTEXT_IS_DESTROYED at H2D. Cross-arch observation: rope PTX max_abs identical on both
+    architectures (pos0 6.333e-7, large-angle 5.689e-4) — the approx-instruction kernel is
+    arch-stable across Ada → Blackwell consumer, as the ISA-bound argument predicted.
+  - Falsification: `PESTI_CONFORMANCE_DEVICE=99` reports SKIPPED "invalid device ordinal" —
+    the env var demonstrably controls device selection (no silent fallback to 0).
+- Note: the kernel *launch* path (`cuda_shim::launch_kernel`) still relies on the thread's
+  current context being correct; with the memory layer binding its context and module loads
+  binding theirs, single-device-per-process use is correct. Per-launch binding is future
+  hardening if interleaved multi-device execution within one process becomes real.
 
 ### F-7 — delta decode attention: unbounded routing vs fixed 512-float shared arrays (fixed at routing 2026-12-27; launcher guard verified on device 0)
 

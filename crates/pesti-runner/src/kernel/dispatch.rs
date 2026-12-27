@@ -302,10 +302,17 @@ impl DispatchContext {
     fn build_memory(engine: &InferenceEngine) -> MemoryManager {
         #[cfg(feature = "cuda")]
         {
-            if let (Some(stream), Some(info)) = (engine.cuda_stream(), engine.cuda_device_info()) {
+            if let (Some(stream), Some(info)) = (engine.cuda_stream(), engine.cuda_device_info())
+                && let Some(rt) = engine.cuda_runtime()
+            {
+                // F-6: the backend must own the context its stream belongs to —
+                // raw driver calls bind it before every operation, and the
+                // ordinal travels with the device info.
                 return MemoryManager::Cuda(
                     crate::kernel::memory::CudaMemoryBackend::with_device_info(
+                        rt.context().clone(),
                         stream.clone(),
+                        info.ordinal,
                         info.clone(),
                     ),
                 );
@@ -416,10 +423,17 @@ impl DispatchContext {
     fn build_memory_from_engine(engine: &InferenceEngine) -> MemoryManager {
         #[cfg(feature = "cuda")]
         {
-            if let (Some(stream), Some(info)) = (engine.cuda_stream(), engine.cuda_device_info()) {
+            if let (Some(stream), Some(info)) = (engine.cuda_stream(), engine.cuda_device_info())
+                && let Some(rt) = engine.cuda_runtime()
+            {
+                // F-6: the backend must own the context its stream belongs to —
+                // raw driver calls bind it before every operation, and the
+                // ordinal travels with the device info.
                 return MemoryManager::Cuda(
                     crate::kernel::memory::CudaMemoryBackend::with_device_info(
+                        rt.context().clone(),
                         stream.clone(),
+                        info.ordinal,
                         info.clone(),
                     ),
                 );

@@ -233,19 +233,24 @@ impl<T> DeviceBuffer<T> {
         })
     }
 
-    /// Convenience: allocate device memory from a CudaStream (no full backend needed).
+    /// Convenience: allocate device memory on the context/stream pair (no full
+    /// backend needed). `ordinal` identifies the device; the backend binds its
+    /// context for every allocation and transfer (F-6).
     #[cfg(feature = "cuda")]
     pub fn from_cuda_stream(
+        ctx: &std::sync::Arc<cudarc::driver::safe::CudaContext>,
         stream: &std::sync::Arc<cudarc::driver::safe::CudaStream>,
+        ordinal: usize,
         data: &[T],
     ) -> Result<Self, DeviceBufferError>
     where
         T: Copy,
     {
-        let mut backend = crate::kernel::memory::CudaMemoryBackend::new(stream.clone());
+        let mut backend =
+            crate::kernel::memory::CudaMemoryBackend::new(ctx.clone(), stream.clone(), ordinal);
         // CudaMemoryBackend::new() leaves device_info zeroed and alloc() rejects
-        // everything until total_memory is known — initialize from the runtime
-        // (same sequence every example in this crate uses). Found via the
+        // everything until total_memory is known — initialize from the backend's
+        // own context (F-6: no longer the default device). Found via the
         // differential conformance harness; see CONFORMANCE.md F-3.
         backend.try_init_device_info();
         Self::from_host_device(&backend, data)

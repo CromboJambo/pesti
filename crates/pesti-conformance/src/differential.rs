@@ -678,27 +678,26 @@ fn rope_cuda_case(
 
             use cudarc::driver::safe::CudaContext;
             let device = conformance_device();
-            if device != 0 {
-                // pesti-runner's CUDA layer is device-0-only by construction
-                // (CONFORMANCE.md F-6): raw cuMemAlloc_v2 without context
-                // binding + for_default_device() info init + hardcoded
-                // ordinal 0. Running on another ordinal fails with
-                // CONTEXT_IS_DESTROYED; report SKIPPED until ordinal support
-                // lands rather than a confusing FAIL.
-                return Err(CaseError::Unavailable(format!(
-                    "pesti-runner CUDA layer is device-0-only (F-6); \
-                     set PESTI_CONFORMANCE_DEVICE=0 until ordinal support lands"
-                )));
-            }
             let ctx = CudaContext::new(device)
                 .map_err(|e| CaseError::Unavailable(format!("no CUDA device {device}: {e:?}")))?;
             let stream = ctx.default_stream();
 
-            let kernel = pesti_runner::kernel::CudaRopeKernelBuilder::new(ctx, stream.clone())
-                .build()
-                .map_err(|e| CaseError::Harness(format!("rope PTX module load: {e}")))?;
-            let mut backend_mem = pesti_runner::kernel::CudaMemoryBackend::new(stream.clone());
+            let kernel =
+                pesti_runner::kernel::CudaRopeKernelBuilder::new(ctx.clone(), stream.clone())
+                    .build()
+                    .map_err(|e| CaseError::Harness(format!("rope PTX module load: {e}")))?;
+            let mut backend_mem =
+                pesti_runner::kernel::CudaMemoryBackend::new(ctx.clone(), stream.clone(), device);
             backend_mem.try_init_device_info();
+            // Self-documenting cross-GPU runs: record which device produced
+            // these numbers (CONFORMANCE.md wants per-arch observations).
+            eprintln!(
+                "conformance: CUDA device {} = {} (sm_{}.{})",
+                device,
+                backend_mem.device_info().name,
+                backend_mem.device_info().compute_capability.0,
+                backend_mem.device_info().compute_capability.1
+            );
 
             let n = HEADS * SEQ * HEAD_DIM;
             let q_in = det_inputs(0xB0_0001, n);
@@ -714,9 +713,9 @@ fn rope_cuda_case(
 
             // Backend: PTX kernel on fresh device buffers each run.
             let run_once = || -> Result<Vec<f32>, CaseError> {
-                let mut qb = DeviceBuffer::from_cuda_stream(&stream, &q_in)
+                let mut qb = DeviceBuffer::from_cuda_stream(&ctx, &stream, device, &q_in)
                     .map_err(|e| CaseError::Harness(format!("H2D q: {e:?}")))?;
-                let mut kb = DeviceBuffer::from_cuda_stream(&stream, &k_in)
+                let mut kb = DeviceBuffer::from_cuda_stream(&ctx, &stream, device, &k_in)
                     .map_err(|e| CaseError::Harness(format!("H2D k: {e:?}")))?;
                 kernel
                     .apply_gpu(&mut qb, &mut kb, HEADS, SEQ, start_pos, HEAD_DIM, BASE)
