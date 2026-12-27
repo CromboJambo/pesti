@@ -85,39 +85,10 @@ impl HelperKernels {
         Ok(())
     }
 
-    /// SwiGLU activation: out[i] = silu(gate[i]) * up[i]
-    /// where silu(x) = x / (1 + exp(-x))
-    ///
-    /// Used for FFN gating in transformer layers.
-    pub fn swiglu_f16(&self, out: u64, gate: u64, up: u64) -> Result<(), String> {
-        let mut out_v: u64 = out;
-        let mut gate_v: u64 = gate;
-        let mut up_v: u64 = up;
-
-        let mut params = [
-            &mut out_v as *mut u64 as *mut std::ffi::c_void,
-            &mut gate_v as *mut u64 as *mut std::ffi::c_void,
-            &mut up_v as *mut u64 as *mut std::ffi::c_void,
-        ];
-
-        // Grid/block sizing determines n_elements = gridDim.x * blockDim.x
-        let block_size = 256u32;
-        let grid_size = 1u32; // Caller should size appropriately for the actual buffer
-
-        unsafe {
-            crate::cuda_shim::launch_kernel(
-                self.swiglu_fn.cu_function(),
-                (grid_size, 1, 1),
-                (block_size, 1, 1),
-                0u32,
-                crate::cuda_shim::cu_stream(&self.stream),
-                &mut params,
-            )
-            .map_err(|e| format!("swiglu launch failed: {:?}", e))?;
-        }
-
-        Ok(())
-    }
+    // Note: a fixed-grid swiglu_f16() variant existed here with grid_size=1
+    // (processing only 256 elements regardless of buffer size) and zero
+    // callers. Removed 2026-12-27 (audit finding); use swiglu_f16_n below,
+    // which sizes the grid from an explicit element count.
 
     /// SwiGLU activation with explicit element count.
     pub fn swiglu_f16_n(&self, out: u64, gate: u64, up: u64, n: usize) -> Result<(), String> {

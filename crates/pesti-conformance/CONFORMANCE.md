@@ -10,11 +10,11 @@ declared bound — results.
 
 Status: harness lives in `src/differential.rs`, enforced by `cargo run --bin conformance --
 kernels` and gated in CI (`.github/workflows/conformance.yml` — runs on push to main, the
-branch this repo actually pushes to). Eight findings have been registered during development
-(F-1 … F-8); F-1, F-2, F-3, F-7 (routing-level) and F-8 are resolved — the register below is
+branch this repo actually pushes to). Nine findings have been registered during development
+(F-1 … F-9); F-1, F-2, F-3, F-7 (routing-level) and F-8 are resolved — the register below is
 kept as the audit trail. Open: F-4/F-5 (latent fake-GPU backends), F-6 (device-ordinal
-limitation). A crate-wide F-1-class audit on 2026-12-27 found zero live instances in compiled
-code.
+limitation), F-9 (silent-empty generation stub). A crate-wide F-1-class audit on 2026-12-27
+found zero live instances in compiled code.
 
 ## Guarantee tiers
 
@@ -195,7 +195,7 @@ implementation is single-device — same honesty class as F-4/F-5.
   per-device runtime init. This touches production memory paths — treat as its own project,
   not a drive-by.
 
-### F-7 — delta decode attention: unbounded routing vs fixed 512-float shared arrays (fixed at routing 2026-12-27; full-path empirical confirmation open)
+### F-7 — delta decode attention: unbounded routing vs fixed 512-float shared arrays (fixed at routing 2026-12-27; launcher guard verified on device 0)
 
 Routing verified in code 2026-12-27 (audit + parent re-read):
 
@@ -218,9 +218,15 @@ capacity hazard, not an F-1-class overwrite.
   kernel beyond capacity; `launch()` additionally returns a hard error past capacity so any
   future bypass fails loudly instead of corrupting shared memory. The PTX itself is unchanged
   (no empirical validation vehicle on either GPU for a PTX edit this session).
-- Still open: empirical confirmation — a >512-token generation through the DispatchContext
-  path on a cuda build where `build_delta_fused_decode_attention_kernel` succeeds, verifying
-  the fallback produces coherent output past the cap.
+- Empirical confirmation (2026-12-27): launcher-guard layer verified on device 0 by
+  `examples/verify_f7_delta_capacity_guard.rs` — MAX_SEQ_LEN asserted against the PTX
+  shared-array layout, and launch(seq_len=513) / launch(4096) both rejected with the
+  capacity error before any device interaction (exit 0). Full-generation confirmation is
+  NOT exercisable today: no implemented native generation entry exists (F-9 — generate_rust
+  is a silent-empty stub; the GGUF path bypasses dispatch layers), so reachability is latent
+  pending a native loop implementation. The routing cap itself is a one-line condition
+  verified by inspection; delta_attention_benchmark.rs's sweep independently caps at 512
+  ("PTX shared mem limit" comment predating MAX_SEQ_LEN).
 
 ### F-8 — transformer linear CPU path silently skips weight tiles on dequant error (fixed 2026-12-27)
 
@@ -241,6 +247,28 @@ honesty class as F-4/F-5/F-6: silent wrong output until someone trusts it.
   larger refactor, noted as such. Class sweep: `Err(_) => continue` occurs exactly once
   crate-wide in pesti-runner — this site closed the class. Happy path untouched.
 
+### F-9 — Runtime::generate_rust is a silent-empty stub; streaming errors point users at it (open)
+
+`pesti-runner/src/runtime.rs:436-495`: `generate_rust` ignores all inputs
+(`_prompt_tokens`, `_max_tokens`, `_temp`) and unconditionally returns
+`Ok(vec![])` — the in-code comment says "Stub - actual implementation only exists
+with CUDA", but the stub runs in CUDA builds too. Meanwhile `generate_streaming`
+(:514-518) rejects SafeTensors models with "Use generate_rust() for SafeTensors
+models." — directing users to the stub.
+
+Consequence: a SafeTensors load + generate_rust call yields success with zero
+tokens and no signal anything happened. Same honesty class as F-2 (silent no-op
+returning Ok). This also means the delta decode routing (F-7) has no implemented
+end-to-end generation entry today: the GGUF path (LlamaRunner / llama.cpp FFI)
+bypasses dispatch layers entirely, and no .safetensors models exist on jambo.
+
+- Reachability: latent — zero callers outside runtime.rs itself (grep 2026-12-27);
+  reachable only by external code calling the public API directly.
+- Fix shape: flip the stub to `Err(RunnerError::Internal("generate_rust not
+  implemented"))` (one line, zero production impact given no callers), or implement
+  the native generation loop over dispatch layers — which would also make F-7's
+  full-path confirmation exercisable.
+
 ### Audit notes (2026-12-27, crate-wide F-1-class sweep)
 
 Zero live F-1 bugs in compiled code. Also found, not registered (hygiene, no conformance
@@ -248,7 +276,12 @@ case): `kernel/cpu_gemm.rs` is an orphaned stale pre-fix copy of the blocked GEM
 the F-1 pattern (not compiled — no mod decl/`#[path]`/include!/build.rs); four more orphans
 (`fused_decode_attention_q4k.rs`, `identity_test.rs`, `scale_test.rs`, `wgmma_kernel.rs`);
 `helper_kernels.rs::swiglu_f16` hardcodes `grid_size=1` (processes only 256 elements) but has
-zero callers — all sites use the correctly-sized `swiglu_f16_n`. Deletion decisions pending.
+zero callers — all sites use the correctly-sized `swiglu_f16_n`.
+
+Resolved 2026-12-27 (close-out): `cpu_gemm.rs` deleted (git history preserves it);
+`swiglu_f16` removed from helper_kernels.rs with a prevention comment pointing at
+`swiglu_f16_n`. The four remaining orphans stay — they read as intentional WIP
+(WGMMA/tcgen05 kernel work); deletion is the owner's call.
 
 ## Enforcement
 
