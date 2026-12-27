@@ -1,0 +1,62 @@
+# Kernel conformance gate — differential suite from crates/pesti-conformance.
+#
+# Dedicated workflow (not a job in ci.yml) because:
+#   - ci.yml triggers on pull_request + workflow_dispatch only; this repo's
+#     working pattern is direct pushes to main, and the conformance crate
+#     rotted once precisely because nothing built it on push (it is excluded
+#     from the workspace). This gate fires on push:main so that cannot recur.
+#   - ci.yml's heavy jobs (clippy/test/build --workspace --all-features) stay
+#     PR-gated; this one is fast and self-contained.
+#
+# Scope: CPU-only cases + harness unit tests. The CUDA-backend cases need a
+# GPU device; on hosted runners they would report SKIPPED (device probe), so
+# they run locally on GPU machines per CONFORMANCE.md. Compilation rot in the
+# cuda-gated pesti-runner code is covered by ci.yml's --all-features jobs.
+
+name: Kernel Conformance
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  differential:
+    name: Differential suite (CPU)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the channel (ADR-019 Phase 1); installing
+      # stable lets rustup resolve the pin per-directory, same convention as
+      # the jobs in ci.yml.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # pesti-conformance is workspace-excluded with its own committed
+      # Cargo.lock; rust-cache auto-detects all lockfiles (root + crate) for
+      # the cache key. Same convention as ci.yml jobs.
+      - name: Cache cargo registry
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "conformance"
+
+      - name: Harness unit tests
+        run: cargo test --lib differential
+        working-directory: crates/pesti-conformance
+
+      # Exit code is 1 iff any case produced an unexpected FAIL (tier
+      # violation without a register entry, determinism break, harness
+      # error). KNOWN-VIOLATION / UNEXPECTED-PASS / SKIPPED do not fail.
+      - name: Differential suite
+        run: cargo run --bin conformance -- kernels
+        working-directory: crates/pesti-conformance
