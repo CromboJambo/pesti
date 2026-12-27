@@ -294,12 +294,20 @@ impl Linear {
                     let tile_end = (tile_start + tile_size).min(k);
                     let tile_len = tile_end - tile_start;
 
-                    // Dequantize this tile of the weight row
+                    // Dequantize this tile of the weight row.
+                    // F-8: a failed tile used to be silently skipped, producing
+                    // output computed from partial sums — silently wrong numbers.
+                    // The forward API returns Vec<f32> (no Result channel), so the
+                    // honest failure here is loud, with full context, matching the
+                    // GPU path's .expect convention above.
                     let w_tile = match self
                         .dequantize_weight_tile(raw_bytes, dtype, o, tile_start, tile_len)
                     {
                         Ok(w) => w,
-                        Err(_) => continue, // Skip tile on dequant error
+                        Err(e) => panic!(
+                            "weight tile dequantization failed — row {o}, \
+                             elems {tile_start}..{tile_end}, dtype {dtype:?}: {e}"
+                        ),
                     };
 
                     // Dot product for this tile

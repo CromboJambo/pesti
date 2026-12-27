@@ -11,10 +11,10 @@ declared bound — results.
 Status: harness lives in `src/differential.rs`, enforced by `cargo run --bin conformance --
 kernels` and gated in CI (`.github/workflows/conformance.yml` — runs on push to main, the
 branch this repo actually pushes to). Eight findings have been registered during development
-(F-1 … F-8); F-1, F-2, F-3 and F-7 (routing-level) are resolved — the register below is kept
-as the audit trail. Open: F-4/F-5 (latent fake-GPU backends), F-6 (device-ordinal limitation),
-F-8 (silent tile skip). A crate-wide F-1-class audit on 2026-12-27 found zero live instances
-in compiled code.
+(F-1 … F-8); F-1, F-2, F-3, F-7 (routing-level) and F-8 are resolved — the register below is
+kept as the audit trail. Open: F-4/F-5 (latent fake-GPU backends), F-6 (device-ordinal
+limitation). A crate-wide F-1-class audit on 2026-12-27 found zero live instances in compiled
+code.
 
 ## Guarantee tiers
 
@@ -222,7 +222,7 @@ capacity hazard, not an F-1-class overwrite.
   path on a cuda build where `build_delta_fused_decode_attention_kernel` succeeds, verifying
   the fallback produces coherent output past the cap.
 
-### F-8 — transformer linear CPU path silently skips weight tiles on dequant error (open)
+### F-8 — transformer linear CPU path silently skips weight tiles on dequant error (fixed 2026-12-27)
 
 `pesti-runner/src/transformer/linear.rs:298-303`: the tiled CPU matmul does
 `Err(_) => continue, // Skip tile on dequant error` — a failed weight-tile dequantization is
@@ -233,8 +233,13 @@ honesty class as F-4/F-5/F-6: silent wrong output until someone trusts it.
 - Reachability: fires when `dequantize_weight_tile` errors — on valid GGUF weights this
   should not happen, but "should not" is the assumption that made F-2 dangerous; whether any
   input can trigger it is untested.
-- Fix shape: propagate the error instead of `continue`. Behavior change on the error path
-  only; happy path untouched.
+- Fixed 2026-12-27 — fail-loudly at the site: `Err(e) => panic!` with row / tile-range /
+  dtype / underlying-error context. Full Result propagation was NOT undertaken:
+  `forward_quantized_cpu` and its enclosing dispatch API return bare `Vec<f32>`, and the GPU
+  path in the same file already panics via `.expect` on GEMM failure — so fail-loudly-with-
+  context is the consistent honest failure mode; changing the forward API to Result is a
+  larger refactor, noted as such. Class sweep: `Err(_) => continue` occurs exactly once
+  crate-wide in pesti-runner — this site closed the class. Happy path untouched.
 
 ### Audit notes (2026-12-27, crate-wide F-1-class sweep)
 
