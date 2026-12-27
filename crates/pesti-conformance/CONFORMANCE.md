@@ -10,9 +10,9 @@ declared bound — results.
 
 Status: harness lives in `src/differential.rs`, enforced by `cargo run --bin conformance --
 kernels` and gated in CI (`.github/workflows/conformance.yml` — runs on push to main, the
-branch this repo actually pushes to). Five violations have been registered during development
-(F-1 … F-5); F-1, F-2, F-3 are resolved — the register below is kept as the audit trail.
-F-4 and F-5 are latent fake-GPU backends, open.
+branch this repo actually pushes to). Six violations have been registered during development
+(F-1 … F-6); F-1, F-2, F-3 are resolved — the register below is kept as the audit trail.
+F-4 and F-5 are latent fake-GPU backends; F-6 is a device-ordinal limitation. All three open.
 
 ## Guarantee tiers
 
@@ -166,6 +166,33 @@ dequantization oracle exists in the workspace (searched `crates/` for `dequant*q
 the logic under test, violating the oracle rule ("an oracle must not share code with the
 backend under test"). Revisit when pesti-gguf exposes a q4_K dequant reference.
 
+### F-6 — the CUDA layer is device-0-only by construction (open)
+
+`pesti-runner/src/kernel/memory.rs` carries three hardcoded device-0 assumptions:
+
+1. `alloc()` (memory.rs:312-318) calls raw `sys::cuMemAlloc_v2`, which operates on the
+   **thread's current context** — it never binds the stream's context.
+2. `try_init_device_info()` (memory.rs:260-282) uses `CudaRuntime::for_default_device()`,
+   initializing the runtime's primary context on **device 0** regardless of which device the
+   stream belongs to.
+3. `CudaMemoryBackend::new` (memory.rs:223-238) hardcodes `ordinal: 0` in `device_info`;
+   `with_device_info` exists but nothing derives it from the stream's actual device.
+
+Found empirically 2026-12-27 by the cross-GPU conformance run (`PESTI_CONFORMANCE_DEVICE=1`,
+RTX 5060 Ti / sm_120): context creation and PTX load succeed, then H2D allocation fails with
+`cuMemAlloc_v2: CUDA_ERROR_CONTEXT_IS_DESTROYED` — cudarc's non-primary context on device 1
+collides with the runtime's device-0 primary context. Device 0 runs are unaffected (the
+assumptions happen to agree there); every production example also uses `CudaContext::new(0)`.
+The API shape (stream-taking backend, `with_device_info`) implies device-agnosticism; the
+implementation is single-device — same honesty class as F-4/F-5.
+
+- Harness behavior: non-zero ordinals report `SKIPPED` with a pointer to this entry (guard in
+  the rope CUDA case) rather than a confusing FAIL.
+- Fix shape: bind the stream's context before raw driver calls (or route allocation through
+  cudarc's safe API / `stream.alloc`), derive `device_info` from the stream's actual device,
+  per-device runtime init. This touches production memory paths — treat as its own project,
+  not a drive-by.
+
 ## Enforcement
 
 ```bash
@@ -177,6 +204,13 @@ cargo run --bin conformance --features cuda -- kernels
 
 # Single case / substring filter
 cargo run --bin conformance -- kernels --filter rope_cuda
+
+# Pin a specific GPU (default 0). Run once per device in the fleet and record
+# per-arch observations below — PESTI_CONFORMANCE_DEVICE selects the ordinal.
+# NOTE: non-zero ordinals currently SKIP the CUDA cases — pesti-runner's CUDA
+# layer is device-0-only by construction (F-6); cross-GPU data lands when that
+# is fixed.
+PESTI_CONFORMANCE_DEVICE=1 cargo run --bin conformance --features cuda -- kernels
 ```
 
 Exit code is 1 iff any case produced an unexpected `FAIL` (tier violation without a register

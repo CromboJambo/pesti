@@ -364,6 +364,17 @@ fn to_f16(v: &[f32]) -> Vec<f16> {
     v.iter().map(|x| f16::from_f32(*x)).collect()
 }
 
+/// Device ordinal for CUDA-backend cases. Override with `PESTI_CONFORMANCE_DEVICE`
+/// (default 0) so the same suite runs against every GPU in the fleet and
+/// per-arch observations can be recorded in CONFORMANCE.md.
+#[cfg(feature = "cuda")]
+fn conformance_device() -> usize {
+    std::env::var("PESTI_CONFORMANCE_DEVICE")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 // ---------------------------------------------------------------------------
 // Oracles (harness-local; independent of pesti-runner implementations)
 // ---------------------------------------------------------------------------
@@ -666,8 +677,21 @@ fn rope_cuda_case(
             const HEAD_DIM: usize = 16;
 
             use cudarc::driver::safe::CudaContext;
-            let ctx = CudaContext::new(0)
-                .map_err(|e| CaseError::Unavailable(format!("no CUDA device 0: {e:?}")))?;
+            let device = conformance_device();
+            if device != 0 {
+                // pesti-runner's CUDA layer is device-0-only by construction
+                // (CONFORMANCE.md F-6): raw cuMemAlloc_v2 without context
+                // binding + for_default_device() info init + hardcoded
+                // ordinal 0. Running on another ordinal fails with
+                // CONTEXT_IS_DESTROYED; report SKIPPED until ordinal support
+                // lands rather than a confusing FAIL.
+                return Err(CaseError::Unavailable(format!(
+                    "pesti-runner CUDA layer is device-0-only (F-6); \
+                     set PESTI_CONFORMANCE_DEVICE=0 until ordinal support lands"
+                )));
+            }
+            let ctx = CudaContext::new(device)
+                .map_err(|e| CaseError::Unavailable(format!("no CUDA device {device}: {e:?}")))?;
             let stream = ctx.default_stream();
 
             let kernel = pesti_runner::kernel::CudaRopeKernelBuilder::new(ctx, stream.clone())
