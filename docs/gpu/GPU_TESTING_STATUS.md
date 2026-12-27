@@ -14,6 +14,21 @@ The custom CUDA kernel layer in `pesti-runner` has a **real, verified GEMM kerne
 - **InferenceEngine reports honestly**: `GPU available: true`,
   `Backend: GPU (cuda:... | NVIDIA GeForce RTX ...)`, `GEMM arch: Mma`.
 
+## Cross-Fleet PTX Compatibility (updated 2026-12-26)
+
+Kernel PTX must target **≤ min(fleet driver JIT ceiling, oldest device arch)** or it silently fails to load
+on older fleet members. Found on ftw3 (RTX 3070 Ti, GA104/sm_86, driver-580 = CUDA 13.0 JIT ceiling):
+
+- `rope.ptx`, `fused_decode_attention.ptx`, `scale.ptx` shipped `.version 9.4 / .target sm_89`
+  (NVVM-generated on the 4070 Ti SUPER + driver-620 host) → `CUDA_ERROR_UNSUPPORTED_PTX_VERSION` on ftw3.
+- Fix (`944f146`): headers lowered to `.version 8.7 / .target sm_86` — verified zero arch-specific
+  instructions (no wgmma/tcgen05/mma/cp.async), ptxas 13.5 compiles clean for sm_86 at ISA 8.7, and the
+  kernels now JIT + attach on ftw3 under driver-580. Matches the already-fleet-safe `vec_add_f16`/`swiglu_f16` recipe.
+- Rule: older PTX JITs forward on newer drivers; sm_86 targets JIT forward to sm_89+. New kernels should
+  declare the fleet floor, not the build host's ceiling.
+- Status: load layer verified; runtime warmup hits `CUDA_ERROR_ILLEGAL_ADDRESS` in RoPE — tracked as the
+  `gpu-correctness-fix.md` P0 (pesti-side), next step = divergence diagnostics under both drivers.
+
 ## Key Fixes (vs earlier broken state)
 
 1. **CUDA context ordering** — `cuMemGetInfo_v2` was called before
