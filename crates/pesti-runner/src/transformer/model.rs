@@ -718,11 +718,57 @@ impl LlamaModel {
             }
         };
 
-        // NOTE: raw_tensors contains dequantized f32 data, not raw quantized bytes.
-        // Setting quantized_data here would treat f32 bytes as quantized format,
-        // producing garbage. Skip for now - use f32 forward path only.
-        let apply_to_linear = |_linear: &mut Linear, _tensor_name: &str| {
-            // Disabled: raw_tensors data is already dequantized f32
+        // F-10 fix: wire canonical raw quantized bytes into Linear so forward()
+        // uses fused dequant+GEMM instead of the f32 weight vector.
+        // `raw_tensors` holds raw pre-dequantization payloads (see
+        // gguf_weight_loader.rs); block geometry is canonical ggml superblocks
+        // and tile decoding delegates to the loader's verified decoders.
+        //
+        // Unsupported dtypes (Q4_1, Q2_K, ...) and tensors whose raw payload
+        // doesn't cover the claimed geometry fall back to the f32 path with a
+        // warning — honest degradation, never silent garbage.
+        let mut wired = 0usize;
+        let mut skipped_unsupported = 0usize;
+        let mut skipped_bad_geometry = 0usize;
+
+        let mut apply_to_linear = |linear: &mut Linear, tensor_name: &str| {
+            let Some(raw) = weights.raw_tensors.get(tensor_name) else {
+                return; // Tensor absent from this file — nothing to wire.
+            };
+            let Some(dtype_str) = weights.tensor_dtype(tensor_name) else {
+                return;
+            };
+            let Some(qdtype) = dtype_from_gguf(tensor_name) else {
+                if dtype_str.to_uppercase().contains('Q') {
+                    tracing::warn!(
+                        tensor = tensor_name,
+                        dtype = %dtype_str,
+                        "unsupported quantized dtype — keeping f32 path"
+                    );
+                    skipped_unsupported += 1;
+                }
+                return;
+            };
+            // Geometry sanity: payload must cover whole blocks for the claimed
+            // element count (GGUF pads to block boundaries; extra bytes OK).
+            let elems: usize = weights
+                .tensor_full_shape(tensor_name)
+                .iter()
+                .map(|&d| d as usize)
+                .product();
+            let expected = elems.div_ceil(qdtype.block_elems()) * qdtype.block_bytes();
+            if raw.len() < expected {
+                tracing::warn!(
+                    tensor = tensor_name,
+                    raw_len = raw.len(),
+                    expected,
+                    "raw quantized payload shorter than claimed geometry — keeping f32 path"
+                );
+                skipped_bad_geometry += 1;
+                return;
+            }
+            linear.set_quantized_data(raw.clone(), qdtype);
+            wired += 1;
         };
 
         // Apply to all transformer layers
@@ -749,16 +795,6 @@ impl LlamaModel {
                     &format!("{prefix}attn_output.weight"),
                 );
 
-                // Also try alternative naming conventions
-                for name in [
-                    format!("{prefix}attention.wq.weight"),
-                    format!("{prefix}q_proj.weight"),
-                ] {
-                    if weights.raw_tensors.contains_key(&name) {
-                        break;
-                    }
-                }
-
                 // FFN weights
                 apply_to_linear(
                     &mut attn_layer.feed_forward.w1,
@@ -775,15 +811,21 @@ impl LlamaModel {
             }
         }
 
-        // Apply to embedding and output if they're Linear layers
-        if let Some(ref mut emb) = self.token_embeddings {
-            let emb_name = self.config.embedding_name();
-            apply_to_linear(emb, emb_name);
-        }
+        // Embeddings are intentionally NOT wired: `embed()` does direct row
+        // lookups into the f32 weight vector (bypassing Linear::forward), so
+        // quant_data would be inert there. The output head goes through
+        // forward() — wire it.
         if let Some(ref mut out) = self.output {
             let out_name = self.config.output_name();
             apply_to_linear(out, out_name);
         }
+
+        tracing::info!(
+            wired,
+            skipped_unsupported,
+            skipped_bad_geometry,
+            "quantized GEMM wiring (F-10)"
+        );
 
         // Log how many layers got quantized
         let quant_count = self

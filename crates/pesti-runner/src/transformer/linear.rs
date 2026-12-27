@@ -280,13 +280,17 @@ impl Linear {
         let mut output = vec![0.0f32; m * n];
 
         // Fused dequantize+GEMM: for each output feature, dequantize weight row
-        // on-the-fly and compute dot product with input.
+        // on-the-fly and compute dot product with input. Output features are
+        // rayon-parallel (same pattern as forward_cpu_naive) — decode is m=1,
+        // so parallelism must live over `o`, not the batch dim. Each tile's
+        // dequant is independent; adjacent rows may share superblock reads
+        // (read-only sharing, no synchronization needed).
+        use rayon::prelude::*;
         for b in 0..m {
             let x_row = &x[b * k..(b + 1) * k];
-
-            // Process output features in parallel where possible
-            for o in 0..n {
-                let mut acc = 0.0f32;
+            let out_row = &mut output[b * n..(b + 1) * n];
+            out_row.par_iter_mut().enumerate().for_each(|(o, acc)| {
+                let mut dot = 0.0f32;
 
                 // Dequantize and accumulate in tiles to stay cache-friendly
                 let tile_size = 512;
@@ -312,12 +316,12 @@ impl Linear {
 
                     // Dot product for this tile
                     for (i, &w) in w_tile.iter().enumerate() {
-                        acc += x_row[tile_start + i] * w;
+                        dot += x_row[tile_start + i] * w;
                     }
                 }
 
-                output[b * n + o] = acc;
-            }
+                *acc = dot;
+            });
         }
 
         // Apply bias if present
@@ -332,7 +336,17 @@ impl Linear {
         output
     }
 
-    /// Dequantize a tile of weights from a specific row at a specific offset.
+    /// Dequantize a tile for output row `row`, elements `[start_elem,
+    /// start_elem + len)` of that row.
+    ///
+    /// Raw payloads are indexed in flat tensor space: GGUF stores 2-D weights
+    /// ne0-first, so the consumed layout is row-major `[out_features]
+    /// [in_features]` — the same `w[o*in + i]` indexing `forward_cpu` uses.
+    /// Row `o` therefore starts at flat element `o * in_features`. The tile
+    /// functions take whole-tensor bytes + a flat offset and handle superblock
+    /// coverage/slicing (rows may begin mid-superblock when `in_features %
+    /// block_elems != 0`, e.g. Qwen2.5-0.5B hidden=896). Short payloads fail
+    /// loudly (F-8) — no silent zero fallback.
     fn dequantize_weight_tile(
         &self,
         raw_bytes: &[u8],
@@ -341,56 +355,13 @@ impl Linear {
         start_elem: usize,
         len: usize,
     ) -> crate::error::Result<Vec<f32>> {
-        // Calculate byte offset for this row and element position
-        let bytes_per_elem = match dtype {
-            QuantDtype::Q4_0 => 18.0 / 32.0, // 18 bytes per 32 elements
-            QuantDtype::Q4_1 => 20.0 / 32.0,
-            QuantDtype::Q8_0 => 34.0 / 32.0,
-            QuantDtype::Q4_K => 28.0 / 16.0, // 28 bytes per 16 elements
-            QuantDtype::Q5_K => 36.0 / 16.0,
-            QuantDtype::Q6_K => 42.0 / 16.0,
-        };
-
-        let row_bytes = (self.in_features as f32 * bytes_per_elem).ceil() as usize;
-        let row_offset = row * row_bytes;
-
-        if row_offset >= raw_bytes.len() {
-            return Ok(vec![0.0f32; len]);
-        }
-
-        // For block-quantized formats, we need to align to block boundaries
-        let block_size = match dtype {
-            QuantDtype::Q4_0 | QuantDtype::Q4_1 | QuantDtype::Q8_0 => 32,
-            QuantDtype::Q4_K | QuantDtype::Q5_K | QuantDtype::Q6_K => 16,
-        };
-
-        // Dequantize from block-aligned start
-        let aligned_start = (start_elem / block_size) * block_size;
-        let dequant_len = len + (start_elem - aligned_start);
-
-        let row_data = &raw_bytes[row_offset..(row_offset + row_bytes).min(raw_bytes.len())];
-
+        let flat_start = row * self.in_features + start_elem;
         match dtype {
-            QuantDtype::Q4_0 => {
-                tile_dequant::dequantize_q4_0_tile(row_data, aligned_start, dequant_len)
-                    .map(|v| v[start_elem - aligned_start..].to_vec())
-            }
-            QuantDtype::Q8_0 => {
-                tile_dequant::dequantize_q8_0_tile(row_data, aligned_start, dequant_len)
-                    .map(|v| v[start_elem - aligned_start..].to_vec())
-            }
-            QuantDtype::Q4_K => {
-                tile_dequant::dequantize_q4_k_tile(row_data, aligned_start, dequant_len)
-                    .map(|v| v[start_elem - aligned_start..].to_vec())
-            }
-            QuantDtype::Q5_K => {
-                tile_dequant::dequantize_q5_k_tile(row_data, aligned_start, dequant_len)
-                    .map(|v| v[start_elem - aligned_start..].to_vec())
-            }
-            QuantDtype::Q6_K => {
-                tile_dequant::dequantize_q6_k_tile(row_data, aligned_start, dequant_len)
-                    .map(|v| v[start_elem - aligned_start..].to_vec())
-            }
+            QuantDtype::Q4_0 => tile_dequant::dequantize_q4_0_tile(raw_bytes, flat_start, len),
+            QuantDtype::Q8_0 => tile_dequant::dequantize_q8_0_tile(raw_bytes, flat_start, len),
+            QuantDtype::Q4_K => tile_dequant::dequantize_q4_k_tile(raw_bytes, flat_start, len),
+            QuantDtype::Q5_K => tile_dequant::dequantize_q5_k_tile(raw_bytes, flat_start, len),
+            QuantDtype::Q6_K => tile_dequant::dequantize_q6_k_tile(raw_bytes, flat_start, len),
             QuantDtype::Q4_1 => Err(crate::error::RunnerError::Internal(
                 "Q4_1 not yet supported in quantized GEMM".into(),
             )),
