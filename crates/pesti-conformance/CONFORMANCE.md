@@ -171,13 +171,15 @@ false`) — the cuda build is the one with the loaded gun.
   builder's "WGMMA builder created" print is now harmless scaffolding: anything built through
   it errors on forward instead of emitting zeros.
 
-### Deferred: q4_K round-trip case
+### Deferred: q4_K round-trip case (resolved 2026-12-27 by F-10 fix)
 
-The planned `q4k_quantize` round-trip case (BitIdentical candidate) is deferred: no reusable
-dequantization oracle exists in the workspace (searched `crates/` for `dequant*q4k` /
-`q4k_dequant` / `dequantize_q4k` — none), and writing one inside the harness would duplicate
-the logic under test, violating the oracle rule ("an oracle must not share code with the
-backend under test"). Revisit when pesti-gguf exposes a q4_K dequant reference.
+The planned `q4k_quantize` round-trip case (BitIdentical candidate) was deferred on the
+premise that no reusable dequantization oracle existed in the workspace. That premise was
+stale even at registration time: `gguf_weight_loader::dequantize_tensor` implements the
+canonical superblock decoders and is empirically validated by FFI text agreement. The
+round-trip case now exists as `pesti-runner/tests/quant_tile_roundtrip.rs` (tile windows vs
+whole-tensor oracle on real GGUF bytes), alongside `tests/k_quant_golden.rs` (independent
+numpy transcription of vendored ggml-quants.c). See the F-10 entry for details.
 
 ### F-6 — the CUDA layer is device-0-only by construction (fixed 2026-12-27 — context-owning memory backend; verified on sm_89 + sm_120)
 
@@ -326,11 +328,18 @@ larger. `blk.0.ffn_down.weight` [8960×1536] Q6_K stored=11,289,600 → 0.8203 B
 (claimed 2.25 B/elem; canonical 176/256 = 0.6875). Q4_0 (18/32) and Q8_0 (34/32) in
 tile_dequant DO match ggml — only the K-family is fabricated.
 
-A second independent defect sits behind it: `transformer/linear.rs:336
-dequantize_weight_tile` assumes row-major `[out_features][in_features]` with row stride
-`in_features × bytes_per_elem`, but GGUF stores 2-D weights as `[in, out]` (e.g. ffn_gate
-[1536×8960] = hidden→intermediate). For non-square tensors the tile path reads wrong rows
-even with a correct block decoder.
+A second suspected defect — orientation — was investigated and **dismissed** (2026-12-27,
+same session): `transformer/linear.rs:336 dequantize_weight_tile` assumes row-major
+`[out_features][in_features]` with row stride `in_features × bytes_per_elem`. That is the
+correct contract. GGUF/ggml stores tensor dims ne0-first (ne0 = fastest-varying), so
+ffn_gate's header `[1536, 8960]` means "in=1536 varies fastest" — memory order is
+[out rows][in cols], exactly what `forward_cpu`'s `w[o*in + i]` indexing consumes and what
+the A/B benchmark proved empirically (non-square attn_k/ffn_gate tensors through the f32
+path produced llama.cpp-identical text). The tile row math was right; only the bpe values
+and block formulas were wrong. (Separate hygiene note: `model.rs:1822` comments "tensor_info
+gives shape as [out, in]" and reads `(out=shape[0], in=shape[1])` for non-Qwen2/3/Llama
+architectures — under ne0-first semantics that assignment looks swapped; latent, no test
+vehicle on this fleet, not fixed.)
 
 Why it was never caught:
 
@@ -338,7 +347,8 @@ Why it was never caught:
   no-op since at least `5c23c14`. Its comment claims "raw_tensors contains dequantized f32
   data" — **false when written and false now**: `gguf_weight_loader.rs:99-100` stores raw
   pre-dequantization bytes in `raw_tensors` (verified via `git show 5c23c14:...`). The
-  disable was a misdiagnosis; the real blockers are the fabricated layout + orientation.
+  disable was a misdiagnosis; the real blocker is the fabricated block layout (the
+  suspected orientation defect was investigated and dismissed — see above).
 - This register's own "Deferred: q4_K round-trip case" entry deferred the BitIdentical
   case because "no reusable dequantization oracle exists in the workspace" — also stale:
   `gguf_weight_loader::dequantize_tensor` (:159) IS a correct oracle (canonical block
@@ -358,13 +368,60 @@ greedy, Qwen2.5-Coder-1.5B Q4_K_M) measured native **3.40 tok/s decode vs FFI 25
   that was never probed against real data. The "28/28 layers verified" claim in older docs
   could only have held against synthetic bytes matching the fabricated layout.
 - Fix shape: (1) rewrite tile_dequant K-family decoders on the canonical superblock layout
-  — or delegate to `dequantize_tensor`, which already implements it; (2) fix orientation in
-  `dequantize_weight_tile` for `[in, out]` storage; (3) land the deferred q4_K round-trip
-  conformance case with `dequantize_tensor` as oracle (tile_dequant(raw) == loader
-  dequantization, element-wise, on real-file tensors); (4) only then re-enable
-  `apply_quantized_weights` and re-run the A/B benchmark — expected decode gain is bounded
-  by memory bandwidth (Q4_K ≈ 4.5 bits/weight vs f32's 32), not guaranteed to close the
-  full 7.6× gap, which also includes scalar attention and sequential prefill.
+  — or delegate to `dequantize_tensor`, which already implements it; (2) give tile entry
+  points flat tensor-offset semantics (whole-tensor bytes + flat element start) so rows
+  beginning mid-superblock (`in_features % 256 != 0`, e.g. Qwen2.5-0.5B hidden=896) decode
+  correctly — no orientation change needed, the `[out][in]` row math was already right;
+  (3) land the deferred q4_K round-trip conformance case with `dequantize_tensor` as oracle
+  (tile_dequant(raw) == loader dequantization, element-wise, on real-file tensors); (4) only
+  then re-enable `apply_quantized_weights` and re-run the A/B benchmark — expected decode gain
+  is bounded by memory bandwidth (Q4_K ≈ 4.5 bits/weight vs f32's 32), not guaranteed to
+  close the full 7.6× gap, which also includes scalar attention and sequential prefill.
+
+**Status: FIXED (2026-12-27, same session).** All four fix-shape steps landed:
+
+1. **Canonical decoders, single source of truth.** `gguf_weight_loader` exposes per-block
+   range decoders (`dequantize_q{4,5,6}_k_blocks(data, first_block, num_blocks)`); the
+   `tile_dequant` K-family tile functions delegate to them — no duplicated formulas. The
+   fabricated 28B/16-elem parsers are deleted. Legacy Q4_0/Q8_0 keep their (already
+   canonical) local 32-element decoders.
+2. **Flat tensor-offset tile semantics.** `dequantize_*_tile(data, start_idx, len)` takes
+   whole-tensor bytes + a flat element offset and decodes every block intersecting the
+   range, so rows beginning mid-superblock (`in_features % 256 != 0`) work. No orientation
+   change was needed — the `[out][in]` row math was already right (see dismissal above).
+   Short payloads fail loudly (F-8). `quantized_linear.rs` collateral fixed in the same
+   pass: Q5_K→Q4_K decoder mixup, silent zero-row fallback removed (`forward` now returns
+   `Result`), fabricated `row_bytes()` deleted.
+3. **Conformance gates landed.**
+   - `tests/k_quant_golden.rs` + `scripts/k_quant_golden.py`: golden vectors from an
+     independent numpy transcription of vendored ggml-quants.c. The gate earned its keep
+     immediately — it caught two transcription errors in the *generator* (stale pre-union
+     K4/K5 field order; a Q6_K chunk-overwrite that clobbered the first 128 outputs) before
+     any Rust code was questioned. Note for future transcribers: the vendored ggml puts
+     `d`/`dmin` FIRST in block_q4_K/block_q5_K (`GGML_COMMON_AGGR` union); Q6_K keeps
+     ql/qh/scales/d.
+   - `tests/quant_tile_roundtrip.rs`: tile windows == whole-tensor oracle on real GGUF
+     bytes — corpus 0.5B (mixed conversion: Q8_0/Q6_K) and 1.5B coder Q4_K_M (Q4_K/Q6_K);
+     mid-superblock row starts, boundary-crossing and tail windows. Skips when no model is
+     present (`PESTI_TILE_CONFORMANCE_MODEL` override).
+   - Three zero-data diagnostic examples built on the fabricated layout premise
+     (`quant_diag`, `quant_smoke`, `quant_fwd_test`) removed from `examples/`.
+4. **Wiring re-enabled + measured.** `apply_quantized_weights` now clones canonical raw
+   payloads into wired Linears (embeddings deliberately skipped — `embed()` bypasses
+   forward; geometry sanity-checked; unsupported dtypes warn and keep f32). A/B benchmark
+   (jambo, Qwen2.5-Coder-1.5B Q4_K_M, greedy, 64 tok): native decode **3.40 → 4.52 tok/s**
+   (+33%, reproducible across runs under load avg 12→78), prefill 4.0 → 5.1 tok/s, text
+   agreement with llama.cpp still exact over the full output. The first post-fix run
+   exposed that `forward_quantized_cpu` was single-threaded scalar — 0.24 tok/s, 14×
+   *slower* than f32; rayon row-parallelism (same pattern as `forward_cpu_naive`) recovered
+   and exceeded the f32 path.
+
+Remaining gaps to FFI (ratio ~0.11–0.12×; FFI numbers vary 25–41 tok/s with machine load,
+native decode is stable at 4.52): scalar dequantization (no SIMD fused kernel), scalar
+attention, sequential prefill — Phase 2 levers per PURE_RUST_INFERENCE.md. Phase 1's "no
+f32 weight storage" is still not fully met: the loader materializes f32 weights at load
+*and* raw bytes are now kept alongside; skipping f32 dequantization for wired tensors is
+the next structural step (also removes the ~50–160 s scalar load-time dequant under load).
 
 ### Audit notes (2026-12-27, crate-wide F-1-class sweep)
 
