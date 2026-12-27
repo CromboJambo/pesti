@@ -309,6 +309,63 @@ bypasses dispatch layers entirely, and no .safetensors models exist on jambo.
   beyond honest failure. Implementing the native generation loop over dispatch layers remains
   the productive resolution (and would unlock F-7's full-path confirmation).
 
+### F-10 — tile_dequant K-family dequantizers implement a fabricated block layout; quantized GEMM cannot decode real GGUF Q4_K/Q5_K/Q6_K (open)
+
+`pesti-runner/src/tile_dequant.rs:221 dequantize_q4_k_tile` parses 28-byte/16-element
+blocks `{d:f16, delta:f16, qs_low:u32, qs_high:u32, h0:f16, h1:f16}` with formula
+`delta*h[k]*(q-4)+d`, plus a "partial block" fallback that emits `d` for trailing
+elements. That layout exists in no GGUF file. Canonical ggml Q4_K (ggml-common.h) is a
+**144-byte superblock per 256 elements**: `{d:f16, dmin:f16, scales[12] (16×6-bit
+sub-block scales), qs[128] (256×4-bit values)}` — and real Q4_K has no partial blocks.
+
+Empirical proof from a real export (qwen2.5-coder-1.5b-instruct-q4_k_m.gguf, jambo,
+2026-12-27): `blk.0.attn_q.weight` [1536×1536] Q4_K stored=1,327,104 B → **0.5625 B/elem
+= 144/256** ✓ canonical; the fabricated layout would require 1.75 B/elem (28/16) — 3.1×
+larger. `blk.0.ffn_down.weight` [8960×1536] Q6_K stored=11,289,600 → 0.8203 B/elem =
+**210/256** ✓ canonical vs tile_dequant's claimed 2.625 B/elem (42/16). Q5_K same class
+(claimed 2.25 B/elem; canonical 176/256 = 0.6875). Q4_0 (18/32) and Q8_0 (34/32) in
+tile_dequant DO match ggml — only the K-family is fabricated.
+
+A second independent defect sits behind it: `transformer/linear.rs:336
+dequantize_weight_tile` assumes row-major `[out_features][in_features]` with row stride
+`in_features × bytes_per_elem`, but GGUF stores 2-D weights as `[in, out]` (e.g. ffn_gate
+[1536×8960] = hidden→intermediate). For non-square tensors the tile path reads wrong rows
+even with a correct block decoder.
+
+Why it was never caught:
+
+- The production wiring `transformer/model.rs:707 apply_quantized_weights` has been a
+  no-op since at least `5c23c14`. Its comment claims "raw_tensors contains dequantized f32
+  data" — **false when written and false now**: `gguf_weight_loader.rs:99-100` stores raw
+  pre-dequantization bytes in `raw_tensors` (verified via `git show 5c23c14:...`). The
+  disable was a misdiagnosis; the real blockers are the fabricated layout + orientation.
+- This register's own "Deferred: q4_K round-trip case" entry deferred the BitIdentical
+  case because "no reusable dequantization oracle exists in the workspace" — also stale:
+  `gguf_weight_loader::dequantize_tensor` (:159) IS a correct oracle (canonical block
+  sizes Q4_K=144/256, Q5_K=176/256, Q6_K=210/256 per ggml-common.h static_asserts), and
+  it is what the working f32 path uses. The deferral masked the finding.
+- No test anywhere exercises `set_quantized_data` / `forward_quantized_cpu` against real
+  GGUF bytes (grep 2026-12-27: zero references outside linear.rs itself).
+
+Impact: PURE_RUST_INFERENCE.md Phase 1 ("no f32 weight storage for quantized models") is
+NOT met — every native-path run on a real Q4_K_M model dequantizes to f32 at load. The
+native-vs-FFI A/B benchmark (`examples/benchmark_native_vs_ffi.rs`, 2026-12-27, jambo CPU,
+greedy, Qwen2.5-Coder-1.5B Q4_K_M) measured native **3.40 tok/s decode vs FFI 25.72
+(0.132×)** on f32 weights, with text agreement to llama.cpp over the full 64-token output
+(numerics fine; bandwidth is the gap).
+
+- Honesty class: same as F-4/F-5 — a capability claimed ("quantized GEMM wired, verified")
+  that was never probed against real data. The "28/28 layers verified" claim in older docs
+  could only have held against synthetic bytes matching the fabricated layout.
+- Fix shape: (1) rewrite tile_dequant K-family decoders on the canonical superblock layout
+  — or delegate to `dequantize_tensor`, which already implements it; (2) fix orientation in
+  `dequantize_weight_tile` for `[in, out]` storage; (3) land the deferred q4_K round-trip
+  conformance case with `dequantize_tensor` as oracle (tile_dequant(raw) == loader
+  dequantization, element-wise, on real-file tensors); (4) only then re-enable
+  `apply_quantized_weights` and re-run the A/B benchmark — expected decode gain is bounded
+  by memory bandwidth (Q4_K ≈ 4.5 bits/weight vs f32's 32), not guaranteed to close the
+  full 7.6× gap, which also includes scalar attention and sequential prefill.
+
 ### Audit notes (2026-12-27, crate-wide F-1-class sweep)
 
 Zero live F-1 bugs in compiled code. Also found, not registered (hygiene, no conformance
