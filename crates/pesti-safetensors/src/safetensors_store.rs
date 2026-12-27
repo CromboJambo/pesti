@@ -349,16 +349,48 @@ mod tests {
     }
 
     /// Helper: create an empty safetensors file using the crate's serialize function.
+    ///
+    /// NOTE: metadata must be `None`, not `Some(empty map)`. safetensors 0.7.0's
+    /// `serialize` has a serde-flatten edge case: with zero tensors AND
+    /// `Some(metadata)` it emits a corrupt header (`{},"__metadata__":{}}` —
+    /// the empty flattened tensor map leaks unwrapped), which the official
+    /// parser rejects with "trailing characters". Regression test:
+    /// `test_serialize_empty_tensors_metadata_quirk`.
     fn make_empty_safetensors_file(dir: &tempfile::TempDir, name: &str) -> std::path::PathBuf {
         let path = dir.path().join(name);
-        let meta = std::collections::HashMap::new();
-        let buf = safetensors::serialize(
-            Vec::<(&str, safetensors::tensor::TensorView)>::new(),
-            Some(meta),
-        )
-        .unwrap();
+        let buf =
+            safetensors::serialize(Vec::<(&str, safetensors::tensor::TensorView)>::new(), None)
+                .unwrap();
         std::fs::write(&path, buf).unwrap();
         path
+    }
+
+    /// Pins the safetensors 0.7.0 serialization quirk: an empty tensor map
+    /// combined with `Some(metadata)` produces a header the official parser
+    /// rejects; `None` metadata produces a valid empty file. If this ever
+    /// changes (upstream fix), the `make_empty_safetensors_file` helper can
+    /// go back to passing metadata.
+    #[test]
+    fn test_serialize_empty_tensors_metadata_quirk() {
+        let empty: Vec<(&str, safetensors::tensor::TensorView)> = Vec::new();
+
+        // The corrupt combination: zero tensors + Some(empty metadata).
+        let corrupt = safetensors::serialize(
+            empty.iter().cloned(),
+            Some(std::collections::HashMap::new()),
+        )
+        .unwrap();
+        assert!(
+            safetensors::SafeTensors::deserialize(&corrupt).is_err(),
+            "safetensors 0.7.0 empty-tensors + Some(metadata) unexpectedly parses; \
+             upstream may have fixed the flatten bug — revisit make_empty_safetensors_file"
+        );
+
+        // The valid combination: zero tensors + None metadata.
+        let valid = safetensors::serialize(empty, None).unwrap();
+        let handle = safetensors::SafeTensors::deserialize(&valid)
+            .expect("empty tensors + None metadata must produce a parseable file");
+        assert_eq!(handle.tensors().len(), 0);
     }
 
     #[test]
@@ -608,7 +640,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "empty safetensors file format is non-trivial to construct"]
     fn test_parse_weights_empty_tensors() {
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("safetensors.db");
@@ -617,12 +648,21 @@ mod tests {
         let store = SafetensorsStore::new(&conn);
         store.init().unwrap();
 
-        let model_path = dir.path().join("empty.safetensors");
+        let model_path = make_empty_safetensors_file(&dir, "empty.safetensors");
         let result = store.parse_weights(model_path.to_str().unwrap(), "empty-model", "test-repo");
-        assert!(result.is_ok());
+        assert!(
+            result.is_ok(),
+            "parse_weights on empty file failed: {:?}",
+            result.err()
+        );
 
-        let (_, tensors) = result.unwrap();
+        let (weight_id, tensors) = result.unwrap();
+        assert!(!weight_id.is_empty());
         assert_eq!(tensors.len(), 0);
+
+        // The weight row is still recorded (count 0), queryable via the store.
+        let queried = store.query_tensors(&weight_id).unwrap();
+        assert!(queried.is_empty());
     }
 
     #[test]
