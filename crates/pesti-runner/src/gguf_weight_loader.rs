@@ -509,6 +509,65 @@ fn dequantize_q3_k(data: &[u8], element_count: usize) -> Result<Vec<f32>> {
     Ok(result)
 }
 
+/// Dequantize one Q4_K superblock (144 B → up to 256 f32) at byte offset `base`.
+/// `limit` caps emitted elements (trailing partial blocks in malformed tensors).
+/// Canonical ggml layout, cross-checked against vendored ggml-quants.c
+/// `dequantize_row_q4_K` (llama-cpp-sys-2 0.1.161). Single source of truth for
+/// Q4_K decoding — F-10.
+fn q4_k_dequant_block(data: &[u8], base: usize, limit: usize, out: &mut Vec<f32>) {
+    let d = f16_to_f32(&data[base..base + 2]);
+    let dmin = f16_to_f32(&data[base + 2..base + 4]);
+    let scales = &data[base + 4..base + 16];
+    let qs = &data[base + 16..base + 144];
+    for chunk in 0..4 {
+        let qs_base = chunk * 32;
+        let (sc1, m1) = get_scale_min_k4(chunk * 2, scales);
+        let d1 = d * sc1 as f32;
+        let m1 = dmin * m1 as f32;
+        let (sc2, m2) = get_scale_min_k4(chunk * 2 + 1, scales);
+        let d2 = d * sc2 as f32;
+        let m2 = dmin * m2 as f32;
+        for l in 0..32 {
+            if chunk * 64 + l < limit {
+                out.push(d1 * (qs[qs_base + l] & 0x0F) as f32 - m1);
+            }
+        }
+        for l in 0..32 {
+            if chunk * 64 + 32 + l < limit {
+                out.push(d2 * (qs[qs_base + l] >> 4) as f32 - m2);
+            }
+        }
+    }
+}
+
+/// Dequantize blocks [`first_block`, `first_block + num_blocks`) of a Q4_K
+/// tensor's raw bytes. Canonical ggml layout: 144 B per 256-element block.
+///
+/// Tile-level access for fused dequant+GEMM (`tile_dequant`); the load-time
+/// whole-tensor dequantizer below shares the same block decoder.
+pub fn dequantize_q4_k_blocks(
+    data: &[u8],
+    first_block: usize,
+    num_blocks: usize,
+) -> Result<Vec<f32>> {
+    const BLOCK: usize = 144;
+    let needed = (first_block + num_blocks) * BLOCK;
+    if data.len() < needed {
+        return Err(RunnerError::Gguf(pesti_gguf::GgufError::Io(format!(
+            "Q4K block range too small: have {} bytes, need {} for blocks {}..{}",
+            data.len(),
+            needed,
+            first_block,
+            first_block + num_blocks
+        ))));
+    }
+    let mut out = Vec::with_capacity(num_blocks * 256);
+    for b in first_block..first_block + num_blocks {
+        q4_k_dequant_block(data, b * BLOCK, 256, &mut out);
+    }
+    Ok(out)
+}
+
 pub fn dequantize_q4_k(data: &[u8], element_count: usize) -> Result<Vec<f32>> {
     // block_q4_K (144 B / 256 elem):
     //   [0..2)    d (f16)
@@ -528,40 +587,71 @@ pub fn dequantize_q4_k(data: &[u8], element_count: usize) -> Result<Vec<f32>> {
         ))));
     }
 
-    let dequant_block = |base: usize, limit: usize, out: &mut Vec<f32>| {
-        let d = f16_to_f32(&data[base..base + 2]);
-        let dmin = f16_to_f32(&data[base + 2..base + 4]);
-        let scales = &data[base + 4..base + 16];
-        let qs = &data[base + 16..base + 144];
-        for chunk in 0..4 {
-            let qs_base = chunk * 32;
-            let (sc1, m1) = get_scale_min_k4(chunk * 2, scales);
-            let d1 = d * sc1 as f32;
-            let m1 = dmin * m1 as f32;
-            let (sc2, m2) = get_scale_min_k4(chunk * 2 + 1, scales);
-            let d2 = d * sc2 as f32;
-            let m2 = dmin * m2 as f32;
-            for l in 0..32 {
-                if chunk * 64 + l < limit {
-                    out.push(d1 * (qs[qs_base + l] & 0x0F) as f32 - m1);
-                }
-            }
-            for l in 0..32 {
-                if chunk * 64 + 32 + l < limit {
-                    out.push(d2 * (qs[qs_base + l] >> 4) as f32 - m2);
-                }
-            }
-        }
-    };
-
     let mut result = Vec::with_capacity(element_count);
     for b in 0..num_blocks {
-        dequant_block(b * BLOCK, ELEM, &mut result);
+        q4_k_dequant_block(data, b * BLOCK, ELEM, &mut result);
     }
     if remaining > 0 {
-        dequant_block(num_blocks * BLOCK, remaining, &mut result);
+        q4_k_dequant_block(data, num_blocks * BLOCK, remaining, &mut result);
     }
     Ok(result)
+}
+
+/// Dequantize one Q5_K superblock (176 B → up to 256 f32) at byte offset `base`.
+fn q5_k_dequant_block(data: &[u8], base: usize, limit: usize, out: &mut Vec<f32>) {
+    let d = f16_to_f32(&data[base..base + 2]);
+    let dmin = f16_to_f32(&data[base + 2..base + 4]);
+    let scales = &data[base + 4..base + 16];
+    let qh = &data[base + 16..base + 48];
+    let qs = &data[base + 48..base + 176];
+    for chunk in 0..4 {
+        let qs_base = chunk * 32;
+        let (sc1, m1) = get_scale_min_k4(chunk * 2, scales);
+        let d1 = d * sc1 as f32;
+        let m1 = dmin * m1 as f32;
+        let (sc2, m2) = get_scale_min_k4(chunk * 2 + 1, scales);
+        let d2 = d * sc2 as f32;
+        let m2 = dmin * m2 as f32;
+        let u1 = 1u8 << (chunk * 2);
+        let u2 = 2u8 << (chunk * 2);
+        for l in 0..32 {
+            if chunk * 64 + l < limit {
+                let q1 = (qs[qs_base + l] & 0x0F) + if qh[l] & u1 != 0 { 16 } else { 0 };
+                out.push(d1 * q1 as f32 - m1);
+            }
+        }
+        for l in 0..32 {
+            if chunk * 64 + 32 + l < limit {
+                let q2 = (qs[qs_base + l] >> 4) + if qh[l] & u2 != 0 { 16 } else { 0 };
+                out.push(d2 * q2 as f32 - m2);
+            }
+        }
+    }
+}
+
+/// Dequantize blocks [`first_block`, `first_block + num_blocks`) of a Q5_K
+/// tensor's raw bytes. Canonical ggml layout: 176 B per 256-element block.
+pub fn dequantize_q5_k_blocks(
+    data: &[u8],
+    first_block: usize,
+    num_blocks: usize,
+) -> Result<Vec<f32>> {
+    const BLOCK: usize = 176;
+    let needed = (first_block + num_blocks) * BLOCK;
+    if data.len() < needed {
+        return Err(RunnerError::Gguf(pesti_gguf::GgufError::Io(format!(
+            "Q5K block range too small: have {} bytes, need {} for blocks {}..{}",
+            data.len(),
+            needed,
+            first_block,
+            first_block + num_blocks
+        ))));
+    }
+    let mut out = Vec::with_capacity(num_blocks * 256);
+    for b in first_block..first_block + num_blocks {
+        q5_k_dequant_block(data, b * BLOCK, 256, &mut out);
+    }
+    Ok(out)
 }
 
 fn dequantize_q5_k(data: &[u8], element_count: usize) -> Result<Vec<f32>> {
@@ -584,45 +674,85 @@ fn dequantize_q5_k(data: &[u8], element_count: usize) -> Result<Vec<f32>> {
         ))));
     }
 
-    let dequant_block = |base: usize, limit: usize, out: &mut Vec<f32>| {
-        let d = f16_to_f32(&data[base..base + 2]);
-        let dmin = f16_to_f32(&data[base + 2..base + 4]);
-        let scales = &data[base + 4..base + 16];
-        let qh = &data[base + 16..base + 48];
-        let qs = &data[base + 48..base + 176];
-        for chunk in 0..4 {
-            let qs_base = chunk * 32;
-            let (sc1, m1) = get_scale_min_k4(chunk * 2, scales);
-            let d1 = d * sc1 as f32;
-            let m1 = dmin * m1 as f32;
-            let (sc2, m2) = get_scale_min_k4(chunk * 2 + 1, scales);
-            let d2 = d * sc2 as f32;
-            let m2 = dmin * m2 as f32;
-            let u1 = 1u8 << (chunk * 2);
-            let u2 = 2u8 << (chunk * 2);
-            for l in 0..32 {
-                if chunk * 64 + l < limit {
-                    let q1 = (qs[qs_base + l] & 0x0F) + if qh[l] & u1 != 0 { 16 } else { 0 };
-                    out.push(d1 * q1 as f32 - m1);
-                }
-            }
-            for l in 0..32 {
-                if chunk * 64 + 32 + l < limit {
-                    let q2 = (qs[qs_base + l] >> 4) + if qh[l] & u2 != 0 { 16 } else { 0 };
-                    out.push(d2 * q2 as f32 - m2);
-                }
-            }
-        }
-    };
-
     let mut result = Vec::with_capacity(element_count);
     for b in 0..num_blocks {
-        dequant_block(b * BLOCK, ELEM, &mut result);
+        q5_k_dequant_block(data, b * BLOCK, ELEM, &mut result);
     }
     if remaining > 0 {
-        dequant_block(num_blocks * BLOCK, remaining, &mut result);
+        q5_k_dequant_block(data, num_blocks * BLOCK, remaining, &mut result);
     }
     Ok(result)
+}
+
+/// Dequantize one Q6_K superblock (210 B → up to 256 f32) at byte offset `base`.
+fn q6_k_dequant_block(data: &[u8], base: usize, limit: usize, out: &mut Vec<f32>) {
+    let d = f16_to_f32(&data[base + 208..base + 210]);
+    let ql = &data[base..base + 128];
+    let qh = &data[base + 128..base + 192];
+    // scales are int8_t in ggml (block_q6_K.scales) — sign matters for
+    // bytes >= 128. Reading them as u8 mis-decodes ~half the groups.
+    let scales = &data[base + 192..base + 208];
+    for chunk in 0..2 {
+        let ql_base = chunk * 64;
+        let qh_base = chunk * 32;
+        let sc_base = chunk * 8;
+        let chunk_start = chunk * 128;
+        // ggml writes y[l], y[l+32], y[l+64], y[l+96] per l — i.e. each
+        // 128-elem chunk is laid out as q1[0..32], q2[0..32], q3[0..32],
+        // q4[0..32]. Fill a buffer by index, then emit in order (the old
+        // code pushed q1,q2,q3,q4 per l, scrambling element order).
+        let mut buf = [0.0f32; 128];
+        for l in 0..32 {
+            let is = l / 16;
+            let q1 = ((ql[ql_base + l] & 0x0F) | ((qh[qh_base + l] & 0x03) << 4)) as i8 - 32;
+            let q2 =
+                ((ql[ql_base + l + 32] & 0x0F) | (((qh[qh_base + l] >> 2) & 0x03) << 4)) as i8 - 32;
+            let q3 = ((ql[ql_base + l] >> 4) | (((qh[qh_base + l] >> 4) & 0x03) << 4)) as i8 - 32;
+            let q4 =
+                ((ql[ql_base + l + 32] >> 4) | (((qh[qh_base + l] >> 6) & 0x03) << 4)) as i8 - 32;
+            let s0 = scales[sc_base + is] as i8 as f32;
+            let s2 = scales[sc_base + is + 2] as i8 as f32;
+            let s4 = scales[sc_base + is + 4] as i8 as f32;
+            let s6 = scales[sc_base + is + 6] as i8 as f32;
+            buf[l] = d * s0 * q1 as f32;
+            buf[l + 32] = d * s2 * q2 as f32;
+            buf[l + 64] = d * s4 * q3 as f32;
+            buf[l + 96] = d * s6 * q4 as f32;
+        }
+        let take = if limit > chunk_start {
+            (limit - chunk_start).min(128)
+        } else {
+            0
+        };
+        for v in buf.iter().take(take) {
+            out.push(*v);
+        }
+    }
+}
+
+/// Dequantize blocks [`first_block`, `first_block + num_blocks`) of a Q6_K
+/// tensor's raw bytes. Canonical ggml layout: 210 B per 256-element block.
+pub fn dequantize_q6_k_blocks(
+    data: &[u8],
+    first_block: usize,
+    num_blocks: usize,
+) -> Result<Vec<f32>> {
+    const BLOCK: usize = 210;
+    let needed = (first_block + num_blocks) * BLOCK;
+    if data.len() < needed {
+        return Err(RunnerError::Gguf(pesti_gguf::GgufError::Io(format!(
+            "Q6K block range too small: have {} bytes, need {} for blocks {}..{}",
+            data.len(),
+            needed,
+            first_block,
+            first_block + num_blocks
+        ))));
+    }
+    let mut out = Vec::with_capacity(num_blocks * 256);
+    for b in first_block..first_block + num_blocks {
+        q6_k_dequant_block(data, b * BLOCK, 256, &mut out);
+    }
+    Ok(out)
 }
 
 fn dequantize_q6_k(data: &[u8], element_count: usize) -> Result<Vec<f32>> {
@@ -644,60 +774,12 @@ fn dequantize_q6_k(data: &[u8], element_count: usize) -> Result<Vec<f32>> {
         ))));
     }
 
-    let dequant_block = |base: usize, limit: usize, out: &mut Vec<f32>| {
-        let d = f16_to_f32(&data[base + 208..base + 210]);
-        let ql = &data[base..base + 128];
-        let qh = &data[base + 128..base + 192];
-        // scales are int8_t in ggml (block_q6_K.scales) — sign matters for
-        // bytes >= 128. Reading them as u8 mis-decodes ~half the groups.
-        let scales = &data[base + 192..base + 208];
-        for chunk in 0..2 {
-            let ql_base = chunk * 64;
-            let qh_base = chunk * 32;
-            let sc_base = chunk * 8;
-            let chunk_start = chunk * 128;
-            // ggml writes y[l], y[l+32], y[l+64], y[l+96] per l — i.e. each
-            // 128-elem chunk is laid out as q1[0..32], q2[0..32], q3[0..32],
-            // q4[0..32]. Fill a buffer by index, then emit in order (the old
-            // code pushed q1,q2,q3,q4 per l, scrambling element order).
-            let mut buf = [0.0f32; 128];
-            for l in 0..32 {
-                let is = l / 16;
-                let q1 = ((ql[ql_base + l] & 0x0F) | ((qh[qh_base + l] & 0x03) << 4)) as i8 - 32;
-                let q2 = ((ql[ql_base + l + 32] & 0x0F) | (((qh[qh_base + l] >> 2) & 0x03) << 4))
-                    as i8
-                    - 32;
-                let q3 =
-                    ((ql[ql_base + l] >> 4) | (((qh[qh_base + l] >> 4) & 0x03) << 4)) as i8 - 32;
-                let q4 = ((ql[ql_base + l + 32] >> 4) | (((qh[qh_base + l] >> 6) & 0x03) << 4))
-                    as i8
-                    - 32;
-                let s0 = scales[sc_base + is] as i8 as f32;
-                let s2 = scales[sc_base + is + 2] as i8 as f32;
-                let s4 = scales[sc_base + is + 4] as i8 as f32;
-                let s6 = scales[sc_base + is + 6] as i8 as f32;
-                buf[l] = d * s0 * q1 as f32;
-                buf[l + 32] = d * s2 * q2 as f32;
-                buf[l + 64] = d * s4 * q3 as f32;
-                buf[l + 96] = d * s6 * q4 as f32;
-            }
-            let take = if limit > chunk_start {
-                (limit - chunk_start).min(128)
-            } else {
-                0
-            };
-            for v in buf.iter().take(take) {
-                out.push(*v);
-            }
-        }
-    };
-
     let mut result = Vec::with_capacity(element_count);
     for b in 0..num_blocks {
-        dequant_block(b * BLOCK, ELEM, &mut result);
+        q6_k_dequant_block(data, b * BLOCK, ELEM, &mut result);
     }
     if remaining > 0 {
-        dequant_block(num_blocks * BLOCK, remaining, &mut result);
+        q6_k_dequant_block(data, num_blocks * BLOCK, remaining, &mut result);
     }
     Ok(result)
 }
