@@ -39,30 +39,32 @@ Exploitation requires an attacker to supply a maliciously crafted zip file that 
 
 ## Resolution Path
 
-Two options, in priority order:
+**Corrected 2026-12-26 during ADR-019-A1 execution**: bumping candle-core to 0.11.1 does NOT clear these alerts. `mistralrs-core 0.8.1` (the latest published release) pins candle-nn/candle-core to 0.10.x, so zip 7.4.0 remains in the dependency graph via:
 
-### Option A: Toolchain Bump (Preferred)
-Update rust-toolchain.toml from 1.97.1 → 1.100+ and upgrade candle-core to 0.11.1.
+```
+pesti-runner → mistralrs-core 0.8.1 → candle-nn 0.10.x → candle-core 0.10.2 → zip 7.4.0
+```
 
-**Prerequisites**:
-- Verify all workspace crates build/test under 1.100+
-- Check for other MSRV conflicts in the dependency tree
-- Update ADR-019 with rationale and migration plan
+A direct candle bump to 0.11.1 would add a *second* candle version to the tree (verified: both coexist in `cargo tree`) while the vulnerable branch survives — zero security gain, added complexity. The alerts are blocked on mistralrs, not on pesti's manifests or the toolchain.
 
-**Effort**: Medium (1–2 days including validation)  
-**Risk**: Low (candle-core 0.10→0.11 is semver-compatible; CUDA bridge unchanged)
+### Option A: Track mistralrs-core (primary path)
+Watch for a mistralrs-core release that migrates to candle 0.11+ (which carries `zip ^9.1.3`). When it lands: bump mistralrs + candle stack together, and bump the toolchain to ≥1.100 in the same change (candle 0.11's tree requires smallvec 2.x → rustc 1.100+; ADR-019-A1 covers the toolchain mechanics).
 
-### Option B: Wait for Backport
-Monitor candle-core for a 0.10.x patch release that backports the zip 9.x fix without pulling smallvec 2.x.
+**Effort**: Low when unblocked (dependency bumps)  
+**Timeline**: Unknown — depends on upstream mistralrs release cadence
 
-**Likelihood**: Low. candle-core follows semver strictly; backporting a major dependency bump to a minor version is unlikely unless there's strong user demand.
+### Option B: Architectural — drop or replace mistralrs-core
+pesti-runner's GPU path is cudarc-based; mistralrs serves a narrower role. Removing or replacing it would eliminate the candle 0.10 branch entirely and unblock the zip fix immediately.
 
-**Effort**: Zero (passive monitoring)  
-**Risk**: Medium (vulnerabilities remain unpatched indefinitely)
+**Effort**: High (architectural decision + migration work)  
+**Status**: Separate project question, not a security-fix task
+
+### Option C: Fork/vendor mistralrs with candle pinned to 0.11
+Rejected per ADR-019 vendoring stance: permanent divergence from upstream for a transitive dependency patch; the riod/guard vendoring pattern exists for API-surface pins, not this.
 
 ## Recommendation
 
-**Pursue Option A** when the next scheduled toolchain review occurs. The critical RCE warrants resolution before any production deployment where pesti processes untrusted model files. For current fleet usage (trusted internal models only), the risk is acceptable short-term.
+**Option A (track mistralrs)** as the primary path; interim risk posture stands as assessed above. Option B is worth an architectural conversation if pesti's mistralrs usage stays narrow — it would dissolve this class of problem (transitive candle/zip vulns via a stalled upstream) permanently.
 
 ## References
 
