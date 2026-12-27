@@ -31,7 +31,6 @@ use crate::llama::{GenerationResult, LlamaRunner, SamplingConfig, StreamingResul
 use crate::model_manager::{ModelManager, ModelSpec, PreloadConfig, PreloadStats};
 use crate::registry::{DiscoveredModel, ModelDiscovery, ModelEntry, ModelFormat, Registry};
 use rand::SeedableRng;
-use rand::rngs::StdRng;
 
 /// Configuration for the Runtime.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -433,6 +432,11 @@ impl Runtime {
     ///
     /// This uses the transformer-based inference engine, not llama.cpp.
     /// The prompt must be tokenized first using the model's tokenizer.
+    ///
+    /// **Not implemented** — always returns an error (conformance register F-9:
+    /// this was a silent-empty stub returning `Ok(vec![])` while ignoring all
+    /// inputs). Implementing the native generation loop over dispatch layers
+    /// would also make F-7's full-path confirmation exercisable.
     pub fn generate_rust(
         &self,
         _prompt_tokens: &[u32],
@@ -443,7 +447,9 @@ impl Runtime {
             .runner
             .try_read()
             .map_err(|e| crate::error::RunnerError::Internal(format!("RWLock poisoned: {}", e)))?;
-        let RunnerBackend::RustModel(model) = model.as_ref().ok_or_else(|| {
+        // Backend checks kept for diagnostics: they tell the caller what they
+        // loaded before the not-implemented error fires.
+        let RunnerBackend::RustModel(_model) = model.as_ref().ok_or_else(|| {
             crate::error::RunnerError::Internal(
                 "No SafeTensors model loaded. Call load_model() with a .safetensors file."
                     .to_string(),
@@ -456,42 +462,15 @@ impl Runtime {
             ));
         };
 
-        #[cfg(feature = "cuda")]
-        let _sampling_config = crate::transformer::SamplingConfig {
-            temperature: 0.7,
-            top_k: 50,
-            top_p: 0.95,
-            seed: Some(42),
-        };
-        #[cfg(not(feature = "cuda"))]
-        let _sampling_config = crate::transformer::SamplingConfig {
-            temperature: 0.7,
-            top_k: 50,
-            top_p: 0.95,
-            seed: Some(42),
-        };
-        let _rng = StdRng::seed_from_u64(42);
-
-        // Stub - actual implementation only exists with CUDA
-        let _model = model;
-        let generated: Vec<u32> = vec![];
-
-        // Update access count
-        if let Some(state) = self
-            .current_model
-            .try_read()
-            .ok()
-            .and_then(|s| s.as_ref().cloned())
-        {
-            let name = state.name.clone();
-            let duration = std::time::Duration::from_millis(1); // rough estimate
-            tokio::task::block_in_place(|| {
-                let rt = tokio::runtime::Handle::current();
-                rt.block_on(self.model_manager.record_access(&name, duration));
-            });
-        }
-
-        Ok(generated)
+        // F-9: fail loudly instead of returning Ok(vec![]) — a silent-empty
+        // success is indistinguishable from "generated nothing" and gave
+        // callers no signal anything was missing.
+        Err(crate::error::RunnerError::Internal(
+            "generate_rust is not implemented: the native generation loop over \
+             dispatch layers does not exist yet (conformance register F-9). \
+             For GGUF models use generate()/generate_streaming() (llama.cpp path)."
+                .to_string(),
+        ))
     }
 
     /// Run streaming inference on the loaded model.
@@ -513,7 +492,8 @@ impl Runtime {
             .map_err(|e| crate::error::RunnerError::Internal(format!("RWLock poisoned: {}", e)))?;
         let Some(RunnerBackend::Llama(runner)) = runner.as_ref() else {
             return Err(crate::error::RunnerError::Internal(
-                "Streaming requires a GGUF model. Use generate_rust() for SafeTensors models."
+                "Streaming requires a GGUF model; the native SafeTensors path is not \
+                 implemented (conformance register F-9)."
                     .to_string(),
             ));
         };

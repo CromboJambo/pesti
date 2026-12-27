@@ -11,9 +11,9 @@ declared bound — results.
 Status: harness lives in `src/differential.rs`, enforced by `cargo run --bin conformance --
 kernels` and gated in CI (`.github/workflows/conformance.yml` — runs on push to main, the
 branch this repo actually pushes to). Nine findings have been registered during development
-(F-1 … F-9); F-1, F-2, F-3, F-4, F-5, F-7 (routing-level) and F-8 are resolved — the register
-below is kept as the audit trail. Open: F-6 (device-ordinal limitation), F-9 (silent-empty
-generation stub). A crate-wide F-1-class audit on 2026-12-27 found zero live instances in
+(F-1 … F-9); eight are resolved — F-1, F-2, F-3, F-4, F-5, F-7 (routing-level), F-8 and F-9 —
+and the register below is kept as the audit trail. Open: F-6 (device-ordinal limitation), the
+only remaining item. A crate-wide F-1-class audit on 2026-12-27 found zero live instances in
 compiled code.
 
 ## Guarantee tiers
@@ -259,7 +259,7 @@ honesty class as F-4/F-5/F-6: silent wrong output until someone trusts it.
   larger refactor, noted as such. Class sweep: `Err(_) => continue` occurs exactly once
   crate-wide in pesti-runner — this site closed the class. Happy path untouched.
 
-### F-9 — Runtime::generate_rust is a silent-empty stub; streaming errors point users at it (open)
+### F-9 — Runtime::generate_rust is a silent-empty stub; streaming errors point users at it (fixed 2026-12-27 — Err flip)
 
 `pesti-runner/src/runtime.rs:436-495`: `generate_rust` ignores all inputs
 (`_prompt_tokens`, `_max_tokens`, `_temp`) and unconditionally returns
@@ -280,6 +280,13 @@ bypasses dispatch layers entirely, and no .safetensors models exist on jambo.
   implemented"))` (one line, zero production impact given no callers), or implement
   the native generation loop over dispatch layers — which would also make F-7's
   full-path confirmation exercisable.
+- Fixed 2026-12-27 (Err-flip option): `generate_rust` now returns
+  `Err(RunnerError::Internal(...not implemented...))` after the backend-diagnostic checks
+  (which still tell callers what they loaded); the silent-empty stub body, dead sampling
+  scaffolding, and access-count update are removed. `generate_streaming`'s SafeTensors error
+  message no longer directs users to the stub. Zero production callers — no behavioral impact
+  beyond honest failure. Implementing the native generation loop over dispatch layers remains
+  the productive resolution (and would unlock F-7's full-path confirmation).
 
 ### Audit notes (2026-12-27, crate-wide F-1-class sweep)
 
