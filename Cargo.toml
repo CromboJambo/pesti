@@ -63,6 +63,9 @@ encoding_rs = "0.8"
 # GPU when pesti-runner's `cuda` feature is active — otherwise Device::new_cuda
 # fails ("not been built with cuda support") and every bridged matmul silently
 # falls back to CPU.
+# NOTE (2026-12-26): candle-core 0.11.x pulls zip 9.1.3+ (fixes 5 Dependabot alerts incl. critical RCE),
+# but also requires smallvec 2.x → rustc 1.100+, conflicting with ADR-019's 1.97.1 pin. Staying on 0.10.2
+# until either (a) toolchain bump is approved, or (b) candle-core backports the zip fix to 0.10.x.
 candle-core = { version = "0.10.2", package = "candle-core", features = ["cuda"] }
 candle-nn = { version = "0.10.2" }
 candle-transformers = { version = "0.10.2" }
