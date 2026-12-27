@@ -101,7 +101,15 @@ impl SoftmaxKernel for CudaSoftmaxKernel {
     }
 
     fn is_available(&self) -> bool {
-        true // Assume available if kernel is compiled in
+        // F-4: honest availability. No GPU computation exists — softmax_cuda
+        // falls back to the CPU oracle (cudarc transfer API drift), so this
+        // backend must not claim GPU acceleration it does not provide. Flip to
+        // a real device probe when ptx/softmax.ptx is wired into an actual
+        // kernel; until then dispatch should select CpuSoftmaxKernel for
+        // truthful labeling. forward() still returns correct values via the
+        // CPU fallback — the dishonesty was the availability claim, not the
+        // numbers.
+        false
     }
 
     fn name(&self) -> &'static str {

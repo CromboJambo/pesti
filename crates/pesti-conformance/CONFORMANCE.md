@@ -11,10 +11,10 @@ declared bound — results.
 Status: harness lives in `src/differential.rs`, enforced by `cargo run --bin conformance --
 kernels` and gated in CI (`.github/workflows/conformance.yml` — runs on push to main, the
 branch this repo actually pushes to). Nine findings have been registered during development
-(F-1 … F-9); F-1, F-2, F-3, F-7 (routing-level) and F-8 are resolved — the register below is
-kept as the audit trail. Open: F-4/F-5 (latent fake-GPU backends), F-6 (device-ordinal
-limitation), F-9 (silent-empty generation stub). A crate-wide F-1-class audit on 2026-12-27
-found zero live instances in compiled code.
+(F-1 … F-9); F-1, F-2, F-3, F-4, F-5, F-7 (routing-level) and F-8 are resolved — the register
+below is kept as the audit trail. Open: F-6 (device-ordinal limitation), F-9 (silent-empty
+generation stub). A crate-wide F-1-class audit on 2026-12-27 found zero live instances in
+compiled code.
 
 ## Guarantee tiers
 
@@ -119,7 +119,7 @@ explicitly — the constructor was the outlier.
 - Fix: call `try_init_device_info()` inside `from_cuda_stream` (`device_buf.rs`). Both rope CUDA
   cases stay `Expectation::Pass`; no register entry needed once the fix lands.
 
-### F-4 — `softmax_cuda` is a CPU fallback masquerading as a GPU backend (open, latent)
+### F-4 — `softmax_cuda` is a CPU fallback masquerading as a GPU backend (fixed 2026-12-27 — honest availability; latent, never fired)
 
 `pesti-runner/src/kernel/softmax.rs:29-36`: `softmax_cuda` computes on the CPU ("For now,
 fall back to CPU for the actual computation — the GPU transfer methods require updating to
@@ -136,8 +136,14 @@ match cudarc's current API") while `CudaSoftmaxKernel::is_available()` returns `
 - Fix shape: either implement the real GPU softmax (the PTX loader pattern from rope/gemm
   applies) or make `is_available()` probe and return false / `Err(NotAvailable)` until then.
   Silent CPU fallback behind a CUDA name is the worst option (F-2's lesson).
+- Fixed 2026-12-27 (honest-availability option): `CudaSoftmaxKernel::is_available()` now
+  returns `false` with a comment pointing at the PTX asset path for real integration;
+  `forward()` keeps the CPU fallback — values were never wrong, the availability claim was.
+  Real GPU softmax (wiring `ptx/softmax.ptx`, which already exists in the repo) remains the
+  productive resolution and would flip availability to a device probe. The existing
+  `gpu_softmax_integration.rs` test only exercises the CPU builder — unaffected.
 
-### F-5 — `CudaAttentionKernel::forward` returns zeros while claiming availability (open, latent)
+### F-5 — `CudaAttentionKernel::forward` returns zeros while claiming availability (fixed 2026-12-27 — fail-loudly; latent, never fired)
 
 `pesti-runner/src/kernel/attention.rs:364-384` (cuda builds only; mod.rs:68-73 gates the
 module): `forward` ignores every argument and returns
@@ -159,6 +165,12 @@ false`) — the cuda build is the one with the loaded gun.
 - Fix shape: same as F-4 — real WGMMA integration, or `is_available() → false` +
   `Err(NotAvailable)` until it exists. The zeros placeholder must never ship behind an
   availability claim.
+- Fixed 2026-12-27 (fail-loudly option): `forward` now returns `Err(AttentionError::NotAvailable)`
+  instead of zeros, and `is_available()` returns `false` — matching the honest stub pattern
+  from attention_stub.rs (whose inner cfg gating excludes it from every build; noted for
+  cleanup). Real WGMMA/tcgen05 integration (Option B) remains the productive resolution. The
+  builder's "WGMMA builder created" print is now harmless scaffolding: anything built through
+  it errors on forward instead of emitting zeros.
 
 ### Deferred: q4_K round-trip case
 

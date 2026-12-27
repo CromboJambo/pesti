@@ -368,19 +368,21 @@ impl AttentionKernel for CudaAttentionKernel {
         _key_cache: &Kvcache,
         _value_cache: &Kvcache,
         _mask: Option<&DeviceBuffer<f32>>,
-        config: &AttentionConfig,
+        _config: &AttentionConfig,
     ) -> Result<DeviceBuffer<f32>, AttentionError> {
-        let num_heads = config.num_heads;
-        let head_dim = config.head_dim;
-
-        // For now, return zeros - placeholder until full WGMMA integration
-        Ok(DeviceBuffer::zeros(num_heads * head_dim))
+        // F-5: this placeholder used to return zeros while is_available()
+        // claimed true — silently wrong output. Error until the real WGMMA
+        // integration lands (Option B). The honest stub pattern already exists
+        // in attention_stub.rs, though its cfg gating excludes it from every
+        // build; this impl now matches that pattern.
+        Err(AttentionError::NotAvailable)
     }
 
     fn is_available(&self) -> bool {
-        // Check if device supports WGMMA (sm_12.0 Blackwell consumer or sm_10.x datacenter)
-        // For now, always return true as we have the infrastructure ready
-        true
+        // F-5: honest availability. WGMMA/tcgen05 integration is future work;
+        // flip to a real device probe (sm_12.0 Blackwell consumer or sm_10.x
+        // datacenter) when the kernel exists.
+        false
     }
 
     fn arch(&self) -> AttentionArch {
