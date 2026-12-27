@@ -242,7 +242,12 @@ impl<T> DeviceBuffer<T> {
     where
         T: Copy,
     {
-        let backend = crate::kernel::memory::CudaMemoryBackend::new(stream.clone());
+        let mut backend = crate::kernel::memory::CudaMemoryBackend::new(stream.clone());
+        // CudaMemoryBackend::new() leaves device_info zeroed and alloc() rejects
+        // everything until total_memory is known — initialize from the runtime
+        // (same sequence every example in this crate uses). Found via the
+        // differential conformance harness; see CONFORMANCE.md F-3.
+        backend.try_init_device_info();
         Self::from_host_device(&backend, data)
     }
 
