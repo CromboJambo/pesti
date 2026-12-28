@@ -719,19 +719,23 @@ mod dot_avx2_tests {
 //
 // Numerics: NOT bit-identical to the f32 path — activations carry int8
 // quantization error (~0.5% relative per element at per-32 absmax scaling),
-// the same approximation llama.cpp's q8_K GEMV makes. Gated behind
-// PESTI_INT8_GEMV=1 (opt-in) until the A/B conformance battery validates it;
-// f32 path remains the reference. AVX2 and scalar kernels compute the same
-// exact integer partials in the same f32 order, so they agree to rounding.
+// the same approximation llama.cpp's q8_K GEMV makes. Default ON after a
+// 9-configuration A/B battery (IDs + texts IDENTICAL vs FFI); PESTI_INT8_GEMV=0
+// opts out back to the f32 reference path. AVX2 and scalar kernels compute the
+// same exact integer partials in the same f32 order, so they agree to rounding.
 // ============================================================================
 
-/// Env gate for the int8 decode GEMV: `PESTI_INT8_GEMV=1` opts in. Starts
-/// opt-in (unlike [`simd_dot_enabled`], which shipped default-on after its
-/// battery) because this path changes the error class, not just the order.
+/// Env gate for the int8 decode GEMV: default ON, `PESTI_INT8_GEMV=0` opts out.
+/// Flipped default-on after the A/B conformance battery: token IDs + full texts
+/// IDENTICAL vs llama.cpp FFI across 9 configurations (budgets 8/16/32/64/128 ×
+/// short and ~570-token prompts) — activation quantization error flipped zero
+/// tokens. This path changes the error class (activations carry int8
+/// quantization error — the same approximation llama.cpp's q8_K GEMV makes),
+/// not just accumulation order; the f32 path remains available via the opt-out.
 pub(crate) fn int8_gemv_enabled() -> bool {
     use std::sync::OnceLock;
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("PESTI_INT8_GEMV").as_deref() == Ok("1"))
+    *ENABLED.get_or_init(|| std::env::var("PESTI_INT8_GEMV").as_deref() != Ok("0"))
 }
 
 /// Full call-site gate: single token (m=1), Q4_K weights, k a multiple of 32,
