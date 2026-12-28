@@ -60,57 +60,76 @@ fn main() {
     println!();
 
     // ─────────────────────────────────────────────────────────────────────
-    // Arm 1: FFI (llama.cpp), CPU-only
+    // Arm 1: FFI (llama.cpp), CPU-only — skippable via PESTI_BENCH_NATIVE_ONLY=1
+    // for clean native profiling / perf-regression runs (the FFI arm's load
+    // phase and machine-load variance otherwise pollute native-only numbers).
     // ─────────────────────────────────────────────────────────────────────
-    println!("--- FFI arm (llama.cpp, n_gpu_layers=0) ---");
-    let t0 = Instant::now();
-    let runner = LlamaRunnerBuilder::new(&model_path)
-        .n_gpu_layers(0)
-        .build()
-        .expect("FFI: failed to build LlamaRunner");
-    println!("load: {:.2}s", t0.elapsed().as_secs_f64());
-
-    let mut ffi_cfg = FfiSamplingConfig::greedy();
-    ffi_cfg.max_tokens = 8; // warmup
-    let _ = runner
-        .generate(&prompt, &ffi_cfg)
-        .expect("FFI: warmup generation failed");
-
-    let mut ffi_cfg = FfiSamplingConfig::greedy();
-    ffi_cfg.max_tokens = max_tokens as u32;
-    let t_ffi = Instant::now();
-    let ffi_result = runner
-        .generate(&prompt, &ffi_cfg)
-        .expect("FFI: generation failed");
-    let ffi_wall = t_ffi.elapsed().as_secs_f64();
-
-    let ffi_gen = ffi_result.generated_tokens;
-    let ffi_decode_tps = if ffi_result.eval_ms > 0.0 {
-        ffi_gen as f64 / (ffi_result.eval_ms / 1000.0)
+    let native_only = std::env::var("PESTI_BENCH_NATIVE_ONLY").as_deref() == Ok("1");
+    let mut ffi_decode_tps = 0.0f64;
+    let mut ffi_prefill_tps = 0.0f64;
+    let mut ffi_e2e_tps = 0.0f64;
+    let mut ffi_gen = 0usize;
+    let mut ffi_text = String::new();
+    let mut ffi_ids: Vec<String> = Vec::new();
+    if native_only {
+        println!("--- FFI arm SKIPPED (PESTI_BENCH_NATIVE_ONLY=1) ---");
+        println!();
     } else {
-        0.0
-    };
-    let ffi_prefill_tps = if ffi_result.prompt_eval_ms > 0.0 {
-        ffi_result.prompt_tokens as f64 / (ffi_result.prompt_eval_ms / 1000.0)
-    } else {
-        0.0
-    };
-    let ffi_e2e_tps = ffi_gen as f64 / ffi_wall;
-    println!(
-        "FFI: {} gen tokens | decode {:.2} tok/s (eval_ms={:.0}) | prefill {:.1} tok/s | e2e {:.2} tok/s",
-        ffi_gen, ffi_decode_tps, ffi_result.eval_ms, ffi_prefill_tps, ffi_e2e_tps
-    );
-    println!(
-        "FFI text: {:?}",
-        &ffi_result.text[..ffi_result.text.floor_char_boundary(480)]
-    );
-    // Token IDs, not just text: text comparison conflates sampling divergence
-    // with decoder rendering edges (mistral-rs decode vs llama.cpp detokenize
-    // can differ on trailing fragments). Equal IDs + different text ⇒ decoders.
-    // `tokens` includes the prompt; print only the generated tail.
-    let gen_start = ffi_result.tokens.len().saturating_sub(ffi_result.generated_tokens);
-    println!("FFI tokens: {:?}", &ffi_result.tokens[gen_start..]);
-    println!();
+        println!("--- FFI arm (llama.cpp, n_gpu_layers=0) ---");
+        let t0 = Instant::now();
+        let runner = LlamaRunnerBuilder::new(&model_path)
+            .n_gpu_layers(0)
+            .build()
+            .expect("FFI: failed to build LlamaRunner");
+        println!("load: {:.2}s", t0.elapsed().as_secs_f64());
+
+        let mut ffi_cfg = FfiSamplingConfig::greedy();
+        ffi_cfg.max_tokens = 8; // warmup
+        let _ = runner
+            .generate(&prompt, &ffi_cfg)
+            .expect("FFI: warmup generation failed");
+
+        let mut ffi_cfg = FfiSamplingConfig::greedy();
+        ffi_cfg.max_tokens = max_tokens as u32;
+        let t_ffi = Instant::now();
+        let ffi_result = runner
+            .generate(&prompt, &ffi_cfg)
+            .expect("FFI: generation failed");
+        let ffi_wall = t_ffi.elapsed().as_secs_f64();
+
+        ffi_gen = ffi_result.generated_tokens;
+        ffi_decode_tps = if ffi_result.eval_ms > 0.0 {
+            ffi_gen as f64 / (ffi_result.eval_ms / 1000.0)
+        } else {
+            0.0
+        };
+        ffi_prefill_tps = if ffi_result.prompt_eval_ms > 0.0 {
+            ffi_result.prompt_tokens as f64 / (ffi_result.prompt_eval_ms / 1000.0)
+        } else {
+            0.0
+        };
+        ffi_e2e_tps = ffi_gen as f64 / ffi_wall;
+        println!(
+            "FFI: {} gen tokens | decode {:.2} tok/s (eval_ms={:.0}) | prefill {:.1} tok/s | e2e {:.2} tok/s",
+            ffi_gen, ffi_decode_tps, ffi_result.eval_ms, ffi_prefill_tps, ffi_e2e_tps
+        );
+        println!(
+            "FFI text: {:?}",
+            &ffi_result.text[..ffi_result.text.floor_char_boundary(480)]
+        );
+        // Token IDs, not just text: text comparison conflates sampling divergence
+        // with decoder rendering edges (mistral-rs decode vs llama.cpp detokenize
+        // can differ on trailing fragments). Equal IDs + different text ⇒ decoders.
+        // `tokens` includes the prompt; keep only the generated tail.
+        let gen_start = ffi_result.tokens.len().saturating_sub(ffi_result.generated_tokens);
+        ffi_ids = ffi_result.tokens[gen_start..]
+            .iter()
+            .map(|t| t.to_string())
+            .collect();
+        ffi_text = ffi_result.text.clone();
+        println!("FFI tokens: {:?}", &ffi_result.tokens[gen_start..]);
+        println!();
+    }
 
     // ─────────────────────────────────────────────────────────────────────
     // Arm 2: Native pure-Rust stack, CPU-only
@@ -188,73 +207,76 @@ fn main() {
     // ─────────────────────────────────────────────────────────────────────
     // Summary
     // ─────────────────────────────────────────────────────────────────────
-    let ratio = if ffi_decode_tps > 0.0 {
-        native_decode_tps / ffi_decode_tps
+    if native_only {
+        println!("=== NATIVE-ONLY SUMMARY ===");
+        println!("decode tok/s:  NATIVE {:.2}", native_decode_tps);
+        println!("prefill tok/s: NATIVE {:.1}", native_prefill_tps);
+        println!("e2e tok/s:     NATIVE {:.2}", native_e2e_tps);
     } else {
-        0.0
-    };
-    println!("=== A/B SUMMARY (CPU, greedy) ===");
-    println!(
-        "decode tok/s:  FFI {:.2}  |  NATIVE {:.2}  |  ratio native/ffi {:.3}",
-        ffi_decode_tps, native_decode_tps, ratio
-    );
-    println!(
-        "prefill tok/s: FFI {:.1}  |  NATIVE {:.1}",
-        ffi_prefill_tps, native_prefill_tps
-    );
-    println!(
-        "e2e tok/s:     FFI {:.2}  |  NATIVE {:.2}",
-        ffi_e2e_tps, native_e2e_tps
-    );
-
-    // Token-ID agreement is the conformance signal; text can differ even with
-    // equal IDs because the two decoders (mistral-rs decode vs llama.cpp
-    // detokenize) render token boundaries differently — measured 2026-12-28:
-    // identical 64-token ID sequences still produced a text divergence at
-    // char 307 from decoder rendering alone. Report both.
-    let ffi_ids_s: Vec<String> = ffi_result.tokens[gen_start..]
-        .iter()
-        .map(|t| t.to_string())
-        .collect();
-    let native_ids_s: Vec<String> = native_tokens.iter().map(|t| t.to_string()).collect();
-    let ids_agree = ffi_ids_s == native_ids_s;
-    println!(
-        "token-ID agreement: {} ({} vs {} generated)",
-        if ids_agree { "IDENTICAL" } else { "DIVERGE" },
-        ffi_ids_s.len(),
-        native_ids_s.len()
-    );
-
-    let common = native_text.len().min(ffi_result.text.len());
-    let div = native_text
-        .char_indices()
-        .zip(ffi_result.text.char_indices())
-        .position(|(a, b)| a.1 != b.1)
-        .unwrap_or(common);
-    // div == common does NOT mean "divergence at common" — it means no differing
-    // char exists in the common span (texts equal, or one is a prefix of the
-    // other). The old wording printed "first divergence at char {common}" for
-    // that case, which read as a real divergence and produced phantom reports
-    // (e.g. "char 307") in historical logs. State the three cases explicitly.
-    if div < common {
+        let ratio = if ffi_decode_tps > 0.0 {
+            native_decode_tps / ffi_decode_tps
+        } else {
+            0.0
+        };
+        println!("=== A/B SUMMARY (CPU, greedy) ===");
         println!(
-            "text agreement: DIVERGE at char {} (common prefix {:?}){}",
-            div,
-            &native_text[..native_text.floor_char_boundary(div.min(40))],
-            if ids_agree {
-                "  <- IDs identical: decoder rendering difference, not sampling"
-            } else {
-                ""
-            }
+            "decode tok/s:  FFI {:.2}  |  NATIVE {:.2}  |  ratio native/ffi {:.3}",
+            ffi_decode_tps, native_decode_tps, ratio
         );
-    } else if native_text.len() == ffi_result.text.len() {
-        println!("text agreement: IDENTICAL ({} chars)", common);
-    } else {
         println!(
-            "text agreement: one text is a prefix of the other — common {} chars, FFI={} Native={}",
-            common,
-            ffi_result.text.len(),
-            native_text.len()
+            "prefill tok/s: FFI {:.1}  |  NATIVE {:.1}",
+            ffi_prefill_tps, native_prefill_tps
         );
+        println!(
+            "e2e tok/s:     FFI {:.2}  |  NATIVE {:.2}",
+            ffi_e2e_tps, native_e2e_tps
+        );
+
+        // Token-ID agreement is the conformance signal; text can differ even with
+        // equal IDs because the two decoders (mistral-rs decode vs llama.cpp
+        // detokenize) render token boundaries differently — measured 2026-12-28:
+        // identical 64-token ID sequences still produced a text divergence at
+        // char 307 from decoder rendering alone. Report both.
+        let native_ids_s: Vec<String> = native_tokens.iter().map(|t| t.to_string()).collect();
+        let ids_agree = ffi_ids == native_ids_s;
+        println!(
+            "token-ID agreement: {} ({} vs {} generated)",
+            if ids_agree { "IDENTICAL" } else { "DIVERGE" },
+            ffi_ids.len(),
+            native_ids_s.len()
+        );
+
+        let common = native_text.len().min(ffi_text.len());
+        let div = native_text
+            .char_indices()
+            .zip(ffi_text.char_indices())
+            .position(|(a, b)| a.1 != b.1)
+            .unwrap_or(common);
+        // div == common does NOT mean "divergence at common" — it means no differing
+        // char exists in the common span (texts equal, or one is a prefix of the
+        // other). The old wording printed "first divergence at char {common}" for
+        // that case, which read as a real divergence and produced phantom reports
+        // (e.g. "char 307") in historical logs. State the three cases explicitly.
+        if div < common {
+            println!(
+                "text agreement: DIVERGE at char {} (common prefix {:?}){}",
+                div,
+                &native_text[..native_text.floor_char_boundary(div.min(40))],
+                if ids_agree {
+                    "  <- IDs identical: decoder rendering difference, not sampling"
+                } else {
+                    ""
+                }
+            );
+        } else if native_text.len() == ffi_text.len() {
+            println!("text agreement: IDENTICAL ({} chars)", common);
+        } else {
+            println!(
+                "text agreement: one text is a prefix of the other — common {} chars, FFI={} Native={}",
+                common,
+                ffi_text.len(),
+                native_text.len()
+            );
+        }
     }
 }
