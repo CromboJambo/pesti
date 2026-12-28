@@ -509,12 +509,179 @@ fn dequantize_q3_k(data: &[u8], element_count: usize) -> Result<Vec<f32>> {
     Ok(result)
 }
 
+// ============================================================================
+// AVX2 K-quant block decoders (2026-12-28)
+// ============================================================================
+//
+// q4_k/q6_k block dequantization accounted for ~56% of native decode time
+// (perf record 2026-12-27: q4_k 42.5% + q6_k 13.4%). Dequant is a per-element
+// lane-independent transform — each output f32 is a fixed IEEE op sequence on
+// one quantized value and two broadcast constants — so the AVX2 variants here
+// mirror the scalar op sequences exactly (separate mul/sub, no FMA
+// contraction; identical conversion points) and are bit-identical lane-for-
+// lane. Parity is gated by unit tests (random + structured blocks, exact
+// equality) and by the numpy golden vectors in tests/k_quant_golden.rs, which
+// flow through this dispatch.
+//
+// The scalar decoders remain the reference for non-AVX2 hosts and partial
+// blocks (limit < 256). Dispatch lives in q4_k_dequant_block /
+// q6_k_dequant_block and is hoisted into the dequantize_q{4,6}_k_blocks
+// loops so the per-block check stays off the hot tile path.
+
+/// True once per process if this CPU supports AVX2 (cached cpuid).
+#[cfg(target_arch = "x86_64")]
+fn avx2_supported() -> bool {
+    use std::sync::OnceLock;
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| std::arch::is_x86_feature_detected!("avx2"))
+}
+
+#[cfg(target_arch = "x86_64")]
+mod k_quant_avx2 {
+    use super::{f16_to_f32, get_scale_min_k4};
+    use std::arch::x86_64::*;
+
+    /// AVX2 Q4_K superblock decoder — full blocks only (limit == 256); the
+    /// caller must have verified [`super::avx2_supported`]. Mirrors
+    /// `q4_k_dequant_block_scalar`: per sub-block, `d1 * (qs & 0xF) as f32 -
+    /// m1` with separate mul/sub (no FMA), same conversion points.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn q4_k_dequant_block_avx2(data: &[u8], base: usize, out: &mut Vec<f32>) {
+        let d = f16_to_f32(&data[base..base + 2]);
+        let dmin = f16_to_f32(&data[base + 2..base + 4]);
+        let scales = &data[base + 4..base + 16];
+        let qs = &data[base + 16..base + 144];
+
+        let mut buf = [0.0f32; 256];
+        unsafe {
+            let mask_0f = _mm256_set1_epi32(0x0F);
+            for chunk in 0..4 {
+                let qs_base = chunk * 32;
+                // Two 32-element sub-blocks per chunk: low nibbles, then high.
+                for sub in 0..2 {
+                    let (sc, m) = get_scale_min_k4(chunk * 2 + sub, scales);
+                    let d_vec = _mm256_set1_ps(d * sc as f32);
+                    let m_vec = _mm256_set1_ps(dmin * m as f32);
+                    for g in 0..4 {
+                        let b = _mm_loadl_epi64(qs.as_ptr().add(qs_base + g * 8) as *const __m128i);
+                        let q = _mm256_cvtepu8_epi32(b);
+                        // Low sub-block: mask low nibble. High sub-block: >>4
+                        // (u8 >> 4 is already <= 15, matching the scalar path).
+                        let q = if sub == 0 {
+                            _mm256_and_si256(q, mask_0f)
+                        } else {
+                            _mm256_srli_epi32(q, 4)
+                        };
+                        let qf = _mm256_cvtepi32_ps(q);
+                        let r = _mm256_sub_ps(_mm256_mul_ps(d_vec, qf), m_vec);
+                        let off = chunk * 64 + sub * 32 + g * 8;
+                        _mm256_storeu_ps(buf[off..].as_mut_ptr(), r);
+                    }
+                }
+            }
+        }
+        out.extend_from_slice(&buf);
+    }
+
+    /// AVX2 Q6_K superblock decoder — full blocks only (limit == 256); the
+    /// caller must have verified [`super::avx2_supported`]. Mirrors
+    /// `q6_k_dequant_block_scalar`: per element `(d * scale) * q` with q in
+    /// -32..31. The d*scale product is hoisted per 16-element group — f32 mul
+    /// is deterministic, so the hoisted value has the same bits as the scalar
+    /// decoder's per-element recomputation.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn q6_k_dequant_block_avx2(data: &[u8], base: usize, out: &mut Vec<f32>) {
+        let d = f16_to_f32(&data[base + 208..base + 210]);
+        let ql = &data[base..base + 128];
+        let qh = &data[base + 128..base + 192];
+        // scales are int8 in ggml — sign matters for bytes >= 128 (same note
+        // as the scalar path).
+        let scales = &data[base + 192..base + 208];
+
+        let mut ds = [0.0f32; 16];
+        for j in 0..16 {
+            ds[j] = d * scales[j] as i8 as f32;
+        }
+
+        let mut buf = [0.0f32; 256];
+        unsafe {
+            let m0f = _mm256_set1_epi32(0x0F);
+            let m03 = _mm256_set1_epi32(0x03);
+            let c32 = _mm256_set1_epi32(32);
+            for chunk in 0..2 {
+                let ql_base = chunk * 64;
+                let qh_base = chunk * 32;
+                let sc_base = chunk * 8;
+                let chunk_start = chunk * 128;
+                // Each 128-element chunk emits four interleaved 32-element
+                // runs (q1..q4) — the same layout the scalar decoder fills
+                // its `buf` with before pushing in order.
+                for g in 0..4 {
+                    let l = g * 8; // first element index within the chunk's l loop
+                    let is = l / 16; // scale-group half (0 or 1)
+                    let ql_lo = _mm_loadl_epi64(ql.as_ptr().add(ql_base + l) as *const __m128i);
+                    let ql_hi =
+                        _mm_loadl_epi64(ql.as_ptr().add(ql_base + l + 32) as *const __m128i);
+                    let qh_b = _mm_loadl_epi64(qh.as_ptr().add(qh_base + l) as *const __m128i);
+                    let ql_lo32 = _mm256_cvtepu8_epi32(ql_lo);
+                    let ql_hi32 = _mm256_cvtepu8_epi32(ql_hi);
+                    let qh32 = _mm256_cvtepu8_epi32(qh_b);
+
+                    // Six-bit combinations — identical masks/shifts to scalar.
+                    let q1 = _mm256_or_si256(
+                        _mm256_and_si256(ql_lo32, m0f),
+                        _mm256_slli_epi32(_mm256_and_si256(qh32, m03), 4),
+                    );
+                    let q2 = _mm256_or_si256(
+                        _mm256_and_si256(ql_hi32, m0f),
+                        _mm256_slli_epi32(_mm256_and_si256(_mm256_srli_epi32(qh32, 2), m03), 4),
+                    );
+                    let q3 = _mm256_or_si256(
+                        _mm256_srli_epi32(ql_lo32, 4),
+                        _mm256_slli_epi32(_mm256_and_si256(_mm256_srli_epi32(qh32, 4), m03), 4),
+                    );
+                    let q4 = _mm256_or_si256(
+                        _mm256_srli_epi32(ql_hi32, 4),
+                        _mm256_slli_epi32(_mm256_and_si256(_mm256_srli_epi32(qh32, 6), m03), 4),
+                    );
+
+                    for (p, qcomb) in [q1, q2, q3, q4].into_iter().enumerate() {
+                        // Scalar: ((ql..)|(..<<4)) as i8 - 32 → signed f32.
+                        let qf = _mm256_cvtepi32_ps(_mm256_sub_epi32(qcomb, c32));
+                        let ds_vec = _mm256_set1_ps(ds[sc_base + is + 2 * p]);
+                        let r = _mm256_mul_ps(ds_vec, qf);
+                        let off = chunk_start + p * 32 + l;
+                        _mm256_storeu_ps(buf[off..].as_mut_ptr(), r);
+                    }
+                }
+            }
+        }
+        out.extend_from_slice(&buf);
+    }
+}
+
 /// Dequantize one Q4_K superblock (144 B → up to 256 f32) at byte offset `base`.
 /// `limit` caps emitted elements (trailing partial blocks in malformed tensors).
 /// Canonical ggml layout, cross-checked against vendored ggml-quants.c
 /// `dequantize_row_q4_K` (llama-cpp-sys-2 0.1.161). Single source of truth for
 /// Q4_K decoding — F-10.
 fn q4_k_dequant_block(data: &[u8], base: usize, limit: usize, out: &mut Vec<f32>) {
+    // AVX2 fast path for full blocks (the decode-loop hot case). Partial
+    // blocks and non-AVX2 hosts fall through to the scalar reference.
+    #[cfg(target_arch = "x86_64")]
+    {
+        if limit == 256 && avx2_supported() {
+            unsafe { k_quant_avx2::q4_k_dequant_block_avx2(data, base, out) }
+            return;
+        }
+    }
+    q4_k_dequant_block_scalar(data, base, limit, out)
+}
+
+/// Scalar reference decoder — also the path for partial blocks (limit < 256)
+/// and non-AVX2 hosts. The AVX2 variant in [`k_quant_avx2`] must stay
+/// bit-identical to this; parity is unit-tested with exact equality.
+fn q4_k_dequant_block_scalar(data: &[u8], base: usize, limit: usize, out: &mut Vec<f32>) {
     let d = f16_to_f32(&data[base..base + 2]);
     let dmin = f16_to_f32(&data[base + 2..base + 4]);
     let scales = &data[base + 4..base + 16];
@@ -562,6 +729,14 @@ pub fn dequantize_q4_k_blocks(
         ))));
     }
     let mut out = Vec::with_capacity(num_blocks * 256);
+    // Hoist the AVX2 check out of the per-block dispatch (hot tile path).
+    #[cfg(target_arch = "x86_64")]
+    if avx2_supported() {
+        for b in first_block..first_block + num_blocks {
+            unsafe { k_quant_avx2::q4_k_dequant_block_avx2(data, b * BLOCK, &mut out) }
+        }
+        return Ok(out);
+    }
     for b in first_block..first_block + num_blocks {
         q4_k_dequant_block(data, b * BLOCK, 256, &mut out);
     }
@@ -686,6 +861,22 @@ fn dequantize_q5_k(data: &[u8], element_count: usize) -> Result<Vec<f32>> {
 
 /// Dequantize one Q6_K superblock (210 B → up to 256 f32) at byte offset `base`.
 fn q6_k_dequant_block(data: &[u8], base: usize, limit: usize, out: &mut Vec<f32>) {
+    // AVX2 fast path for full blocks (the decode-loop hot case). Partial
+    // blocks and non-AVX2 hosts fall through to the scalar reference.
+    #[cfg(target_arch = "x86_64")]
+    {
+        if limit == 256 && avx2_supported() {
+            unsafe { k_quant_avx2::q6_k_dequant_block_avx2(data, base, out) }
+            return;
+        }
+    }
+    q6_k_dequant_block_scalar(data, base, limit, out)
+}
+
+/// Scalar reference decoder — also the path for partial blocks (limit < 256)
+/// and non-AVX2 hosts. The AVX2 variant in [`k_quant_avx2`] must stay
+/// bit-identical to this; parity is unit-tested with exact equality.
+fn q6_k_dequant_block_scalar(data: &[u8], base: usize, limit: usize, out: &mut Vec<f32>) {
     let d = f16_to_f32(&data[base + 208..base + 210]);
     let ql = &data[base..base + 128];
     let qh = &data[base + 128..base + 192];
@@ -749,6 +940,14 @@ pub fn dequantize_q6_k_blocks(
         ))));
     }
     let mut out = Vec::with_capacity(num_blocks * 256);
+    // Hoist the AVX2 check out of the per-block dispatch (hot tile path).
+    #[cfg(target_arch = "x86_64")]
+    if avx2_supported() {
+        for b in first_block..first_block + num_blocks {
+            unsafe { k_quant_avx2::q6_k_dequant_block_avx2(data, b * BLOCK, &mut out) }
+        }
+        return Ok(out);
+    }
     for b in first_block..first_block + num_blocks {
         q6_k_dequant_block(data, b * BLOCK, 256, &mut out);
     }
@@ -906,5 +1105,119 @@ mod tests {
         // Exact expected values.
         assert!((out[0] - f32::from_bits(0x3CCB0000)).abs() < 1e-12);
         assert!((out[1] - f32::from_bits(0x3C2A0000)).abs() < 1e-12);
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod avx2_parity_tests {
+    //! The AVX2 K-quant decoders must be bit-identical to the scalar
+    //! reference — exact equality, not tolerance. The vector path mirrors the
+    //! scalar op sequence lane-for-lane (separate mul/sub, no FMA), so any
+    //! divergence is a bug in one of them. Random blocks exercise every f16
+    //! exponent class (incl. NaN/Inf payloads); structured blocks cover the
+    //! realistic-magnitude path the numpy golden vectors check end-to-end
+    //! through the public API (tests/k_quant_golden.rs).
+    use super::k_quant_avx2::{q4_k_dequant_block_avx2, q6_k_dequant_block_avx2};
+    use super::{avx2_supported, q4_k_dequant_block_scalar, q6_k_dequant_block_scalar};
+
+    /// Deterministic xorshift64* — reproducible blocks without a rand dep.
+    struct Rng(u64);
+    impl Rng {
+        fn next_u8(&mut self) -> u8 {
+            let mut x = self.0;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.0 = x;
+            (x.wrapping_mul(0x2545F4914F6CDD1D) >> 33) as u8
+        }
+    }
+
+    fn random_bytes(rng: &mut Rng, len: usize) -> Vec<u8> {
+        (0..len).map(|_| rng.next_u8()).collect()
+    }
+
+    /// Bit-pattern equality — the strictest useful comparison. f32 `==` would
+    /// reject matching NaNs (NaN != NaN); to_bits also catches signed-zero
+    /// and payload differences, which is exactly the "bit-identical" contract.
+    fn bits_eq(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+    }
+
+    #[test]
+    fn q4_k_avx2_bit_identical_to_scalar_random() {
+        if !avx2_supported() {
+            eprintln!("skip: AVX2 not supported on this host");
+            return;
+        }
+        let mut rng = Rng(0x1234_5678_9ABC_DEF1);
+        for i in 0..2048 {
+            let block = random_bytes(&mut rng, 144);
+            let mut want = Vec::new();
+            q4_k_dequant_block_scalar(&block, 0, 256, &mut want);
+            let mut got = Vec::new();
+            unsafe { q4_k_dequant_block_avx2(&block, 0, &mut got) };
+            assert!(bits_eq(&want, &got), "Q4_K parity mismatch, block {i}");
+        }
+    }
+
+    #[test]
+    fn q4_k_avx2_bit_identical_to_scalar_structured() {
+        if !avx2_supported() {
+            return;
+        }
+        // Realistic magnitudes: d = 0.5 (f16 0x3800), dmin = -0.25 (0xB400),
+        // random scales/qs.
+        let mut rng = Rng(0xDEAD_BEEF_CAFE_1234);
+        for i in 0..512 {
+            let mut block = random_bytes(&mut rng, 144);
+            block[0..2].copy_from_slice(&0x3800u16.to_le_bytes());
+            block[2..4].copy_from_slice(&0xB400u16.to_le_bytes());
+            let mut want = Vec::new();
+            q4_k_dequant_block_scalar(&block, 0, 256, &mut want);
+            let mut got = Vec::new();
+            unsafe { q4_k_dequant_block_avx2(&block, 0, &mut got) };
+            assert!(
+                bits_eq(&want, &got),
+                "Q4_K structured parity mismatch, block {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn q6_k_avx2_bit_identical_to_scalar_random() {
+        if !avx2_supported() {
+            return;
+        }
+        let mut rng = Rng(0x0F0F_0F0F_F0F0_F0F0);
+        for i in 0..2048 {
+            let block = random_bytes(&mut rng, 210);
+            let mut want = Vec::new();
+            q6_k_dequant_block_scalar(&block, 0, 256, &mut want);
+            let mut got = Vec::new();
+            unsafe { q6_k_dequant_block_avx2(&block, 0, &mut got) };
+            assert!(bits_eq(&want, &got), "Q6_K parity mismatch, block {i}");
+        }
+    }
+
+    #[test]
+    fn q6_k_avx2_bit_identical_to_scalar_structured() {
+        if !avx2_supported() {
+            return;
+        }
+        // d = 1.0 (f16 0x3C00) at [208..210); scales stay random (int8).
+        let mut rng = Rng(0x1234_5678_8765_4321);
+        for i in 0..512 {
+            let mut block = random_bytes(&mut rng, 210);
+            block[208..210].copy_from_slice(&0x3C00u16.to_le_bytes());
+            let mut want = Vec::new();
+            q6_k_dequant_block_scalar(&block, 0, 256, &mut want);
+            let mut got = Vec::new();
+            unsafe { q6_k_dequant_block_avx2(&block, 0, &mut got) };
+            assert!(
+                bits_eq(&want, &got),
+                "Q6_K structured parity mismatch, block {i}"
+            );
+        }
     }
 }
