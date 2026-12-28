@@ -388,6 +388,10 @@ impl Attention {
             );
         }
 
+        // All cached positions are eligible (causal by construction — cache only holds past tokens).
+        // Hoisted out of the head loop: identical mask for every head, one alloc per step.
+        let mask = Softmask::all_active(cache_len);
+
         for h in 0..self.num_heads {
             let kv_group = h / (self.num_heads / self.num_kv_heads);
 
@@ -396,13 +400,24 @@ impl Attention {
 
             // K/V from cache — prefer delta-encoded storage when available.
             // Route C: reconstructs K/V from base + cumulative deltas (75% less memory).
-            let (k_head, v_head);
+            // Plain-cache path borrows the head slices directly: the old
+            // `.to_vec()` copied the entire head cache once per Q head — with
+            // GQA that's num_heads/num_kv_heads redundant copies + allocations
+            // per layer per step (~200 MB/token at 570-token context on this
+            // model). Nothing mutates kv_cache in this loop, so the borrow is
+            // sound and every value stays bit-identical.
+            let k_owned;
+            let v_owned;
+            let k_head: &[f32];
+            let v_head: &[f32];
             if let Some(dc) = delta_cache {
-                k_head = dc.k_head_all_positions(kv_group);
-                v_head = dc.v_head_all_positions(kv_group);
+                k_owned = dc.k_head_all_positions(kv_group);
+                v_owned = dc.v_head_all_positions(kv_group);
+                k_head = &k_owned;
+                v_head = &v_owned;
             } else {
-                k_head = kv_cache.k_head(kv_group).to_vec();
-                v_head = kv_cache.v_head(kv_group).to_vec();
+                k_head = kv_cache.k_head(kv_group);
+                v_head = kv_cache.v_head(kv_group);
             }
 
             // Compute attention scores: q @ k^T for all cached positions
@@ -413,8 +428,6 @@ impl Attention {
                 scores[t] = dot * scale;
             }
 
-            // All cached positions are eligible (causal by construction — cache only holds past tokens).
-            let mask = Softmask::all_active(cache_len);
             let weights = segmented_softmax(&scores, &mask);
 
             // Decode-time spectral profiling: update head health tracker
@@ -502,8 +515,10 @@ impl Attention {
                 let kv_group = h / (self.num_heads / self.num_kv_heads);
 
                 let q_head = &q[h * self.head_dim..(h + 1) * self.head_dim];
-                let k_head = kv_cache.k_head(kv_group).to_vec();
-                let v_head = kv_cache.v_head(kv_group).to_vec();
+                // Borrow the head slices — no per-row per-head copies (the old
+                // .to_vec() made prefill quadratic in memcpy at chunk length).
+                let k_head = kv_cache.k_head(kv_group);
+                let v_head = kv_cache.v_head(kv_group);
 
                 let mut scores = vec![0.0f32; cache_len];
                 for t in 0..cache_len {
