@@ -247,8 +247,11 @@ doorbell overlap); it currently has **no production callers**. `GgufWeights.raw_
   synthetic bit-exact tests (7/7: router/GEMV/softmax/top-k/clamp/slab offsets/
   IQ3_XXS+Q4_K+Q5_K dispatch/full-forward vs independent reference, `to_bits`
   equality); stage-gated e2e lands with the stage-5 conformance gate.
-- **Stage 4 — hc + indexer + PLE semantics**: extract exact math from
-  llama-graph.cpp; implement; per-sublayer trace comparison (qwen35 pattern).
+- **Stage 4 — hc + indexer + PLE semantics**: **4a EXTRACTION DONE 2026-12-29** →
+  §9 (complete layer architecture from master `qwen4exp.cpp`: HC math, GDN dims,
+  QSA indexer, PLE constraints; open questions #6/#7 resolved). Implementation
+  sub-stages 4b-4e planned in §9.7; per-sublayer trace comparison (qwen35 pattern)
+  lands with 4e.
 - **Stage 5 — conformance gate**: teacher-forced top-1 ≥95% + logit r ≥0.99 on
   UD-Q2_K_XL (judge by TF, not free-run — qwen35 lesson).
 - **Stage 6 — speed**: integrate expert streaming (strata survey → pesti), finish
@@ -294,9 +297,16 @@ doorbell overlap); it currently has **no production callers**. `GgufWeights.raw_
    reserved/padding rows beyond the head ranges — reservation scheme open. Still
    open: heads_per_ngram(8) → 16 head-range mapping, conv kernel semantics,
    residual injection point (stage 4).
-6. compress_ratios=4: KV-cache compression for those layers — how does it interact
-   with the indexer's selected positions?
-7. ssm_beta_alpha [d×64] split order (beta|alpha vs alpha|beta).
+6. ~~compress_ratios=4: KV-cache compression for those layers — how does it interact
+   with the indexer's selected positions?~~ **RESOLVED (stage 4a, §9.4)**:
+   compress_ratio = the QSA indexer's pool block size (kpool=4). Indexer keys are
+   cached per cell as [raw|pooled]; pooled key = mean of 4 consecutive raw keys →
+   RMSNorm → RoPE at pool position. Attention selects top `indexer_top_k/kpool`
+   = 512 pools (= 2048 cells) + the incomplete tail block; everything else masked.
+7. ~~ssm_beta_alpha [d×64] split order (beta|alpha vs alpha|beta).~~ **RESOLVED
+   (stage 4a, §9.3)**: **[beta(32) | alpha(32)]** — master merges via
+   `create_merged(SSM_BETA_ALPHA_CAT, BETA, ALPHA, …)` and the merged-weight
+   convention is `[a | b]` (`qwen4exp.cpp:323`, :283 comment).
 8. Does strata hy4flash_gguf diverge semantically from llama.cpp anywhere (e.g.
    their own hc/indexer implementation)? Cross-check before trusting either alone.
 
@@ -439,3 +449,117 @@ MemAvailable. Qwen4-exp on jambo: 253 GB needed vs ~55 GB available →
 streaming/lazy load path (design: docs/spec-qwen4-native-reference.md §8; override:
 PESTI_ALLOW_BIG_LOAD=1)")`. Regression: `qwen4_exp_guard_rejects_when_ram_short`
 (header-only parse, skips on hosts where the guard wouldn't fire — zero OOM risk).
+
+## 9. Stage 4a — layer architecture extraction (2026-12-29, master `qwen4exp.cpp`)
+
+All line refs are `scratch/llama-cpp-master/src/models/qwen4exp.cpp` unless noted.
+Tensor inventory cross-checked against the UD-Q2_K_XL part-1 header (blk.0 = GDN,
+blk.3 = full-attn).
+
+### 9.1 Hyper-connections (DeepSeek-V4 style, hc=4 streams)
+
+- **Trunk**: `res_hc [n_embd × hc]`, initialized as **hc identical copies of the
+  token embedding** (`hc_init`, :570-575). Width hc_dim = 4×2048 = 8192.
+- **Per-sublayer mix** (`build_hc_mix`, :423-497; two modules per layer: attn + ffn):
+  1. `xn = RMSNorm(trunk) ⊙ gamma` — gamma `[n_embd, hc]` (file: flat `(8192,)` F32,
+     `TENSOR_ALLOW_RESHAPE`); converter folds each gamma to `(1 + w)`; reduce over the
+     trunk, scale per-stream.
+  2. `lo_inject = (w_down_inject · xn) / hc` — merged `[hc_dim → hc_lr + hc]` =
+     `(8192, 260)` Q8_0 (`create_merged(...DOWN_INJECT, DOWN, INJECT, hc_dim, hc_lr, hc)`,
+     :300-303); split into `lo[256] | inject[4]`.
+  3. `lo = silu(lo)`; `gate = w_up · lo` — `w_up [hc_lr → hc_dim]` = `(256, 8192)` Q8_0.
+  4. `gated = xn ⊙ sigmoid(gate)` reshaped `[n_embd, hc]`; **mixed = mean over the
+     streams** → single-stream sublayer input. (`inject[4]` returned for combine.)
+- **Combine** (`build_hc_combine`, :499-537): `w = 2·sigmoid(inject)` per stream
+  ("2*sigmoid centres the scatter weights on 1, so a zero injection is a plain
+  residual add"); `res_c += block_out · w[c]` — identity comb: every stream receives
+  the same block output scaled by its own weight.
+- **Final mixer = the output norm** (there is no separate final norm, :225): global
+  `hc_head_norm [n_embd, hc]` / `hc_head_down [hc_dim, hc_lr]` / `hc_head_up
+  [hc_lr, hc_dim]`, mix without inject → `lm_head`.
+
+### 9.2 Layer flow (:577-640)
+
+Per `il ∈ 0..39`: `[PLE if is_ple(il)]` → `hc_mix(attn)` → GDN (`is_recr`) or QSA
+attention → `hc_combine` → `hc_mix(ffn)` → MoE FFN (stage 3 module) → `hc_combine`.
+The MTP head reads the hc-wide residual **before** the final mixer.
+
+### 9.3 GDN layers (`recurrent_layers[i]=1`; tensors :305-327, wiring :1451+)
+
+Dims (:281-289): `head_k_dim = head_v_dim = ssm.state_size = 128`;
+`n_k_heads = ssm.group_count = 16`; **`n_v_heads = ssm.time_step_rank = 32`**
+(time_step_rank doubles as the value-head count); `key_dim = 2048`, `value_dim = 4096`,
+`conv_dim = key_dim·2 + value_dim = 8192`.
+
+| Tensor | Shape (file) | Role |
+|---|---|---|
+| `attn_qkv_gate` | `(2048, 12288)` Q5_K | merged `[q(2048)｜k(2048)｜v(4096)｜z(4096)]` (:320-321) |
+| `ssm_conv1d` | `(4, 8192)` F32 | depthwise causal conv over `[q｜k｜v]` — **z excluded** |
+| `ssm_beta_alpha` | `(2048, 64)` Q8_0 | **`[beta(32)｜alpha(32)]`** ([a\|b] merge convention, :323) → open q.7 resolved |
+| `ssm_a` | `(32,)` F32 | per-v-head decay |
+| `ssm_dt.bias` | `(32,)` F32 | per-v-head dt bias |
+| `ssm_norm` | `(128,)` F32 | RMSNorm over head_v_dim |
+| `ssm_out` | `(4096, 2048)` Q8_0 | output projection |
+
+Recurrence: the graph inherits **`llm_build_delta_net_base`** — the same delta-net
+algorithm as Qwen3.5 → **reuse pesti `qwen35_gdn.rs` / `gated_deltanet.rs` with the
+new dims**; `build_layer_attn_linear` (:1451+) is the wiring reference (4b).
+
+### 9.4 Full attention + QSA indexer (`recurrent=0` layers; :1360-1450, :1055-1360)
+
+- `attn_q (2048, 8192)` Q8_0: **per-head `[q(256)｜gate(256)]` interleaved** —
+  `build_qkv` with head width ×2; Qcur and gate are strided views of the same output
+  ("Each query head packs the query and gate together", :1381).
+- `attn_k/v (2048, 512)` Q8_0 (2 kv heads × 256); `attn_output (4096, 2048)` Q8_0.
+- Per-head RMSNorm on Q and K (`attn_q/k_norm (256,)`); **gate is not normed**.
+- RoPE: `dimension_count=64`, sections `[11, 11, 10, 0]` ("IMRoPE") — sectioned
+  partial rope; exact semantics in `build_rope` (4c read target).
+- `kq_scale = 1/√256` (`f_attention_scale` unset in KV).
+- Output gating: `attn_out ⊙ sigmoid(gate)` per head → `wo`.
+- **QSA** (layers with `compress_ratios[i]=4`; open q.6 resolved — compress_ratio is
+  the indexer's pool block size):
+  - Indexer projections are **BF16** (dtype 30): `index_q_proj (2048, 512)` = 4 heads
+    × 128, `index_k_proj (2048, 128)`; `index_q/k_norm (128,)`.
+  - Cache rows store `[raw_key(128)｜pooled_key(128)]` per cell. **Pooling = mean of
+    kpool=4 consecutive cells' raw keys → RMSNorm(index_k_norm) → RoPE at the pool
+    position**; pooling precedes norm/rotation so raw keys get neither (:1073).
+  - Scoring: `q = index_q_proj·cur` → norm → rope; **lightning indexer**: rectified
+    head scores summed unweighted, every head weight = `1/√128` (:1170-1173).
+  - Selection: top **512 pools** (`indexer_top_k/kpool` = 2048/4) **+ tail** (the
+    incomplete trailing block is always kept, `select_tail=true`); attention masked
+    to selected cells (−inf elsewhere); dead slots scatter to dump rows (flash-attn
+    compat detail, :1230+).
+
+### 9.5 PLE (layer 1 only; `build_ple` :1842+ — 4d read target)
+
+- Constraint: PLE layers must be GDN layers (:200-202 throws otherwise);
+  `ple.layers=[1]` ✓ blk.1 is recurrent.
+- **Injection point**: `build_ple(recr_state, ple_emb, res_hc, il)` runs on the trunk
+  **before** the attn hc_mix (:587-589).
+- Hash (:1660-1665 comment): `mixed_n = XOR_i(t[p−i]·m[i])` over the last n tokens;
+  `row_h = mixed_n % vocab[h] + offset[h]`; host-side (ggml lacks int64/xor); EOS
+  (`ple.eos_token_id`) resets the window.
+- **Padding resolved**: "the converter pads the table" (:248) — master only requires
+  rows ≥ max(offsets+sizes); the 498-row delta (160,003,584 − 160,003,086) is
+  converter padding. Table loads `TENSOR_READ_LAZY` (:262) — matches §8 tier T.
+- Still open: heads_per_ngram(8) → 16 head-range mapping; conv kernel semantics;
+  exact trunk combination (4d).
+
+### 9.6 MTP block (blk.40; `graph_mtp` :665-762) — deferred
+
+Separate graph: previous hc-wide residual `h [n_embd×hc]` + token embedding →
+`enorm`/`hnorm` → `eh_proj` concat projection → its own hc/attn(QSA)/ffn modules →
+nextn `hc_head` mixer → logits. Native v1 = main stack only; MTP is optional
+(speculative decoding) and lands after stage 5.
+
+### 9.7 Sub-stage plan
+
+- **4b GDN**: port `qwen35_gdn` to qwen4exp dims (qkvz split, conv over `[q｜k｜v]`,
+  beta|alpha, per-v-head a/dt, z-gating); reference `build_layer_attn_linear` (:1451+).
+- **4c QSA attention**: per-head Q|gate views, norms, sectioned rope (`build_rope`),
+  kpool cache rows, lightning-indexer scoring, top-k pools + tail mask, gated output.
+  Largest new-math chunk.
+- **4d PLE**: read `build_ple` (:1842+); hash gather + conv + trunk injection;
+  heads mapping open question.
+- **4e Assembly**: full 40-layer stack + hc modules + final mixer; per-sublayer trace
+  comparison vs strata (qwen35 pattern); then stage-5 conformance gate.
