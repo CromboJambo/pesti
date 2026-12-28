@@ -621,10 +621,12 @@ nextn `hc_head` mixer → logits. Native v1 = main stack only; MTP is optional
   conv ring + hasher window.
 - **4e Assembly** — **4e-i DONE 2026-12-29**: `transformer/qwen4exp_hc.rs`
   (hc_init / hc_mix / hc_combine, §10) + PLE silu corrected to the ggml-exact
-  form. Remaining: 4e-ii model orchestration (40-layer stack + final mixer +
-  embedding; needs a Q6_K dequant arm for `output.weight`), 4e-iii per-sublayer
-  trace comparison vs strata (qwen35 pattern) — also settles the `qwen35_gdn::silu`
-  ~1-ulp question — then stage-5 conformance gate.
+  form. **4e-ii DONE 2026-12-29**: `transformer/qwen4exp_model.rs` orchestration
+  (§11) + Q6_K arm in `dequant_by_dtype` (dtype seam now covers every dtype in
+  the file). Remaining: real GGUF loader wiring (mmap + split resolution +
+  tier-D dequant at load), then 4e-iii per-sublayer trace comparison vs strata
+  (qwen35 pattern) — also settles the `qwen35_gdn::silu` ~1-ulp question —
+  then stage-5 conformance gate.
 
 
 ## 10. Stage 4e-i — hyper-connections + head extraction (2026-12-29, master `qwen4exp.cpp`)
@@ -686,3 +688,49 @@ identity comb `res[c·n_embd+d] += block[d]·w[c]`, mul-then-add order mirrored.
 `blk.{il}.hc_{attn,ffn}_norm [8192] F32`, `hc_{attn,ffn}_down_inject [8192×260]
 Q8_0`, `hc_{attn,ffn}_up [256×8192] Q8_0` — 6 tensors/layer × 40 layers; no
 separate inject/down tensors. hc_lr = 256 everywhere.
+
+
+## 11. Stage 4e-ii — model orchestration (2026-12-29)
+
+`transformer/qwen4exp_model.rs`: `Qwen4ExpModel` / `Qwen4ExpState` /
+`decode_step[_emb]`, composing stages 2–4e-i per master :560-663. 7 tests
+(synthetic 3-layer mini-stack [GDN, GDN(+PLE), QSA], n_embd=512, hc=2).
+
+### 11.1 The architectural fact that shapes state
+
+**The hc trunk is per-token, not recurrent**: master rebuilds
+`res_hc = hc_init(emb)` from the current token's embedding at graph start
+(:570-575) — cross-token memory lives exclusively in the GDN conv/ssm states,
+the QSA caches and the PLE ring/hasher. `Qwen4ExpState` therefore holds only
+those; no trunk persistence. (`t_h_nextn` for MTP is the post-loop trunk —
+exposed as `DecodeOut::trunk_final`, :645-647.)
+
+### 11.2 Step flow (citations in-module)
+
+PLE embedding computed **once per step before the layer loop** (master builds
+`ple_emb` up front, :587 — the hasher window must advance exactly once per
+token even with several PLE layers). Per layer: `[PLE] → hc_mix(attn) →
+GDN|QSA → hc_combine → hc_mix(ffn) → MoE → hc_combine`; then the down-only
+head mixer (:650-663) and `output.weight` GEMV. `build_cvec` identity (§10.3).
+Traces: optional caller-owned `Vec<LayerTrace>` sink (attn_input / ffn_input /
+trunk_after per layer) — the 4e-iii strata-comparison hook.
+
+### 11.3 Dims + dtype seam completion
+
+- `gdn_dims_from_cfg`: `n_qk_heads=ssm.group_count`, `n_v_heads=ssm.time_step_rank`,
+  `head_dim=ssm.state_size`, `kernel=ssm_conv_kernel` (§9.3).
+- `qsa_dims_from_cfg(cfg, il)`: `kpool = compress_ratios[il]` (per-layer).
+- **Q6_K arm** added to `dequant_by_dtype` via the existing `k_blocks` helper
+  (`dequantize_q6_k_blocks`, dtype 14, 210-byte/256-elem superblocks) — the
+  seam now covers **every dtype present in UD-Q2_K_XL** (IQ4_NL, Q4_K, Q5_K,
+  Q6_K, Q8_0, BF16, F32, F16). Test: arm ≡ canonical block dequant, bit-exact.
+
+### 11.4 Tier-T reuse + test synthesis notes
+
+- Token embedding rides the PLE row-gather path (`gather_ple_rows`, 1152 B/row
+  at n_embd=2048; rows are block-aligned since n_embd % 32 == 0).
+- Clean synthetic IQ4_NL blocks: `d = f16(1.0)` (bytes `00 3C`) + deterministic
+  nibbles → every value is a finite `KVALUES_IQ4NL` constant (no NaN flow).
+- Synthetic MoE experts use **F32 slabs** — `dequant_expert_slab` already has
+  an F32 passthrough arm (`block_size(F32) = Some(1)`); no seam change needed.
+- `gemv_colmajor` is infallible (no `Result`) — logits GEMV needs no `?`.
