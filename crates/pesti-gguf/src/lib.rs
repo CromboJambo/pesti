@@ -1,6 +1,7 @@
 pub mod error;
 pub mod format_inference;
 pub mod parser;
+pub mod split;
 pub mod types;
 pub mod writer;
 
@@ -19,4 +20,5 @@ pub mod tests {
 pub use error::GgufError;
 pub use types::*;
 pub use parser::{compute_data_section_start, extract_tensor_bytes, extract_tensor_bytes_from, extract_tensor_bytes_from_path, parse_gguf, parse_gguf_reader, tensor_bytes_for_dtype};
+pub use split::{parse_gguf_split, GgufSegment, SplitGguf};
 pub use writer::GgufWriter;

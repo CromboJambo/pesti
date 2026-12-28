@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use pesti_gguf::parser::{extract_tensor_bytes_from_path, parse_gguf};
+use pesti_gguf::split::{parse_gguf_split, SplitGguf};
 use pesti_gguf::types::{GgufDtype, GgufHeader, GgufTensorInfo};
 
 use crate::dequantize::{
@@ -86,21 +87,46 @@ impl GgufWeights {
     }
 }
 
-/// Load all tensors from a GGUF file into memory.
+/// Load all tensors from a GGUF file into memory (split-aware).
+///
+/// Handles `-0000N-of-0000M` part sets transparently: each tensor is read
+/// from the part that declares it, at that part's own data-section offset.
+/// Non-split files behave exactly as before (single segment).
 pub fn load_gguf_weights(gguf_path: &Path) -> Result<GgufWeights> {
-    let header = parse_gguf(gguf_path)?;
+    let SplitGguf {
+        mut header,
+        segments,
+        tensor_segments,
+    } = parse_gguf_split(gguf_path)?;
     let mut tensors = HashMap::with_capacity(header.tensors.len());
     let mut raw_tensors = HashMap::with_capacity(header.tensors.len());
 
-    for tensor in &header.tensors {
+    let tensor_infos = std::mem::take(&mut header.tensors);
+    for (i, tensor) in tensor_infos.iter().enumerate() {
+        let seg_idx = *tensor_segments
+            .get(i)
+            .ok_or_else(|| {
+                RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+                    "missing segment for tensor {}",
+                    tensor.name
+                )))
+            })? as usize;
+        let segment = segments
+            .get(seg_idx)
+            .ok_or_else(|| {
+                RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+                    "segment {seg_idx} out of range"
+                )))
+            })?;
         let stored_size = tensor.stored_size()? as usize;
-        let file_offset = header.data_section_start + tensor.offset;
-        let raw_data = extract_tensor_bytes_from_path(gguf_path, file_offset, stored_size)?;
+        let file_offset = segment.data_section_start.saturating_add(tensor.offset);
+        let raw_data = extract_tensor_bytes_from_path(&segment.path, file_offset, stored_size)?;
         // Store raw quantized bytes for QuantizedLinear
         raw_tensors.insert(tensor.name.clone(), raw_data.clone());
         let dequantized = dequantize_tensor(tensor, &raw_data)?;
         tensors.insert(tensor.name.clone(), dequantized);
     }
+    header.tensors = tensor_infos;
 
     Ok(GgufWeights {
         header,
@@ -116,16 +142,37 @@ pub fn load_gguf_weights(gguf_path: &Path) -> Result<GgufWeights> {
 /// forward): peak resident memory is the f32 map alone instead of f32 + raw,
 /// which matters for multi-GB models on memory-constrained hosts.
 pub fn load_gguf_weights_f32_only(gguf_path: &Path) -> Result<GgufWeights> {
-    let header = parse_gguf(gguf_path)?;
+    let SplitGguf {
+        mut header,
+        segments,
+        tensor_segments,
+    } = parse_gguf_split(gguf_path)?;
     let mut tensors = HashMap::with_capacity(header.tensors.len());
 
-    for tensor in &header.tensors {
+    let tensor_infos = std::mem::take(&mut header.tensors);
+    for (i, tensor) in tensor_infos.iter().enumerate() {
+        let seg_idx = *tensor_segments
+            .get(i)
+            .ok_or_else(|| {
+                RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+                    "missing segment for tensor {}",
+                    tensor.name
+                )))
+            })? as usize;
+        let segment = segments
+            .get(seg_idx)
+            .ok_or_else(|| {
+                RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+                    "segment {seg_idx} out of range"
+                )))
+            })?;
         let stored_size = tensor.stored_size()? as usize;
-        let file_offset = header.data_section_start + tensor.offset;
-        let raw_data = extract_tensor_bytes_from_path(gguf_path, file_offset, stored_size)?;
+        let file_offset = segment.data_section_start.saturating_add(tensor.offset);
+        let raw_data = extract_tensor_bytes_from_path(&segment.path, file_offset, stored_size)?;
         let dequantized = dequantize_tensor(tensor, &raw_data)?;
         tensors.insert(tensor.name.clone(), dequantized);
     }
+    header.tensors = tensor_infos;
 
     Ok(GgufWeights {
         header,
