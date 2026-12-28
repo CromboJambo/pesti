@@ -58,7 +58,7 @@
 
 use pesti_gguf::types::GgufDtype;
 
-use crate::dequantize::{dequantize_bf16_ggml, dequantize_q8_0_ggml};
+use crate::dequantize::{dequantize_bf16_ggml, dequantize_f16_ggml, dequantize_q8_0_ggml};
 use crate::error::{Result, RunnerError};
 use crate::gguf_weight_loader::{dequantize_q4_k_blocks, dequantize_q5_k_blocks};
 use crate::iq_dequant::{
@@ -173,6 +173,14 @@ pub fn dequant_by_dtype(dtype: u32, raw: &[u8], element_count: usize) -> Result<
                 dequantize_bf16_ggml(raw, element_count),
                 element_count,
                 "BF16",
+            )
+        }
+        GgufDtype::F16 => {
+            // F16 is 2 bytes per element with no block alignment.
+            checked(
+                dequantize_f16_ggml(raw, element_count),
+                element_count,
+                "F16",
             )
         }
         other => Err(RunnerError::ModelLoad(format!(

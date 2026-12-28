@@ -397,3 +397,22 @@ pub fn dequantize_bf16_ggml(data: &[u8], element_count: usize) -> Result<Vec<f32
         })
         .collect())
 }
+
+/// F16 → F32 elementwise dequantization: GGUF's F16 dtype stores raw
+/// IEEE-754 halfs, two bytes per element, no block structure.
+pub fn dequantize_f16_ggml(data: &[u8], element_count: usize) -> Result<Vec<f32>> {
+    let expected_size = element_count * 2;
+    if data.len() < expected_size {
+        return Err(RunnerError::Internal(format!(
+            "F16 data too small: got {} bytes, need {}",
+            data.len(),
+            expected_size
+        )));
+    }
+    Ok((0..element_count)
+        .map(|i| {
+            let bits = u16::from_le_bytes([data[2 * i], data[2 * i + 1]]);
+            f16_to_f32_le(bits)
+        })
+        .collect())
+}

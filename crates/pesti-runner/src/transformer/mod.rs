@@ -31,6 +31,7 @@ pub mod qwen4exp_attn;
 pub mod qwen4exp_gdn;
 pub mod qwen4exp_moe;
 pub mod qwen4exp_native;
+pub mod qwen4exp_ple;
 pub mod rms_norm;
 pub mod rope;
 pub mod sampling;
