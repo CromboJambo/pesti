@@ -211,8 +211,14 @@ doorbell overlap); it currently has **no production callers**. `GgufWeights.raw_
     **New dtype-layout fact** (corrected by `iq_verify --budget` histogram): down experts
     are IQ3_S ×24 (blk 0–15 **and** 24–31) + IQ4_XS ×16 (blk 16–23 **and** 32–39) —
     banded, not a linear switch; `token_embd.weight` and the PLE table are IQ4_NL;
-    gate/up experts are IQ3_XXS on all 40 blocks. Expert class = 123 tensors (120
-    `_exps` + 3 non-IQ, likely shared/nextn — verify in stage 3).
+    gate/up experts are IQ3_XXS on all 40 blocks. Expert class = 123 tensors:
+    120 IQ (blk 0–39) + **3 Q4_K — blk.40 (nextn/MTP) carries a full routed MoE
+    FFN in the same [in,out,n_experts] layout** (header-parse verified; dtype 12 =
+    Q4_K). Shared experts are separate per-block 2D tensors (`ffn_gate_shexp/up_shexp
+    [2048×512]`, `ffn_down_shexp [512×2048]`, `ffn_gate_inp_shexp [2048]` F32; 164
+    total = 41 blocks × 4) — dense class, computed as a regular FFN and added (master
+    `qwen4exp.cpp:351-354,1629-1634`, "as in the Qwen3Next reference"). Axis order
+    resolved → §6.2.
   - 0c. Lazy/streaming load design (expert-cache integration sketch).
 - **Stage 1 — FFI baseline**: ~~conformance corpus capture on UD-Q2_K_XL via
   pesti-cli FFI runner~~ **DEFERRED 2026-12-28**: the local llama-cpp-sys-2 fork
@@ -245,8 +251,20 @@ doorbell overlap); it currently has **no production callers**. `GgufWeights.raw_
    `GgufWeights` — parse part 1 normally, then each sibling part's mini-header,
    map declared tensors to (segment, offset) slices. Filename pattern
    `-0000N-of-0000M.gguf` for discovery; `split.*` keys for validation.
-2. Expert tensor axis order in the fused 3D layout ([d×ffn×n_exp] vs [n_exp×ffn×d])
-   — verify against llama.cpp split segments + strata packer.
+2. ~~Expert tensor axis order in the fused 3D layout~~ **RESOLVED (0c-ii,
+   2026-12-29): `[in_dim, out_dim, n_experts]` — experts on the SLOWEST axis
+   (ne[2])**. gate/up = [n_embd=2048, n_ff_exp=512, n_expert=256]; down =
+   [n_ff_exp=512, n_embd=2048, n_expert=256]. Per-expert contiguous slab of
+   in×out elements (1,048,576 = 4096 IQ blocks), ne[0] fastest within the slab.
+   Evidence: master `qwen4exp.cpp:348-349` create_tensor dims match the file's
+   declared dims exactly (master validates at load; unsloth files run in
+   production); `build_lora_mm_id` → `ggml_mul_mat_id_ext` consumes the 3D
+   tensor directly, no permute (`llama-graph.cpp:2059,2732-2747`); same
+   convention in afmoe/arctic/qwen35moe; strata's splitter passes expert tensors
+   through unchanged (only merged 2D projections get axis-1 splits). GEMV
+   implication: gate/up slab is d_model-fastest → each ffn column is a contiguous
+   2048-elem dot operand (IQ blocks never straddle columns: 2048/256 = 8 per
+   column); down slab is ffn-fastest → strided access or transpose-at-dequant.
 3. hc_down_inject [8192×260]: exact decomposition of 260 (low_rank+count?) and
    sinkhorn iteration semantics.
 4. Indexer top-k selection: per-query or per-block? k-pool row update order?
@@ -360,9 +378,11 @@ KV cache — fits with headroom; cold experts are NVMe reads, not OOM.
    placeholder): per-expert dequant (IQ3_XXS gate/up + IQ3_S/IQ4_XS down via the
    stage-0b kernels) → SwiGLU GEMV using existing int8/f32 kernels. Biggest new code
    in stages 3/6; the dequant half is already done and bit-exact.
-4. **Expert axis order** (open question §6.2): fused 3D `[d_model × ffn × n_experts]`
-   vs `[n_experts × ...]` — must resolve against llama.cpp master split segments +
-   strata packer before per-expert slicing works. Stage 0c-ii verification task.
+4. **Expert axis order** (open question §6.2 — **RESOLVED 0c-ii**): `[in_dim,
+   out_dim, n_experts]`, experts slowest; per-expert slab contiguous in×out
+   elements. gate/up d_model-fastest (column-contiguous GEMV operands); down
+   ffn-fastest (transpose-at-dequant or strided). blk.40 nextn/MTP experts are
+   Q4_K, same layout — stage 3b must cover them (dequantize_tensor already does).
 
 ### 8.4 Crate gaps vs strata (stage 6 backlog, NOT 0c)
 
