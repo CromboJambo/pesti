@@ -416,9 +416,9 @@ greedy, Qwen2.5-Coder-1.5B Q4_K_M) measured native **3.40 tok/s decode vs FFI 25
    *slower* than f32; rayon row-parallelism (same pattern as `forward_cpu_naive`) recovered
    and exceeded the f32 path.
 
-Remaining gaps to FFI (decode ratio ~0.26–0.43×; FFI numbers vary 25–41 tok/s with machine
-load): scalar attention, fused dequant+GEMM (dequant is now AVX2 but still materializes the
-weight tile), scalar dot-product accumulation — Phase 2 levers per PURE_RUST_INFERENCE.md.
+Remaining gaps to FFI (decode ratio ~0.26–0.43× scalar / ~0.56× with SIMD dot on; FFI numbers
+vary 25–41 tok/s with machine load): scalar attention, fused dequant+GEMM (dequant is now
+AVX2 but still materializes the weight tile) — Phase 2 levers per PURE_RUST_INFERENCE.md.
 **AVX2 Q4_K/Q6_K block dequant landed** (2026-12-28, `bcbd750`): bit-identical to the scalar
 reference (parity unit tests incl. NaN/Inf payload classes + numpy golden vectors through
 the dispatch); decode 4.86 → 10.64 tok/s (2.19×), prefill 15.0 → 19.9 short / 21.4 → 22.3
@@ -433,6 +433,39 @@ runs only on the final row. Prefill 5.2 → 15.0 tok/s (short prompt), 5.4 → 2
 materializes f32 weights at load *and* raw bytes are now kept alongside; skipping f32
 dequantization for wired tensors is the next structural step (also removes the ~50–160 s
 scalar load-time dequant under load).
+
+### SIMD dot product — PESTI_SIMD_DOT, default OFF (measured 2026-12-28)
+
+AVX2+FMA 8-wide dot kernel for the quantized GEMM (`gguf_weight_loader::dot_avx2`, two
+vector accumulators), gated behind `PESTI_SIMD_DOT=1` because it changes accumulation order
+twice over: lane-split partial sums combined at the end, and FMA's single rounding per
+element. Default off = bit-identical to the historical scalar sequential path (the gate is a
+bool read once per forward call; non-AVX2+FMA hosts fall back to scalar regardless of env).
+
+Speed (Qwen2.5-Coder-1.5B Q4_K_M, jambo i7-12700K, greedy, 64-gen short prompt):
+
+| metric | scalar | SIMD dot | Δ |
+|---|---|---|---|
+| decode | 10.67 tok/s | 18.57 tok/s | **1.74×** |
+| prefill (short) | 19.0 tok/s | 77.1 tok/s | **4.1×** |
+| prefill (570-tok prompt) | 19.9 tok/s | 54.4 tok/s | 2.7× |
+
+Batched prefill benefits most (the m-row dot loops were the dominant cost once dequant went
+AVX2). Decode ratio vs FFI rises to ~0.56×; short-prompt prefill ratio ~0.85×.
+
+Drift: **zero across every direct comparison** — scalar ≡ SIMD ≡ FFI byte-identical on the
+short prompt (64 gen) and the 570-token prompt (32 gen, first 160 chars). Unit gate:
+`dot_f32_avx2_tracks_scalar_within_tolerance` (kernel tracks scalar within accumulated-
+rounding tolerance; bit-identity remains the dequant kernels' contract, where it holds
+exactly). Default-on decision pending — the data above is the input to it.
+
+Open harness question (does not affect the SIMD-dot data): the 8-gen long-prompt A/B run
+shows a deterministic native-vs-FFI divergence at char 39 (reproduced across two binary
+states), while the 32-gen run on the same prompt is identical over the same region.
+Budget-dependent divergence cannot be pure accumulation order; under investigation as a
+possible FFI-arm state artifact (the harness's FFI warmup is hardcoded to 8 tokens and both
+FFI passes share one runner). Earlier notes attributing the char-39 divergence to
+accumulation-order flips are superseded pending that investigation.
 
 ### Audit notes (2026-12-27, crate-wide F-1-class sweep)
 

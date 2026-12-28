@@ -536,6 +536,161 @@ fn avx2_supported() -> bool {
     *SUPPORTED.get_or_init(|| std::arch::is_x86_feature_detected!("avx2"))
 }
 
+/// True once per process if this CPU supports AVX2+FMA (cached cpuid).
+#[cfg(target_arch = "x86_64")]
+fn avx2_fma_supported() -> bool {
+    use std::sync::OnceLock;
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+    })
+}
+
+/// PESTI_SIMD_DOT=1 routes quantized-GEMM dot products through the AVX2+FMA
+/// kernel. Default OFF — deliberately:
+///
+/// - The scalar sequential accumulation in `forward_quantized_cpu` is the
+///   historical reference; with the env unset every result stays bit-identical
+///   to it (golden vectors, parity tests, conformance text unchanged).
+/// - The vector path changes accumulation order twice over: lane-split
+///   partial sums combined at the end, and FMA's single rounding per element.
+///   Near-tie sampling flips therefore move relative to llama.cpp — a
+///   user-visible output change that must be measured (speed + drift) before
+///   anyone defaults it on. See CONFORMANCE.md "SIMD dot" for the data.
+pub(crate) fn simd_dot_enabled() -> bool {
+    use std::sync::OnceLock;
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("PESTI_SIMD_DOT").as_deref() == Ok("1"))
+}
+
+/// Dot product of two equal-length f32 slices. With PESTI_SIMD_DOT=1 on an
+/// AVX2+FMA host this is the vector kernel (NOT bit-identical to scalar — see
+/// [`simd_dot_enabled`]); otherwise the scalar sequential reference, which
+/// callers may rely on for bit-exactness.
+pub(crate) fn dot_product(x: &[f32], w: &[f32]) -> f32 {
+    debug_assert_eq!(x.len(), w.len());
+    #[cfg(target_arch = "x86_64")]
+    if simd_dot_enabled() && avx2_fma_supported() {
+        return unsafe { dot_avx2::dot_f32_avx2(x, w) };
+    }
+    let mut dot = 0.0f32;
+    for i in 0..x.len() {
+        dot += x[i] * w[i];
+    }
+    dot
+}
+
+/// AVX2+FMA f32 dot product for the quantized GEMM hot loop (see
+/// [`simd_dot_enabled`] for why it is env-gated and not bit-identical).
+#[cfg(target_arch = "x86_64")]
+mod dot_avx2 {
+    use std::arch::x86_64::*;
+
+    #[inline(always)]
+    unsafe fn hsum256(v: __m256) -> f32 {
+        // v = [v0..v7]: fold the 128-bit halves, then adjacent pairs, then
+        // lane0 + lane1. Shuffle immediates: 0x4E swaps 128-bit halves,
+        // 0x55 broadcasts lane 1.
+        let lo = _mm256_castps256_ps128(v);
+        let hi = _mm256_extractf128_ps::<1>(v);
+        let s = _mm_add_ps(lo, hi); // [v0+v4, v1+v5, v2+v6, v3+v7]
+        let swapped = _mm_shuffle_ps::<0x4E>(s, s); // [v2+v6, v3+v7, v0+v4, v1+v5]
+        let pairwise = _mm_add_ps(s, swapped); // lanes 0/1 hold the two half-sums
+        let total = _mm_add_ss(pairwise, _mm_shuffle_ps::<0x55>(pairwise, pairwise));
+        _mm_cvtss_f32(total)
+    }
+
+    /// 8-wide FMA dot product: two vector accumulators (16 elements/iter) to
+    /// hide vfmadd latency across the two FMA ports. Accumulation order is
+    /// lane-split — NOT bit-identical to scalar sequential accumulation.
+    /// Tail (< 8 elements) runs scalar after the vector sum. Caller must have
+    /// verified avx2+fma support.
+    #[target_feature(enable = "avx2,fma")]
+    pub(super) unsafe fn dot_f32_avx2(x: &[f32], w: &[f32]) -> f32 {
+        let n = x.len().min(w.len());
+        let mut acc0 = _mm256_setzero_ps();
+        let mut acc1 = _mm256_setzero_ps();
+        let mut i = 0;
+        while i + 16 <= n {
+            acc0 = _mm256_fmadd_ps(
+                _mm256_loadu_ps(x.as_ptr().add(i)),
+                _mm256_loadu_ps(w.as_ptr().add(i)),
+                acc0,
+            );
+            acc1 = _mm256_fmadd_ps(
+                _mm256_loadu_ps(x.as_ptr().add(i + 8)),
+                _mm256_loadu_ps(w.as_ptr().add(i + 8)),
+                acc1,
+            );
+            i += 16;
+        }
+        while i + 8 <= n {
+            acc0 = _mm256_fmadd_ps(
+                _mm256_loadu_ps(x.as_ptr().add(i)),
+                _mm256_loadu_ps(w.as_ptr().add(i)),
+                acc0,
+            );
+            i += 8;
+        }
+        let mut sum = hsum256(_mm256_add_ps(acc0, acc1));
+        while i < n {
+            sum += x[i] * w[i];
+            i += 1;
+        }
+        sum
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod dot_avx2_tests {
+    use super::{avx2_fma_supported, dot_avx2};
+
+    /// Deterministic xorshift64* — same family as the k-quant parity tests.
+    struct Rng(u64);
+    impl Rng {
+        fn next_u32(&mut self) -> u32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) as u32
+        }
+    }
+
+    /// The vector kernel must track the scalar sequential reference within
+    /// accumulated-rounding tolerance (lane-split order + FMA single-rounding
+    /// differ by ~n*eps relative). NOT a bit-identity gate — that contract
+    /// belongs to the dequant kernels, where it holds exactly.
+    #[test]
+    fn dot_f32_avx2_tracks_scalar_within_tolerance() {
+        let mut rng = Rng(0x5EED_DADA_1234_5678);
+        for len in [0usize, 1, 7, 8, 9, 63, 512, 513] {
+            let x: Vec<f32> = (0..len)
+                .map(|_| rng.next_u32() as f64 / u32::MAX as f64 * 4.0 - 2.0)
+                .map(|v| v as f32)
+                .collect();
+            let w: Vec<f32> = (0..len)
+                .map(|_| rng.next_u32() as f64 / u32::MAX as f64 * 4.0 - 2.0)
+                .map(|v| v as f32)
+                .collect();
+
+            let mut scalar = 0.0f32;
+            for i in 0..len {
+                scalar += x[i] * w[i];
+            }
+
+            if !avx2_fma_supported() {
+                continue;
+            }
+            let vec = unsafe { dot_avx2::dot_f32_avx2(&x, &w) };
+            let scale = scalar.abs().max(1.0);
+            assert!(
+                (vec - scalar).abs() <= 1e-4 * scale,
+                "len {len}: vector {vec} vs scalar {scalar}"
+            );
+        }
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 mod k_quant_avx2 {
     use super::{f16_to_f32, get_scale_min_k4};

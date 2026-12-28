@@ -299,6 +299,12 @@ impl Linear {
         use rayon::prelude::*;
         let tile_size = 512;
         let mut staged = vec![0.0f32; n * m];
+        // PESTI_SIMD_DOT=1 switches the inner dot to the AVX2+FMA kernel —
+        // order-changing, env-gated, default off (see
+        // gguf_weight_loader::simd_dot_enabled). Read once per forward call,
+        // not per tile; on hosts without AVX2+FMA dot_product falls back to
+        // the same scalar sequential loop regardless of the env.
+        let simd_dot = crate::gguf_weight_loader::simd_dot_enabled();
 
         staged
             .par_chunks_mut(m)
@@ -328,8 +334,15 @@ impl Linear {
                     for b in 0..m {
                         let x_row = &x[b * k..(b + 1) * k];
                         let mut dot = acc_row[b];
-                        for (i, &w) in w_tile.iter().enumerate() {
-                            dot += x_row[tile_start + i] * w;
+                        if simd_dot {
+                            dot += crate::gguf_weight_loader::dot_product(
+                                &x_row[tile_start..tile_end],
+                                &w_tile,
+                            );
+                        } else {
+                            for (i, &w) in w_tile.iter().enumerate() {
+                                dot += x_row[tile_start + i] * w;
+                            }
                         }
                         acc_row[b] = dot;
                     }
