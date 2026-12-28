@@ -355,6 +355,31 @@ impl LlamaRunner {
         Ok(logits.to_vec())
     }
 
+    /// Decode prompt tokens in n_batch-sized chunks, returning the length of
+    /// the last chunk. A single llama_decode with more tokens than n_batch is
+    /// UB in llama.cpp — observed as a segfault on >512-token prompts with
+    /// the default n_batch=512 (342-token prompts pass; ~570 crash). The
+    /// context's logits/embeddings output set only covers the LAST decode
+    /// call, so callers sample at index `last_chunk_len - 1`.
+    ///
+    /// n_seq_max is always 1 here: `LlamaBatch::add` writes seq_id[..][0]
+    /// unconditionally, so 0-sized slots heap-corrupt (see the NOTE that used
+    /// to live in generate_streaming — embeddings() still had the bug).
+    fn decode_prefill_chunked(&self, tokens: &[LlamaToken], want_logits: bool) -> Result<usize> {
+        let n_batch = (self.context.lock().unwrap().n_batch() as usize).max(1);
+        let mut last_chunk_len = 0;
+        for chunk_start in (0..tokens.len()).step_by(n_batch) {
+            let chunk_end = (chunk_start + n_batch).min(tokens.len());
+            let mut batch = LlamaBatch::new(chunk_end - chunk_start, 1);
+            for (i, tok) in tokens[chunk_start..chunk_end].iter().enumerate() {
+                batch.add(*tok, (chunk_start + i) as i32, &[0], want_logits)?;
+            }
+            self.decode(&mut batch)?;
+            last_chunk_len = chunk_end - chunk_start;
+        }
+        Ok(last_chunk_len)
+    }
+
     /// Run a full generation loop: encode prompt, prefill, then decode token by token.
     pub fn generate(&self, prompt: &str, config: &SamplingConfig) -> Result<GenerationResult> {
         // Clear KV cache from any previous generation to avoid position conflicts
@@ -374,23 +399,11 @@ impl LlamaRunner {
             prompt_len, encode_time
         );
 
-        // Create batch for prompt
-        eprintln!(
-            "DEBUG generate: creating LlamaBatch with n_tokens={}, n_seqs={}",
-            prompt_len, 1
-        );
-        let mut batch = LlamaBatch::new(prompt_len, 1);
-        eprintln!("DEBUG generate: LlamaBatch created");
-        for (i, tok) in prompt_tokens.iter().enumerate() {
-            batch.add(*tok, i as i32, &[0], true)?;
-        }
-        eprintln!("DEBUG generate: added {} tokens to batch", prompt_len);
-
-        // Prefill
+        // Prefill in n_batch-sized chunks — a single oversized llama_decode is
+        // UB (segfault on >n_batch-token prompts). The DEBUG eprintln lines
+        // that bracketed the old single-batch path went away with it.
         let t_prefill_start = Instant::now();
-        eprintln!("DEBUG generate: calling prefill decode");
-        self.decode(&mut batch)?;
-        eprintln!("DEBUG generate: prefill decode succeeded");
+        let last_chunk_len = self.decode_prefill_chunked(&prompt_tokens, true)?;
         let prefill_time = t_prefill_start.elapsed().as_secs_f64() * 1000.0;
         info!(
             "Prefill: {:.2}ms ({:.2} tok/s)",
@@ -398,13 +411,15 @@ impl LlamaRunner {
             prompt_len as f64 / (prefill_time / 1000.0)
         );
 
-        // Sample first token
+        // Sample first token — the logits output set covers only the last
+        // decode call, so the sample point is its final position.
+        let sample_idx = last_chunk_len as i32 - 1;
         let t_first_sample = Instant::now();
         let mut tokens: Vec<LlamaToken> = vec![];
         let mut token = {
             let ctx = self.context.lock().unwrap();
-            let _logits = ctx.get_logits_ith((prompt_len - 1) as i32);
-            sampler.sample(&ctx, (prompt_len - 1) as i32)
+            let _logits = ctx.get_logits_ith(sample_idx);
+            sampler.sample(&ctx, sample_idx)
         };
         tokens.push(token);
         let first_sample_time = t_first_sample.elapsed().as_secs_f64() * 1000.0;
@@ -534,26 +549,19 @@ impl LlamaRunner {
 
         info!("Prompt: {} tokens", prompt_len);
 
-        // Create batch for prompt
-        // NOTE: second arg is n_seq_max (max sequences per token), NOT a
-        // position. Passing 0 allocates zero-sized seq_id slots, and `add()`
-        // always writes seq_id[..][0] → heap corruption. Must be >= 1.
-        let mut batch = LlamaBatch::new(prompt_len, 1);
-        for (i, tok) in prompt_tokens.iter().enumerate() {
-            batch.add(*tok, i as i32, &[0], true)?;
-        }
-
-        // Prefill
+        // Prefill in n_batch-sized chunks (see decode_prefill_chunked — the
+        // n_seq_max NOTE lives there now).
         let t_start = Instant::now();
-        self.decode(&mut batch)?;
+        let last_chunk_len = self.decode_prefill_chunked(&prompt_tokens, true)?;
         let prompt_time = t_start.elapsed().as_secs_f64() * 1000.0;
 
-        // Sample first token
+        // Sample first token — the output set covers only the last decode call.
+        let sample_idx = last_chunk_len as i32 - 1;
         let mut tokens: Vec<LlamaToken> = vec![];
         let mut full_text = String::new();
         let ctx = self.context.lock().unwrap();
-        let _logits = ctx.get_logits_ith((prompt_len - 1) as i32);
-        let mut token = sampler.sample(&ctx, (prompt_len - 1) as i32);
+        let _logits = ctx.get_logits_ith(sample_idx);
+        let mut token = sampler.sample(&ctx, sample_idx);
         tokens.push(token);
 
         // Build token info for first token
@@ -692,17 +700,15 @@ impl LlamaRunner {
     /// Compute embeddings for a prompt.
     pub fn embeddings(&self, prompt: &str) -> Result<Vec<f32>> {
         let tokens = self.encode(prompt, true)?;
-        let mut batch = LlamaBatch::new(tokens.len(), 0);
+        // Chunked prefill (see decode_prefill_chunked). This also fixes a
+        // latent heap-corruption bug: the old LlamaBatch::new(len, 0) passed
+        // n_seq_max=0, and add() writes seq_id[..][0] unconditionally.
+        let last_chunk_len = self.decode_prefill_chunked(&tokens, false)?;
 
-        for (i, tok) in tokens.iter().enumerate() {
-            batch.add(*tok, i as i32, &[0], false)?;
-        }
-
-        self.decode(&mut batch)?;
-
-        // Get embeddings from the last token of the sequence
+        // Get embeddings from the last token of the sequence — the output set
+        // covers only the final decode call.
         let ctx = self.context.lock().unwrap();
-        let emb = ctx.embeddings_ith((tokens.len() - 1) as i32)?;
+        let emb = ctx.embeddings_ith(last_chunk_len as i32 - 1)?;
         Ok(emb.to_vec())
     }
 
