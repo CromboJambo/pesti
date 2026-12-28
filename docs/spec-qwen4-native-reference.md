@@ -184,11 +184,48 @@ doorbell overlap); it currently has **no production callers**. `GgufWeights.raw_
 8. Does strata hy4flash_gguf diverge semantically from llama.cpp anywhere (e.g.
    their own hc/indexer implementation)? Cross-check before trusting either alone.
 
-## 7. Strata speed survey (pending)
+## 7. Strata speed survey (DONE 2026-12-28 → `~/.hermes/cache/scratch/strata_speed_survey.md`)
 
-Subagent survey → `~/.hermes/cache/scratch/strata_speed_survey.md`. Expected inputs
-to stage 6: expert streaming/eviction policy, doorbell CPU/GPU overlap, per-layer
-CUDA graph capture, expert heat learning (`expert_heat.py`), batch formation.
-pesti already has groundwork: `pesti-expert-cache` (tiered cache + heatmap +
-doorbell), `plan.rs` (capture-once replay-many, "inspired by Strata's per-layer
-CUDA graph capture").
+Full file:line evidence + measured-vs-architectural tags in the survey file. Ranked
+by expected pesti payoff:
+
+1. **Two-priority NVMe/RAM expert streaming** — demand reads preempt 512 KiB-chunked
+   speculative prefetch; gate/up compute starts while `down` still reading;
+   prefetch→demand promotion avoids duplicate I/O (`ink_cold_store.hpp:284-397,471-500`,
+   `ssd_stream_scheduler.hpp`, `moe_wave_plan.hpp`). llama.cpp has NO per-token expert
+   residency management. → completes `pesti-expert-cache`'s sketch (2-priority queue,
+   split waits, copyback insert); wire into runner MoE FFN (currently materializes all).
+2. **Zero-sync in-graph CPU/GPU doorbell** — device kernel inside the captured graph
+   writes misses+input to mapped host mailboxes; NUMA-bound AVX pools compute cold
+   experts concurrently; token-end kernels decay counts/promote hot experts
+   (`hybrid_doorbell.h:7-18,37-50`, `hybrid_doorbell.cu:230-368`). → adopt protocol in
+   `pesti-expert-cache/src/doorbell.rs`.
+3. **Whole-pass CUDA graph capture** — pointer-stable buffers (VMM base never moves),
+   graph-key invalidation by address/shape, permanent eager fallback on failure; one
+   launch per token (`ink_runner.cuh:7390-7425`, `forward.cu:3305-3346`). → finish
+   plan.rs CUDA backend with this invalidation pattern.
+4. **Online expert heat + persisted profile** — lazy halve/100-token decay, sampled-CLOCK
+   admission, 32-token-half-life EMA blended with static prior, ranked profile saved/loaded
+   for warm cold-starts (`expert_heat.hpp:11-49`, `ink_elastic_sec4.hpp:36-115`). (`terminal/serve/expert_heat.py` is only a UI viewer.) → upgrade `RoutingHeatMap`.
+5. **KV quantization (int8/fp8/K8V8/K8V4) + 64-token pages** — measured on Qwen4-35B:
+   int8 KL 0.0070, fastest prompt processing (3,604 vs 2,841 tok/s @32K), decode unchanged
+   (`ink_batch.h:14-36`, `docs/QWEN4_35B.md` §5). → pesti kv_cache.rs is plain Vec<f32>;
+   biggest long-context gap; benefits ALL models (not qwen4-gated).
+6. **Adaptive speculative decoding** — cost model + per-position acceptance priors learned
+   per session; lookup drafting 2-5 accepted/check on Qwen4-35B without MTP
+   (`spec/controller.cpp:16-60`, `gpu_sampler.cu`). → port controller + lookup drafter.
+7. **Small-window matvec kernels** — MMVQ-IL interleaved activations (bitwise-identical,
+   per-arch rows tables) + EXPDEC smem expert grouping (~60% scattered-load overhead
+   eliminated). Only pays off once verify windows/batching exist. Copy parity-gate harness.
+8. **Conversation/prompt-state cache** — 57K-token prompt restored in 0.301s via
+   graph-stable device allocations (`conversation_cache.hpp:12-16`).
+
+**Not worth porting**: pipeline-windows multi-GPU (mismatched jambo cards), peer VRAM/UMA
+(3+ cards), batched DMA (no demonstrated e2e gain), QSA rows kernel (Flash-Next-specific).
+Tail-skip (+18-23% on 8-12GB cards, measured) = opt-in flag later; changes outputs.
+**Already in pesti — extend, don't rebuild**: fused decode attention, sampler, plan.rs
+capture abstraction, expert-cache skeleton.
+
+**Sequencing insight**: techniques 1-4 are the qwen4-MoE enablers (stage 6 of §5);
+technique 5 (KV quant) is independent and benefits current models now; 6-8 are
+post-conformance speed work.
