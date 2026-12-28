@@ -254,6 +254,13 @@ doorbell overlap); it currently has **no production callers**. `GgufWeights.raw_
   lands with 4e.
 - **Stage 5 — conformance gate**: teacher-forced top-1 ≥95% + logit r ≥0.99 on
   UD-Q2_K_XL (judge by TF, not free-run — qwen35 lesson).
+  **DONE 2026-12-28 (`aeb774f` + `b9dd154`)**: 48-position gate **PASS** —
+  top-1 46/48 = 95.8%, mean logit r=0.992216 (min 0.9536), native 1979s.
+  Residual-drift root cause: master's Q8_0 matmul kernel noise floor (~1e-2/
+  layer), proven by independent clean-F32 recompute matching pesti at rel=4e-7
+  vs master at 1.2e-2 (§14). Strata-level 40×48 trace profile: no jump layers,
+  QSA < GDN drift, PLE clean; worst position p25 = chaotic amplification of
+  reference-kernel noise through recurrent state, top-1 preserved (§15).
 - **Stage 6 — speed**: integrate expert streaming (strata survey → pesti), finish
   plan.rs CUDA-graph capture for jambo GPUs, measure vs FFI + strata.
 
@@ -310,7 +317,7 @@ doorbell overlap); it currently has **no production callers**. `GgufWeights.raw_
 8. Does strata hy4flash_gguf diverge semantically from llama.cpp anywhere (e.g.
    their own hc/indexer implementation)? Cross-check before trusting either alone.
 
-## 7. Strata speed survey (DONE 2026-12-28 → `~/.hermes/cache/scratch/strata_speed_survey.md`)
+## 7. Strata speed survey (DONE 2026-12-28 → `docs/strata-speed-survey.md`)
 
 Full file:line evidence + measured-vs-architectural tags in the survey file. Ranked
 by expected pesti payoff:
