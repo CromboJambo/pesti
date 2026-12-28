@@ -330,17 +330,9 @@ impl LlamaRunner {
     /// Run inference on a batch of tokens.
     pub fn decode(&self, batch: &mut LlamaBatch) -> Result<()> {
         let mut ctx = self.context.lock().unwrap();
-        eprintln!("DEBUG: calling ctx.decode with {} tokens", batch.n_tokens());
-        match ctx.decode(batch) {
-            Ok(()) => {
-                eprintln!("DEBUG: ctx.decode succeeded");
-                Ok(())
-            }
-            Err(e) => {
-                eprintln!("DEBUG: ctx.decode failed: {}", e);
-                Err(e.into())
-            }
-        }
+        // (Leftover DEBUG eprintlns removed 2026-12-28 — they fired twice per
+        // decode step on every FFI generate call and spammed harness output.)
+        ctx.decode(batch).map_err(Into::into)
     }
 
     /// Get logits for the entire batch.

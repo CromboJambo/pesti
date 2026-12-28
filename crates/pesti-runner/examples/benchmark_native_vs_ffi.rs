@@ -102,7 +102,7 @@ fn main() {
     );
     println!(
         "FFI text: {:?}",
-        &ffi_result.text[..ffi_result.text.len().min(480)]
+        &ffi_result.text[..ffi_result.text.floor_char_boundary(480)]
     );
     // Token IDs, not just text: text comparison conflates sampling divergence
     // with decoder rendering edges (mistral-rs decode vs llama.cpp detokenize
@@ -180,7 +180,7 @@ fn main() {
         .expect("Native: decode failed");
     println!(
         "Native text: {:?}",
-        &native_text[..native_text.len().min(480)]
+        &native_text[..native_text.floor_char_boundary(480)]
     );
     println!("Native tokens: {:?}", native_tokens);
     println!();
@@ -240,7 +240,7 @@ fn main() {
         println!(
             "text agreement: DIVERGE at char {} (common prefix {:?}){}",
             div,
-            &native_text[..div.min(40)],
+            &native_text[..native_text.floor_char_boundary(div.min(40))],
             if ids_agree {
                 "  <- IDs identical: decoder rendering difference, not sampling"
             } else {
