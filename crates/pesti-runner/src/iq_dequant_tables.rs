@@ -793,6 +793,9 @@ pub const KSIGNS_IQ2XS: [u8; 128] = [
 
 pub const KMASK_IQ2XS: [u8; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
 
+/// IQ4_NL kvalues — master ggml-common.h `kvalues_iq4nl` is int8_t with the
+/// first eight entries NEGATIVE; an earlier extraction regex dropped the signs
+/// (fixed 2026-12-28, stage 4e-iii conformance bisect).
 pub const KVALUES_IQ4NL: [i8; 16] = [
-    127, 104, 83, 65, 49, 35, 22, 10, 1, 13, 25, 38, 53, 69, 89, 113,
+    -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
 ];
