@@ -445,7 +445,7 @@ impl PleState {
 /// Grouped RMSNorm over `n_embd` per hc stream; weight `[n_embd, hc]` with
 /// stream-major slices. Master op order mirrored: rms_norm then mul →
 /// `(v · scale) · w` left-associative (:1858-1862 `ggml_mul(ggml_rms_norm(..), w)`).
-fn grouped_rmsnorm(x: &mut [f32], w: &[f32], n_embd: usize, hc: usize, eps: f32) {
+pub(crate) fn grouped_rmsnorm(x: &mut [f32], w: &[f32], n_embd: usize, hc: usize, eps: f32) {
     assert_eq!(x.len(), n_embd * hc);
     assert_eq!(w.len(), n_embd * hc);
     for c in 0..hc {
@@ -459,8 +459,12 @@ fn grouped_rmsnorm(x: &mut [f32], w: &[f32], n_embd: usize, hc: usize, eps: f32)
     }
 }
 
+/// ggml-exact silu: `x / (1 + exp(−x))` — the scalar tail and every SIMD path
+/// of `ggml_vec_silu_f32` agree on this form (ggml-cpu/vec.h:1097-1099).
+/// Note: `qwen35_gdn::silu` uses `x·sigmoid(x)`, which differs by ~1 ulp;
+/// alignment is deferred to the 4e-iii trace comparison.
 fn silu(x: f32) -> f32 {
-    x * sigmoid(x)
+    x / (1.0 + (-x).exp())
 }
 
 /// One PLE injection step for a single decode token.
@@ -829,7 +833,7 @@ mod tests {
                 let pidx = hist - (kern - 1 - k) * dil;
                 acc += w.conv_w[k + kern * c] * padded[pidx][c];
             }
-            conv_out[c] = acc * sigmoid(acc);
+            conv_out[c] = acc / (1.0 + (-acc).exp()); // ggml-exact silu (vec.h:1097)
         }
 
         ring.push(normalized);
