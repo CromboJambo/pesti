@@ -850,6 +850,22 @@ impl LlamaModel {
         let header = &weights.header;
         let config = LlamaConfig::from_gguf_header(header)?;
 
+        // Qwen3.5 hybrid attention cannot be represented by the generic
+        // TransformerLayer: its forward derives the batch width from
+        // num_heads × head_dim and assumes that equals the hidden size,
+        // while Qwen3.5 uses key_length-wide heads (16×256 = 4096 ≠ 2560)
+        // and packs Q|output-gate interleaved into attn_q. Loading succeeds
+        // but forward panics on the width mismatch — fail at load time
+        // instead. The conformance-verified native path for this family is
+        // Qwen35NativeModel (transformer::qwen35_native), which loads
+        // quantized GGUFs through the same dequantized-f32 tensor map.
+        if config.arch == ModelArch::Qwen35 {
+            return Err(RunnerError::ModelLoad(
+                "Qwen3.5 hybrid models require Qwen35NativeModel (transformer::qwen35_native) — the generic LlamaModel attention path assumes num_heads × head_dim == hidden_size and cannot represent Q|gate-interleaved attention"
+                    .to_string(),
+            ));
+        }
+
         let vocab_size = header.vocab_size();
         let rope_config = RopeConfig::new(config.head_dim, config.rope_base, config.max_seq_len);
 
@@ -871,6 +887,25 @@ impl LlamaModel {
                         embed_dim,
                         vocab_size as usize, // Fixed: just vocab_size, not vocab_size * embed_dim
                     )
+                } else if config.arch == ModelArch::Qwen35 {
+                    // Hybrid GGUFs store the table as [embed_dim, vocab] (ne[0]
+                    // fastest). Derive the row count from the dequantized data
+                    // length: header.vocab_size() reads tokenizer.ggml.tokens'
+                    // array length, which can desync from the actual table rows.
+                    // in_features/out_features must describe ONE row — when they
+                    // don't, embed()'s [1,N] branch reads emb_dim = total
+                    // elements and the row slice runs off the end (the panic
+                    // class this branch fixes).
+                    let embed_dim = config.embed_dim;
+                    let vocab = tensor_data.len() / 4 / embed_dim.max(1);
+                    if vocab != vocab_size as usize {
+                        tracing::warn!(
+                            data_vocab = vocab,
+                            header_vocab = vocab_size,
+                            "Qwen35 embedding table rows differ from tokenizer vocab — using data-derived rows"
+                        );
+                    }
+                    Linear::from_f32_weight_with_shape(tensor_data, None, embed_dim, vocab)
                 } else {
                     Linear::from_f32_weight(tensor_data, None)
                 }
@@ -894,6 +929,14 @@ impl LlamaModel {
                         embed_dim,
                         vocab,
                     ))
+                } else if config.arch == ModelArch::Qwen35 {
+                    // Same [embed_dim, vocab] layout as the embedding table; derive
+                    // the row count from the data length (see token_embeddings).
+                    let embed_dim = config.embed_dim;
+                    let vocab = tensor_data.len() / 4 / embed_dim.max(1);
+                    Some(Linear::from_f32_weight_with_shape(
+                        tensor_data, None, embed_dim, vocab,
+                    ))
                 } else {
                     Some(Linear::from_f32_weight(tensor_data, None))
                 }
@@ -906,6 +949,10 @@ impl LlamaModel {
                 if matches!(config.arch, ModelArch::Qwen2 | ModelArch::Qwen3) {
                     let embed_dim = config.embed_dim;
                     let vocab = vocab_size as usize;
+                    Linear::from_f32_weight_with_shape(tensor_data, None, embed_dim, vocab)
+                } else if config.arch == ModelArch::Qwen35 {
+                    let embed_dim = config.embed_dim;
+                    let vocab = tensor_data.len() / 4 / embed_dim.max(1);
                     Linear::from_f32_weight_with_shape(tensor_data, None, embed_dim, vocab)
                 } else {
                     Linear::from_f32_weight(tensor_data, None)
@@ -2392,10 +2439,10 @@ impl LlamaModel {
             }
         };
 
-        // Use explicit Qwen2/Qwen3 dimensions from config to avoid
+        // Use explicit Qwen2/Qwen3/Qwen35 dimensions from config to avoid
         // shape-metadata inconsistencies in GGUF K-family quantizations.
         let (w1_in, w1_out, w2_in, w2_out, w3_in, w3_out) =
-            if matches!(config.arch, ModelArch::Qwen2 | ModelArch::Qwen3) {
+            if matches!(config.arch, ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35) {
                 let hidden = config.embed_dim;
                 let intermediate = config.intermediate_dim;
                 (
@@ -2780,10 +2827,10 @@ impl LlamaModel {
             }
         };
 
-        // Use explicit Qwen2/Qwen3 dimensions from config to avoid
+        // Use explicit Qwen2/Qwen3/Qwen35 dimensions from config to avoid
         // shape-metadata inconsistencies in GGUF K-family quantizations.
         let (w1_in, w1_out, w2_in, w2_out, w3_in, w3_out) =
-            if matches!(config.arch, ModelArch::Qwen2 | ModelArch::Qwen3) {
+            if matches!(config.arch, ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35) {
                 let hidden = config.embed_dim;
                 let intermediate = config.intermediate_dim;
                 (
