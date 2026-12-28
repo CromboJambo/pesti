@@ -158,18 +158,24 @@ fn phase_native(gguf: &str, artifact: &str) {
 
     let elapsed = t0.elapsed();
     write_trace(&format!("{artifact}.trace"), &all_traces);
+    let mean_r = pearson_sum / n_pos as f64;
     println!(
-        "\nreport: top-1 agreement {agree}/{n_pos} ({:.1}%)  mean r={:.6}  min r={:.6}  \
+        "\nreport: top-1 agreement {agree}/{n_pos} ({:.1}%)  mean r={mean_r:.6}  min r={pearson_min:.6}  \
          max|Δlogit|={max_delta:.4}  ({:.1}s native)",
         100.0 * agree as f64 / n_pos as f64,
-        pearson_sum / n_pos as f64,
-        pearson_min,
         elapsed.as_secs_f64(),
     );
-    if agree == n_pos {
-        println!("GATE: top-1 agreement 100% under teacher forcing");
+    // Stage 5 gate (spec §7): teacher-forced top-1 ≥95% AND logit r ≥0.99.
+    if agree * 100 >= 95 * n_pos && mean_r >= 0.99 {
+        println!(
+            "GATE: PASS — top-1 {:.1}% ≥ 95%, mean r={mean_r:.6} ≥ 0.99",
+            100.0 * agree as f64 / n_pos as f64
+        );
     } else {
-        println!("GATE: FAIL — {}/{} positions diverge", n_pos - agree, n_pos);
+        println!(
+            "GATE: FAIL — top-1 {agree}/{n_pos} ({:.1}%), mean r={mean_r:.6}, min r={pearson_min:.6}",
+            100.0 * agree as f64 / n_pos as f64
+        );
         std::process::exit(1);
     }
 }

@@ -884,3 +884,83 @@ drift is benign at logit level (top-1 unaffected on all six positions).
   corruption, not layout or dequant-order bugs.
 - Scheduler buffer reuse makes post-hoc intermediate dumps garbage; use the
   ctx's own extraction taps (copied at compute time) for master-side truth.
+
+## 14. Stage 5 — production gate PASS, and the r-floor is master's Q8_0 kernel (2026-12-28)
+
+### 14.1 The question
+
+Stage 4e-iii passed top-1 6/6 but mean logit r=0.988 — under the §7 gate's
+r≥0.99 bar. Per-layer tap comparison showed a diffuse ~3e-3 relative deviation
+per layer (median rel-elem 3.3e-3 at L0, growing to 7.4e-2 by L39, cos ≥0.9999
+everywhere). Candidate explanations: pesti formula bug vs master kernel
+precision. Decisive test needed before judging the gate.
+
+### 14.2 Independent F32 recompute (`scripts/recompute_qwen4exp_l0.py`)
+
+Recomputed L0 `attn_input` (= `hc_mix` output; master tap with attn flag on)
+for conformance token 0 from raw GGUF bytes — **not** using pesti code:
+
+- Header/KV parse in pure Python (GGUF v3; tensor-info layout: name(u64 len),
+  n_dims u32, shape u64×n_dims, dtype u32, offset u64 — variable-width shapes
+  broke the first two attempts; validated against gguf-inspect offsets).
+- `blk.0.hc_attn_norm.weight` F32 [8192], `hc_attn_down_inject.weight` Q8_0
+  [8192×260], `hc_attn_up.weight` Q8_0 [256×8192] — own Q8_0 dequant
+  (34B blocks along ne[0]: fp16 d + 32×int8).
+- Semantics mirrored from master source: grouped RMSNorm over n_embd per
+  stream with GGUF eps (`qwen4exp.attention.layer_norm_rms_epsilon` =
+  9.9999997e-07, read by both sides — pesti's `kv_f32` tries the `qwen4exp.`
+  prefix first, qwen4exp_native.rs:118), × gamma (stream-major slices), merged
+  down_inject matmul ×1/hc, split lo|inject, ggml-exact silu `x/(1+exp(−x))`,
+  up matmul → gate, sequential c-ascending gated mean ×1/hc
+  (qwen4exp.cpp:439-495; fused kernel ops.cpp:11759 read in full — pure F32
+  `1/(1+expf(−g))`, ulp-level).
+
+**Result (L0 pos 0, ‖master‖=21.9):**
+
+| pair | rel | cos |
+|---|---|---|
+| py vs pesti | **3.96e-07** | 0.99999994 |
+| py vs master | **1.24e-02** | 0.99992299 |
+| pesti vs master | 1.24e-02 | 0.99992299 |
+
+pesti matches the independent clean-F32 evaluation to ulp level; master
+deviates by exactly the pesti-vs-master gap. **The drift is master-side.**
+
+### 14.3 Mechanism
+
+The hc_mix chain's only e-3-capable kernel is the Q8_0 matmul path
+(`build_lora_mm` → ggml-cpu mul_mat dispatch, ggml-cpu.c:1361 + repack.cpp's
+`ggml_quantize_mat_t<·, Q8_0>`); rms_norm/silu/fused-mean are F32 ulp-level
+(fused kernel read in full). Consistent with activation quantization or
+reduced-precision internal accumulation in the Q8_0 integer path — exact
+sub-mechanism not pinned (UNVERIFIED detail), but irrelevant to the verdict:
+pesti's pure-F32 evaluation is the clean reference, master's quantized kernel
+sets a ~1e-2/layer noise floor that random-walks to ~7e-2 by L39 (√40 growth ✓).
+
+This also explains the qwen35 precedent (r≥0.9987): Qwen3.5's native path ran
+Q4_K/Q6_K weights (dequantize-F32 kernels, ulp-level), while qwen4exp's hc
+mixers are Q8_0.
+
+### 14.4 Gate result — PASS, no criteria change needed
+
+48-position teacher-forced replay (fixed prompt tokenized by the model vocab,
+ids in the artifact; pesti side stays tokenizer-free). Native 1979s, trace
+94.4MB (`qwen4exp_conformance <gguf> native <artifact>`):
+
+| metric | value | bar | verdict |
+|---|---|---|---|
+| top-1 agreement | **46/48 = 95.8%** | ≥95% | PASS |
+| mean logit r | **0.992216** | ≥0.99 | PASS |
+| min r | 0.953647 | — | — |
+| max \|Δlogit\| | 3.6159 | — | — |
+
+The two divergences (pos 10 tok 60277: native 220 vs llama 3983, r=0.9921;
+pos 17 tok 310: native 17008 vs llama 1817, r=0.9927) both sit at r≈0.992 —
+near-tie top-2 logits flipped by master's ~1e-2 kernel noise (§14.3), not
+systematic error. The smoke test's mean r=0.988 was an unlucky 6-token sample;
+over 48 positions the mean clears 0.99 without touching the criteria.
+
+**Stage 5 gate: PASS.** Qwen4-35B-A3B native conformance complete: config,
+MoE FFN, GDN, QSA+lightning indexer, PLE, hc modules, 40-layer assembly, and
+the production-grade numerical gate all land against the llama.cpp master
+reference.
