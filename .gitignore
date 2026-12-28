@@ -56,3 +56,4 @@ scratch/
 # Delete: debug_*.rs (legacy), probe_*.rs (replaced by Week 15 probes), hermes-*.rs (Hermes-specific)
 docs/
 .hermes/plans/
+.deps/

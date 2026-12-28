@@ -150,4 +150,10 @@ reqwest = { version = "0.12", features = ["json", "blocking"] }
 inherits = "release"
 debug = 2
 
+# Local fork with the qwen4 pre-tokenizer registration cherry-picked from
+# llama.cpp master (QWEN35 splitter + ignore_merges). Remove this section and
+# .deps/llama-cpp-sys-2 once a released llama-cpp-sys-2 carries it upstream.
+[patch.crates-io]
+llama-cpp-sys-2 = { path = ".deps/llama-cpp-sys-2" }
+
 
