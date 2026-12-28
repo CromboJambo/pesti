@@ -41,6 +41,7 @@ pub enum ModelArch {
     Qwen2,
     Qwen3,
     Qwen35,
+    Qwen4Exp,
     Phi3,
     Mixtral,
     Starcoder2,
@@ -84,6 +85,7 @@ impl LlamaConfig {
             "qwen2" => ModelArch::Qwen2,
             "qwen3" => ModelArch::Qwen3,
             "qwen35" => ModelArch::Qwen35,
+            "qwen4exp" => ModelArch::Qwen4Exp,
             "phi3" => ModelArch::Phi3,
             "mixtral" => ModelArch::Mixtral,
             "starcoder2" => ModelArch::Starcoder2,
@@ -862,6 +864,17 @@ impl LlamaModel {
         if config.arch == ModelArch::Qwen35 {
             return Err(RunnerError::ModelLoad(
                 "Qwen3.5 hybrid models require Qwen35NativeModel (transformer::qwen35_native) — the generic LlamaModel attention path assumes num_heads × head_dim == hidden_size and cannot represent Q|gate-interleaved attention"
+                    .to_string(),
+            ));
+        }
+
+        // Qwen4-exp: hyper-connections, GDN/SSM + indexer hybrid attention, PLE,
+        // and fused 3D MoE experts are all outside the generic LlamaModel's reach.
+        // Config derivation lives in transformer::qwen4exp_native (stage 2); the
+        // native model itself lands with stages 3-4.
+        if config.arch == ModelArch::Qwen4Exp {
+            return Err(RunnerError::ModelLoad(
+                "Qwen4-exp requires the native path (transformer::qwen4exp_native, stage 3+) — the generic LlamaModel cannot represent hyper-connections, GDN/SSM layers, indexer attention, PLE, or fused MoE experts"
                     .to_string(),
             ));
         }

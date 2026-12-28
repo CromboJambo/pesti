@@ -228,9 +228,16 @@ doorbell overlap); it currently has **no production callers**. `GgufWeights.raw_
   found`. Structural gap, not a cherry-pick fix. Baseline instead: **strata**
   (production-proven on exactly this family) for speed; llama.cpp **master** source
   (`scratch/llama-cpp-master`) as the semantic reference for native math.
-- **Stage 2 — config + arch mapping**: `qwen4exp.*` key derivation; native path
-  accepts "qwen4exp" (extend `derive_config` arch check + key prefix); ModelArch
-  variant or string-based routing (decide: qwen35_native.rs uses strings).
+- **Stage 2 — config + arch mapping**: **DONE 2026-12-29** — `qwen4exp_native.rs`:
+  header-level `derive_config(&GgufHeader)` (lazy-load compatible; no tensor
+  materialization) covering all qwen4exp.* keys incl. bool/int32/uint64 arrays;
+  routing decision = **hybrid, qwen35 pattern**: `ModelArch::Qwen4Exp` variant for
+  detection + generic-path rejection in `from_gguf_weights`, string arch check inside
+  the native module. Real-file test asserts every value against the stage-0 KV dump.
+  New facts: `attention.recurrent_layers` is a BOOL array (GGUF type 7 — parser
+  yields `GgufKvValue::Bool`, integer accessors skip it); blk.40 (MTP) = full
+  attention + compress_ratio 4; PLE table carries 498 reserved rows beyond
+  Σ head_vocab_sizes (160,003,584 cols vs 160,003,086 summed).
 - **Stage 3 — MoE FFN native**: router + top-k + shared expert; unit-test router
   logits vs FFI intermediate capture if feasible, else stage-gated e2e.
 - **Stage 4 — hc + indexer + PLE semantics**: extract exact math from
@@ -271,7 +278,10 @@ doorbell overlap); it currently has **no production callers**. `GgufWeights.raw_
 5. PLE forward: n-gram hash → embedding lookup → conv → add to residual where?
    **Table identified**: `per_layer_token_embd.weight [128×160003584] IQ4_NL` lives
    in split part 2 (128 = embedding_length_per_layer_input; 160M ≈ Σ head_vocab_sizes
-   over 16 n-gram heads). Lookup semantics still open.
+   over 16 n-gram heads). Lookup semantics still open. **Geometry refined (stage 2)**:
+   Σ head_vocab_sizes = 160,003,086 exactly; head_offsets are exact cumulative sums
+   of sizes; the table carries 498 reserved/padding rows beyond the head ranges —
+   reservation scheme open.
 6. compress_ratios=4: KV-cache compression for those layers — how does it interact
    with the indexer's selected positions?
 7. ssm_beta_alpha [d×64] split order (beta|alpha vs alpha|beta).
