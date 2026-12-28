@@ -321,12 +321,15 @@ impl Linear {
             let (nx, act_scales, act_sums) =
                 crate::gguf_weight_loader::gemv_i8::quantize_activations_i8(&x[..k]);
             staged
-                .par_chunks_mut(1)
+                .par_chunks_mut(32) // EXPERIMENT: coarse chunks, per-row kernel inside
                 .enumerate()
-                .for_each(|(o, acc_row)| {
-                    acc_row[0] = crate::gguf_weight_loader::gemv_q4k_row(
-                        raw_bytes, k, o, &nx, &act_scales, &act_sums,
-                    );
+                .for_each(|(chunk_idx, acc_rows)| {
+                    let o0 = chunk_idx * 32;
+                    for (r, acc) in acc_rows.iter_mut().enumerate() {
+                        *acc = crate::gguf_weight_loader::gemv_q4k_row(
+                            raw_bytes, k, o0 + r, &nx, &act_scales, &act_sums,
+                        );
+                    }
                 });
         } else {
             staged
