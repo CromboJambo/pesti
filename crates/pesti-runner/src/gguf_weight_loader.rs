@@ -207,7 +207,7 @@ fn dequantize_tensor(tensor: &GgufTensorInfo, raw_data: &[u8]) -> Result<Vec<u8>
     let dtype = GgufDtype::from_u32(tensor.dtype);
     let claimed_element_count = tensor.element_count() as usize;
 
-    // Detect dtype mismatch: reverse inference for K-family quant types
+    // Detect dtype mismatch: reverse inference for K-family and IQ quant types
     let (inferred_dtype, inferred_element_count) = if matches!(
         dtype,
         GgufDtype::Q4_K
@@ -216,11 +216,15 @@ fn dequantize_tensor(tensor: &GgufTensorInfo, raw_data: &[u8]) -> Result<Vec<u8>
             | GgufDtype::Q8_K
             | GgufDtype::Q2_K
             | GgufDtype::Q3_K
+            | GgufDtype::IQ3_XXS
+            | GgufDtype::IQ3_S
+            | GgufDtype::IQ4_XS
+            | GgufDtype::IQ4_NL
     ) {
-        // For K-family, use the claimed dtype but recalculate element count from data size.
-        // Canonical ggml K-quant block sizes (bytes per 256-element block), from ggml-common.h
-        // static_asserts: Q2_K=84, Q3_K=110, Q4_K=144, Q5_K=176, Q6_K=210, Q8_K=292.
-        // Every K-quant block holds exactly QK_K = 256 elements.
+        // For K/IQ-family, use the claimed dtype but recalculate element count from data size.
+        // Canonical ggml block sizes (bytes per block), from ggml-common.h
+        // static_asserts: Q2_K=84, Q3_K=110, Q4_K=144, Q5_K=176, Q6_K=210, Q8_K=292;
+        // IQ3_XXS=98/256, IQ3_S=110/256, IQ4_XS=136/256, IQ4_NL=18/32.
         let (block_size, elements_per_block) = match dtype {
             // All Q4_K variants share the block_q4_K layout (144 B / 256 elem)
             GgufDtype::Q4_K => (144, 256),
@@ -229,20 +233,24 @@ fn dequantize_tensor(tensor: &GgufTensorInfo, raw_data: &[u8]) -> Result<Vec<u8>
             GgufDtype::Q8_K => (292, 256),
             GgufDtype::Q2_K => (84, 256),
             GgufDtype::Q3_K => (110, 256),
-            // Non-K-family quant types - shouldn't reach here but just in case
+            GgufDtype::IQ3_XXS => (98, 256),
+            GgufDtype::IQ3_S => (110, 256),
+            GgufDtype::IQ4_XS => (136, 256),
+            GgufDtype::IQ4_NL => (18, 32),
+            // Non-K/IQ-family quant types - shouldn't reach here but just in case
             _ => return dequantize_tensor(tensor, raw_data),
         };
 
         let num_blocks = raw_data.len() / block_size;
         let inferred_count = num_blocks * elements_per_block;
 
-        // Use inferred count from actual data size for K-family types
+        // Use inferred count from actual data size for K/IQ-family types
         // This handles GGUF files with incorrect tensor shape claims
         tracing::debug!(
             tensor = %tensor.name,
             inferred = inferred_count,
             claimed = claimed_element_count,
-            "Q4_K — using inferred element count: {} blocks × {} elem/block",
+            "K/IQ-family — using inferred element count: {} blocks × {} elem/block",
             num_blocks, elements_per_block
         );
         (dtype, inferred_count)
@@ -366,6 +374,28 @@ fn dequantize_tensor(tensor: &GgufTensorInfo, raw_data: &[u8]) -> Result<Vec<u8>
                 .flat_map(|v| v.to_le_bytes())
                 .collect())
         }
+        // IQ-family (stage 0b): pure-Rust ports of llama.cpp master's
+        // dequantize_row_iq* — bit-exact vs the C reference harness.
+        GgufDtype::IQ3_XXS => Ok(crate::iq_dequant::dequantize_iq3_xxs(raw_data)
+            .map_err(|e| RunnerError::Dequant(tensor.name.clone(), e.to_string()))?
+            .into_iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect()),
+        GgufDtype::IQ3_S => Ok(crate::iq_dequant::dequantize_iq3_s(raw_data)
+            .map_err(|e| RunnerError::Dequant(tensor.name.clone(), e.to_string()))?
+            .into_iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect()),
+        GgufDtype::IQ4_XS => Ok(crate::iq_dequant::dequantize_iq4_xs(raw_data)
+            .map_err(|e| RunnerError::Dequant(tensor.name.clone(), e.to_string()))?
+            .into_iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect()),
+        GgufDtype::IQ4_NL => Ok(crate::iq_dequant::dequantize_iq4_nl(raw_data)
+            .map_err(|e| RunnerError::Dequant(tensor.name.clone(), e.to_string()))?
+            .into_iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect()),
         GgufDtype::I8 | GgufDtype::I16 | GgufDtype::I32 | GgufDtype::I64 => Ok(raw_data.to_vec()),
         GgufDtype::Unknown(_) => Err(RunnerError::Gguf(pesti_gguf::GgufError::Io(format!(
             "Unknown GGUF dtype {} for tensor '{}'",

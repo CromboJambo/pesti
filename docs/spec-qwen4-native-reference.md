@@ -189,13 +189,37 @@ doorbell overlap); it currently has **no production callers**. `GgufWeights.raw_
 - **Stage 0 — load-path prerequisites** (unblocks everything):
   - 0a. Split GGUF: determine part-2 format (header vs raw continuation); support
     via concatenation or parser continuation offsets.
+    **DONE 2026-12-28 (`ca8a28e`)**: `pesti-gguf/src/split.rs` — `parse_gguf_split()`
+    resolves every tensor to its declaring segment at that segment's own data-section
+    offset; loader (`load_gguf_weights*`) is segment-aware. Verified on the real file:
+    912 tensors / 2 segments, PLE table at segment 1 offset 192.
   - 0b. IQ dequant kernels: IQ3_XXS, IQ3_S, IQ4_XS, IQ4_NL (minimum for this file;
     consider full IQ family — fleet UD files use more). Reference: llama.cpp
     `src/llama-quant.cpp` / imatrix-quants. Cross-test strategy: strata format
     vectors if available, else end-to-end vs FFI generation.
+    **DONE 2026-12-28**: pure-Rust ports in `pesti-runner/src/iq_dequant.rs` +
+    mechanically-generated tables (`iq_dequant_tables.rs`, entry counts asserted
+    against master's `ggml-common.h`). Dual-reference verification vs a standalone C
+    harness compiled from llama.cpp **master** (vendored 0.6.0 lacks these kernels'
+    current form): bit-exact on synthetic goldens (embedded in-repo, 4 formats) AND
+    real Qwen4-exp tensor slices — 8192 blocks/format vs master C, byte-identical:
+    IQ3_XXS `blk.0.ffn_gate_exps`, IQ3_S `blk.0.ffn_down_exps`, IQ4_XS
+    `blk.16.ffn_down_exps`, IQ4_NL `per_layer_token_embd` (cross-segment).
+    Tooling: `examples/iq_verify.rs` (`--scan` inventories IQ tensors; extract mode
+    dumps raw+f32 for harness comparison). Wired into `dequantize_tensor` + K/IQ
+    inference block sizes.
+    **New dtype-layout fact**: `ffn_down_exps` is IQ3_S for blk 0–15 but IQ4_XS for
+    blk 16–39; `token_embd.weight` and the PLE table are IQ4_NL. Gate/up experts are
+    IQ3_XXS on all 40 blocks.
   - 0c. Lazy/streaming load design (expert-cache integration sketch).
-- **Stage 1 — FFI baseline**: conformance corpus capture on UD-Q2_K_XL via
-  pesti-cli FFI runner (oracle works: llama.cpp 0.1.161 has LLM_ARCH_QWEN4EXP).
+- **Stage 1 — FFI baseline**: ~~conformance corpus capture on UD-Q2_K_XL via
+  pesti-cli FFI runner~~ **DEFERRED 2026-12-28**: the local llama-cpp-sys-2 fork
+  fixes the `qwen4` pre-tokenizer, but vendored llama.cpp 0.6.0 predates master's
+  qwen4exp hyper-connection tensor rework (`hc_*_down_inject` merged weights) that
+  the unsloth conversion targets — FFI load fails on `blk.0.hc_attn_down.weight not
+  found`. Structural gap, not a cherry-pick fix. Baseline instead: **strata**
+  (production-proven on exactly this family) for speed; llama.cpp **master** source
+  (`scratch/llama-cpp-master`) as the semantic reference for native math.
 - **Stage 2 — config + arch mapping**: `qwen4exp.*` key derivation; native path
   accepts "qwen4exp" (extend `derive_config` arch check + key prefix); ModelArch
   variant or string-based routing (decide: qwen35_native.rs uses strings).

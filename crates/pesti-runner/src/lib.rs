@@ -25,6 +25,8 @@ pub mod error;
 pub mod error_stub;
 pub mod gguf_weight_loader;
 pub mod inertia; // Computational inertia subsystem
+pub mod iq_dequant; // IQ3_XXS/IQ3_S/IQ4_XS/IQ4_NL dequantization (stage 0b)
+mod iq_dequant_tables; // GENERATED lookup tables — see iq_dequant.rs
 pub mod inference_engine;
 pub mod kernel;
 pub mod memory_pool; // Pre-allocated device memory pool for efficiency
