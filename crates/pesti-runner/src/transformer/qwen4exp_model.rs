@@ -38,6 +38,8 @@
 //!   embedding (IQ4_NL row gathers), routed MoE experts (per-selected-expert
 //!   slab dequant inside [`moe_ffn_forward`]).
 
+use std::borrow::Cow;
+
 use crate::error::{Result, RunnerError};
 use crate::transformer::qwen4exp_attn::{
     QsaLayerWeights, QsaState, Qwen4ExpAttnDims, qwen4exp_attn_decode_step,
@@ -95,8 +97,9 @@ pub fn qsa_dims_from_cfg(cfg: &Qwen4ExpConfig, il: usize) -> Qwen4ExpAttnDims {
 // ---------------------------------------------------------------------------
 
 /// One main-stack layer. Role flags derive from the config lists; weights are
-/// tier-D f32 except the raw MoE expert slabs (tier T) and optional PLE table.
-pub struct Qwen4ExpLayer {
+/// tier-D f32 except the raw MoE expert slabs (tier T — borrowed, e.g. mmap-
+/// backed by the GGUF loader) and optional PLE table.
+pub struct Qwen4ExpLayer<'a> {
     pub il: usize,
     /// `recurrent_layers[il] == 1` → GDN sublayer; else full attention + QSA.
     pub is_recr: bool,
@@ -114,13 +117,13 @@ pub struct Qwen4ExpLayer {
     /// Router `[n_embd × n_expert]` F32 colmajor.
     pub moe_router: Vec<f32>,
     /// Routed gate experts, raw `[n_embd, n_ff_exp, n_expert]`.
-    pub gate_exps: Vec<u8>,
+    pub gate_exps: Cow<'a, [u8]>,
     pub gate_dtype: u32,
     /// Routed up experts, raw, same layout.
-    pub up_exps: Vec<u8>,
+    pub up_exps: Cow<'a, [u8]>,
     pub up_dtype: u32,
     /// Routed down experts, raw `[n_ff_exp, n_embd, n_expert]`.
-    pub down_exps: Vec<u8>,
+    pub down_exps: Cow<'a, [u8]>,
     pub down_dtype: u32,
     /// Shared-expert gate vector `[n_embd]` F32.
     pub gate_inp_shexp: Vec<f32>,
@@ -129,19 +132,22 @@ pub struct Qwen4ExpLayer {
 }
 
 /// Full native model: config + per-layer weights + head + tier-T tables.
-pub struct Qwen4ExpModel {
+/// Tier-T raw tensors are borrowed (GGUF loader mmaps the split parts and
+/// hands out `'static` slices); owned `Cow::Owned` keeps synthetic tests
+/// self-contained.
+pub struct Qwen4ExpModel<'a> {
     pub cfg: Qwen4ExpConfig,
     /// Main-stack layers only (MTP/nextn deferred, §9.6).
-    pub layers: Vec<Qwen4ExpLayer>,
+    pub layers: Vec<Qwen4ExpLayer<'a>>,
     /// Final mixer = output norm (`output_hc_{norm,down,up}`); down-only path,
     /// `down_inject = None` (:650-663).
     pub head: HcMixWeights,
     /// Shared GDN dims (all recurrent layers use the same ssm geometry).
     pub gdn_dims: Qwen35GdnDims,
     /// Tier T: `token_embd.weight` IQ4_NL `[n_embd × vocab]` row-lazy.
-    pub token_embd_raw: Option<Vec<u8>>,
+    pub token_embd_raw: Option<Cow<'a, [u8]>>,
     /// Tier T: `per_layer_token_embd.weight` IQ4_NL PLE table.
-    pub ple_table_raw: Option<Vec<u8>>,
+    pub ple_table_raw: Option<Cow<'a, [u8]>>,
     /// PLE config (Some iff any layer `is_ple`).
     pub ple_cfg: Option<PleConfig>,
     /// Tier D lm_head (`output.weight` Q6_K dequantized, colmajor f32).
@@ -149,7 +155,7 @@ pub struct Qwen4ExpModel {
     pub output_w: Option<Vec<f32>>,
 }
 
-impl Qwen4ExpModel {
+impl Qwen4ExpModel<'_> {
     /// Consistency checks over roles, dims and tier-T geometry. The real GGUF
     /// wiring calls this once at load; tests call it explicitly.
     pub fn validate(&self) -> Result<()> {
@@ -536,7 +542,7 @@ mod tests {
     /// Synthetic 3-layer model: [GDN, GDN, QSA(attn)], n_embd=512, hc=2.
     /// `with_ple` turns layer 0 into a PLE+GDN layer (PLE requires GDN,
     /// master :200-202) and adds the tier-T table + config.
-    fn synth_model(with_ple: bool) -> Qwen4ExpModel {
+    fn synth_model(with_ple: bool) -> Qwen4ExpModel<'static> {
         let mut seed = 0x51_7E_4E_u32;
         let (n_embd, hc, hc_lr, vocab, ctx) = (512usize, 2usize, 6usize, 16usize, 16usize);
         let hc_dim = n_embd * hc;
@@ -677,11 +683,11 @@ mod tests {
                 qsa,
                 ple,
                 moe_router: rand_vec(&mut seed, n_embd * n_expert, 0.1),
-                gate_exps,
+                gate_exps: Cow::Owned(gate_exps),
                 gate_dtype: 0, // F32 passthrough
-                up_exps,
+                up_exps: Cow::Owned(up_exps),
                 up_dtype: 0,
-                down_exps,
+                down_exps: Cow::Owned(down_exps),
                 down_dtype: 0,
                 gate_inp_shexp: rand_vec(&mut seed, n_embd, 0.1),
                 shared,
@@ -702,7 +708,7 @@ mod tests {
         let (ple_table_raw, ple_cfg) = if with_ple {
             // 64 rows (16 heads × vocab 4), one 32-elem block per row.
             (
-                Some(iq4_nl_clean_blocks(64, 0xB0B)),
+                Some(Cow::Owned(iq4_nl_clean_blocks(64, 0xB0B))),
                 PleConfig::from_qwen4exp_config(&cfg).ok(),
             )
         } else {
@@ -714,7 +720,7 @@ mod tests {
             layers,
             head,
             gdn_dims,
-            token_embd_raw: Some(token_embd_raw),
+            token_embd_raw: Some(Cow::Owned(token_embd_raw)),
             ple_table_raw,
             ple_cfg,
             output_w: Some(rand_vec(&mut seed, n_embd * vocab, 0.1)),
