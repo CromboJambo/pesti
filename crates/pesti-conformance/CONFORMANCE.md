@@ -416,9 +416,14 @@ greedy, Qwen2.5-Coder-1.5B Q4_K_M) measured native **3.40 tok/s decode vs FFI 25
    *slower* than f32; rayon row-parallelism (same pattern as `forward_cpu_naive`) recovered
    and exceeded the f32 path.
 
-Remaining gaps to FFI (decode ratio ~0.14×; FFI numbers vary 25–41 tok/s with machine load,
-native decode is stable at ~4.8): scalar dequantization (no SIMD fused kernel), scalar
-attention — Phase 2 levers per PURE_RUST_INFERENCE.md. **Sequential prefill is closed**
+Remaining gaps to FFI (decode ratio ~0.26–0.43×; FFI numbers vary 25–41 tok/s with machine
+load): scalar attention, fused dequant+GEMM (dequant is now AVX2 but still materializes the
+weight tile), scalar dot-product accumulation — Phase 2 levers per PURE_RUST_INFERENCE.md.
+**AVX2 Q4_K/Q6_K block dequant landed** (2026-12-28, `bcbd750`): bit-identical to the scalar
+reference (parity unit tests incl. NaN/Inf payload classes + numpy golden vectors through
+the dispatch); decode 4.86 → 10.64 tok/s (2.19×), prefill 15.0 → 19.9 short / 21.4 → 22.3
+(342-tok), generated text byte-identical to the pre-AVX2 baseline. **Sequential prefill is
+closed**
 (2026-12-27): generate()'s CPU path now runs chunked batched prefill (PESTI_PREFILL_CHUNK,
 default 512) via `forward_layers_with_cache_batch` — K/V appended row-by-row under
 all-active masking keeps per-row math bit-identical to the sequential path (verified: text
