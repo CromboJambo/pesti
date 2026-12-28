@@ -87,9 +87,10 @@ BF16 24, Q4_K 17, **IQ4_XS 16**, Q6_K 1 (output), **IQ4_NL 1** (token_embd), F16
 
 Root: `~/.cargo/registry/src/index.crates.io-*/llama-cpp-sys-2-0.1.161/llama.cpp/`
 
-**ORACLE BLOCKER FOUND + FIXED VIA LOCAL FORK (2026-12-28):** 0.1.161 has
-`LLM_ARCH_QWEN4EXP` but its vocab loader rejects the file's `tokenizer.ggml.pre =
-"qwen4"` ("unknown pre-tokenizer type"). Upstream llama.cpp master registers:
+**ORACLE STATUS (2026-12-28): BLOCKER → PIVOT.** Two-layer problem:
+
+1. *Tokenizer (FIXED in fork):* 0.1.161 rejects `tokenizer.ggml.pre = "qwen4"`.
+   Upstream master registers:
 
 ```cpp
 } else if (tokenizer_pre == "qwen4") {
@@ -99,12 +100,31 @@ Root: `~/.cargo/registry/src/index.crates.io-*/llama-cpp-sys-2-0.1.161/llama.cpp
 }
 ```
 
-→ **Qwen4 tokenization = QWEN35 splitter with merges IGNORED.** No released
-llama-cpp-sys-2 carries it (0.1.161 is latest on crates.io; repo HEAD has no
-submodule bump). Fix: local fork `.deps/llama-cpp-sys-2` (40MB copy of the registry
-crate, gitignored) with the registration cherry-picked verbatim + `[patch.crates-io]`
-in workspace Cargo.toml. Remove both when a release carries it upstream; consider
-promoting the fork to fleet Gitea meanwhile.
+→ **Qwen4 tokenization = QWEN35 splitter with merges IGNORED.** Cherry-picked
+verbatim into `.deps/llama-cpp-sys-2` fork + `[patch.crates-io]` (uncommitted —
+path-patch to gitignored dir breaks fresh clones; promote fork to fleet Gitea or
+drop when a release carries it). Verified: vocab loads, split part-2 tensor
+`per_layer_token_embd.weight` (10986 MiB) loads lazy via canonical-name symlinks.
+
+2. *Tensor naming/semantics (OPEN — structural):* vendored llama.cpp is **0.6.0**,
+   master is **1.2.0**. Master reworked qwen4exp hyper-connections:
+   `hc_attn_down_inject`/`hc_ffn_down_inject` = "[down | inject] in one weight"
+   (llama-model.h:632-633) vs 0.6's separate fn/base/scale decomposition. The
+   unsloth conversion targets master-era naming → 0.6 fails
+   `check_tensor_dims: blk.0.hc_attn_down.weight not found`. Cherry-picking the
+   qwen4 delta onto 0.6 graph infra = whack-a-mole; swapping the whole tree =
+   binding drift against sys-crate 0.1.161. **FFI oracle DEFERRED** until a
+   llama-cpp-sys-2 release tracks master naming.
+
+**Oracle pivot:** strata (production-proven on exactly these files — "written for
+Qwen3.8-Flash-Next/qwen4exp") is the baseline candidate. `strata 0.2.23` installed
+on jambo (`~/.local/bin/strata`) but `serve` requires `--profile CONFIG.json`, and
+jambo VRAM is nearly full (GPU0 15.3/16.4 GiB, GPU1 12.3/16.3 — Studio/hermes-main)
+→ no second Qwen4 instance on jambo now. Capture baselines on ftw3 (strata already
+serves qwen4-compact there) or a VRAM-headroom window; note quant-tier mismatch if
+using ftw3's compact tier vs our UD-Q2_K_XL. **Master source is the semantic
+reference for native work regardless** (shallow clone: `scratch/llama-cpp-master`)
+— runtime goal is pure Rust, zero FFI.
 
 **NATIVE TOKENIZER GAP (stage 2):** pesti `tokenizer.rs::from_gguf` requires
 `tokenizer.ggml.merges` and applies merges unconditionally; it never reads
