@@ -623,10 +623,11 @@ nextn `hc_head` mixer → logits. Native v1 = main stack only; MTP is optional
   (hc_init / hc_mix / hc_combine, §10) + PLE silu corrected to the ggml-exact
   form. **4e-ii DONE 2026-12-29**: `transformer/qwen4exp_model.rs` orchestration
   (§11) + Q6_K arm in `dequant_by_dtype` (dtype seam now covers every dtype in
-  the file). Remaining: real GGUF loader wiring (mmap + split resolution +
-  tier-D dequant at load), then 4e-iii per-sublayer trace comparison vs strata
-  (qwen35 pattern) — also settles the `qwen35_gdn::silu` ~1-ulp question —
-  then stage-5 conformance gate.
+  the file) + **real GGUF loader** `transformer/qwen4exp_gguf.rs` (§12) —
+  probe runs UD-Q2_K_XL end-to-end: finite logits, 30 GDN / 10 attn.
+  Remaining: 4e-iii per-sublayer trace comparison vs master (qwen35 pattern) —
+  also settles the `qwen35_gdn::silu` ~1-ulp question — then stage-5
+  conformance gate.
 
 
 ## 10. Stage 4e-i — hyper-connections + head extraction (2026-12-29, master `qwen4exp.cpp`)
@@ -734,3 +735,68 @@ trunk_after per layer) — the 4e-iii strata-comparison hook.
 - Synthetic MoE experts use **F32 slabs** — `dequant_expert_slab` already has
   an F32 passthrough arm (`block_size(F32) = Some(1)`); no seam change needed.
 - `gemv_colmajor` is infallible (no `Result`) — logits GEMV needs no `?`.
+
+
+## 12. Stage 4e-ii wiring — real GGUF loader (2026-12-29)
+
+`transformer/qwen4exp_gguf.rs::load_qwen4exp_model(path)` + example
+`qwen4exp_load_probe`. Verified on UD-Q2_K_XL: **load 32.7s, RSS 9.6GB,
+3 teacher-forced steps finite (argmax 382/220/16, trunk norms 179–226),
+~42s/step single-threaded scalar.**
+
+### 12.1 Memory strategy (the constraint that shaped the loader)
+
+Raw tensors total ~27.7GB (part1 16.2 + part2 11.5); jambo has ~17GB
+available → **tier-T is never copied**. Each split part is mmaped once and
+leaked (`Box::leak`) for `'static` slices; `Qwen4ExpModel<'a>` raw fields are
+`Cow<'a, [u8]>` (loader borrows, synthetic tests own — behavior-neutral).
+Tier-D dequantizes to owned f32 at load: ~9.6GB RSS measured (dominated by
+`output.weight` Q6_K → 2GB and 30× GDN qkvz Q5_K). The leak is harness
+lifetime by design; the serving path replaces it with pesti-expert-cache
+ownership (§0c). `load_gguf_weights`' eager guard is deliberately bypassed —
+this loader materializes ~9GB by design, not 140GB.
+
+### 12.2 Real-file tensor map (gguf-inspect, canonical symlinks)
+
+- **Part 2 = exactly one tensor**: `per_layer_token_embd.weight`
+  [128×160,003,584] IQ4_NL (11.52GB) — the PLE table. `parse_gguf_split`
+  merges its mini-header into part 1's directory.
+- **Roles: 30 GDN / 10 attn** — attention at i%4==3 for 0..39 ({3,7,…,39});
+  `ple_layers=[1]` (blk.1, a GDN layer ✓ :200-202 constraint).
+- GDN layer tensors: `attn_qkv_gate` [2048×12288] Q5_K (q|k|v|z merged),
+  **`ssm_out.weight`** [4096×2048] Q8_0 (the GDN output projection — not
+  `attn_output`), `ssm_beta_alpha` [2048×64] Q8_0, `ssm_conv1d` [4×8192] F32,
+  `ssm_a`/`ssm_dt.bias` [32] F32, `ssm_norm` [128] F32.
+- **`ssm_a` is SSM_A_NOSCAN — already −exp(A_log)** (master :324 names it so;
+  :1507 comment `-A_log.exp() * softplus`) → passed through, no negation.
+- Attn layer: `attn_q` [2048×8192] Q8_0 (per-head [q256|gate256]),
+  `attn_k/v` [2048×512], `attn_output` [4096×2048], norms [256];
+  indexer `q_proj` [2048×512] / `k_proj` [2048×128] BF16, norms [128].
+- MoE: `ffn_gate/up_exps` [2048×512×256] **IQ3_XXS**, `ffn_down_exps`
+  [512×2048×256] **IQ3_S** (down differs!), shared `ffn_{gate,up}_shexp`
+  [2048×512] + `ffn_down_shexp` [512×2048] Q5_K (n_ff_shexp=512), router
+  `ffn_gate_inp` [2048×256] F32.
+- Head: `output_hc_{norm,down,up}` — down is **[8192×256]** (no inject column,
+  unlike per-layer [8192×260]) ✓ down-only mixer path.
+- Top: `token_embd.weight` / `output.weight` [2048×248320] IQ4_NL / Q6_K.
+- blk.40 (MTP): full-attn + experts in **Q4_K** variants — not loaded (§9.6).
+- Directory is NOT offset-sorted (converter groups by dtype region) — name
+  index, not positional access.
+
+### 12.3 Load-time contracts
+
+Every tensor shape is asserted against config-derived dims (`check()`): GDN
+channels/value_dim from `gdn_dims_from_cfg`, QSA qg/kv/idx dims, expert 3D
+slabs, hc mixers [hc_dim×(hc_lr+hc)] / [hc_lr×hc_dim], PLE table rows =
+Σ head_vocab_sizes + 498 reserved (= 160,003,584 ✓). A config/file mismatch
+fails at load with the tensor name, not mid-decode.
+
+### 12.4 Probe numbers (context for 4e-iii)
+
+~42s/step decode is single-threaded scalar (MoE top-8 expert slab dequant +
+508M-MAC lm_head GEMV dominate) — fine for trace comparison; rayon chunking
+(the int8 GEMV pattern, `9a05d57`) is the obvious speedup if generation
+throughput ever matters. The probe's LayerTrace sink (attn_input/ffn_input/
+trunk_after per layer) is the 4e-iii comparison hook; master side needs
+teacher-forced runs on the same token ids (qwen35 conformance pattern:
+top-1 agreement + Pearson r).
