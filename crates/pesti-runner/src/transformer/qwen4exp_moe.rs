@@ -58,6 +58,7 @@
 
 use pesti_gguf::types::GgufDtype;
 
+use crate::dequantize::dequantize_q8_0_ggml;
 use crate::error::{Result, RunnerError};
 use crate::gguf_weight_loader::{dequantize_q4_k_blocks, dequantize_q5_k_blocks};
 use crate::iq_dequant::{
@@ -152,6 +153,20 @@ pub fn dequant_by_dtype(dtype: u32, raw: &[u8], element_count: usize) -> Result<
         }
         GgufDtype::Q4_K => k_blocks(raw, element_count, "Q4_K", dequantize_q4_k_blocks),
         GgufDtype::Q5_K => k_blocks(raw, element_count, "Q5_K", dequantize_q5_k_blocks),
+        GgufDtype::Q8_0 => {
+            // Q8_0 blocks are 32 elements (not 256) — the dequantizer derives
+            // length from raw; geometry check keeps callers honest.
+            if element_count % 32 != 0 {
+                return Err(RunnerError::ModelLoad(format!(
+                    "Q8_0 element_count {element_count} not a multiple of 32"
+                )));
+            }
+            checked(
+                dequantize_q8_0_ggml(raw, element_count),
+                element_count,
+                "Q8_0",
+            )
+        }
         other => Err(RunnerError::ModelLoad(format!(
             "qwen4exp_moe: unsupported dtype for dequantization: {other:?} ({dtype})"
         ))),

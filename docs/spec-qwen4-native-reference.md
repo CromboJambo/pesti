@@ -554,8 +554,17 @@ nextn `hc_head` mixer → logits. Native v1 = main stack only; MTP is optional
 
 ### 9.7 Sub-stage plan
 
-- **4b GDN**: port `qwen35_gdn` to qwen4exp dims (qkvz split, conv over `[q｜k｜v]`,
-  beta|alpha, per-v-head a/dt, z-gating); reference `build_layer_attn_linear` (:1451+).
+- **4b GDN — DONE 2026-12-29**: `transformer/qwen4exp_gdn.rs` — `GdnLayerWeights`
+  (tier-D f32; `from_raw` dequant seam via `dequant_by_dtype`, Q8_0 arm added) +
+  `gdn_layer_forward` (qkvz split at conv_channels → beta|alpha split → decode step
+  → ssm_out). `qwen35_gdn.rs` parameterized: `GdnGateAct::{Silu, Sigmoid}` +
+  `gated_rmsnorm_sigmoid` (the one numerical difference, qwen4exp.cpp:806);
+  `qwen35_gdn_decode_step` kept as a bit-exact Silu wrapper (refactor-guard test).
+  4 synthetic tests incl. two-token forward vs independent reference — exact.
+  PITFALLS: reference conv-ring shift must slice per channel (`ring[c*kh..]`) like
+  the kernel, not the flat buffer; `dequantize_q8_0_ggml` takes `(data,
+  element_count)` unlike the block-count K-quant dequantizers; conv1d file layout
+  `(ne0=kernel, ne1=channels)` maps 1:1 onto `conv_w[c*kernel+k]`.
 - **4c QSA attention**: per-head Q|gate views, norms, sectioned rope (`build_rope`),
   kpool cache rows, lightning-indexer scoring, top-k pools + tail mask, gated output.
   Largest new-math chunk.

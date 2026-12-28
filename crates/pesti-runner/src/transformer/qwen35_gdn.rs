@@ -158,6 +158,35 @@ pub fn gated_rmsnorm_silu(out: &mut [f32], z: &[f32], w: &[f32], head_dim: usize
     }
 }
 
+/// Per-head RMSNorm over `head_dim` with shared weight, then sigmoid gating:
+/// `out[i] = x[i] / sqrt(mean(x²) + eps) * w[i % head_dim] * sigmoid(z[i])`.
+///
+/// Qwen4-exp variant (qwen4exp.cpp `build_norm_gated`, :796-810): "the one
+/// numerical difference from Qwen3.5's GDN: sigmoid output gate, not silu".
+pub fn gated_rmsnorm_sigmoid(out: &mut [f32], z: &[f32], w: &[f32], head_dim: usize, eps: f32) {
+    assert_eq!(out.len() % head_dim, 0, "out must be whole heads");
+    assert_eq!(z.len(), out.len());
+    assert_eq!(w.len(), head_dim);
+    for h in 0..out.len() / head_dim {
+        let seg = &mut out[h * head_dim..(h + 1) * head_dim];
+        let mean_sq = seg.iter().map(|v| v * v).sum::<f32>() / head_dim as f32;
+        let scale = 1.0 / (mean_sq + eps).sqrt();
+        for (i, v) in seg.iter_mut().enumerate() {
+            *v = *v * scale * w[i] * sigmoid(z[h * head_dim + i]);
+        }
+    }
+}
+
+/// z-gate activation of the final gated RMSNorm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GdnGateAct {
+    /// Qwen3.5: `silu(z)` (qwen35.cpp `build_norm_gated`).
+    Silu,
+    /// Qwen4-exp: `sigmoid(z)` — the one numerical difference from Qwen3.5's
+    /// GDN (qwen4exp.cpp:806).
+    Sigmoid,
+}
+
 /// One decode token of the causal depthwise short conv over fused qkv
 /// channels, followed by SiLU on **all** channels (qwen35.cpp applies
 /// `ggml_silu` to the entire conv output).
@@ -302,6 +331,37 @@ pub fn qwen35_gdn_decode_step(
     dt_bias: &[f32],
     norm_w: &[f32],
 ) -> Vec<f32> {
+    gdn_decode_step(
+        state,
+        dims,
+        GdnGateAct::Silu,
+        qkv,
+        z,
+        beta_raw,
+        alpha_raw,
+        conv_w,
+        ssm_a,
+        dt_bias,
+        norm_w,
+    )
+}
+
+/// Parameterized decode step — [`qwen35_gdn_decode_step`] with an explicit
+/// z-gate activation (Qwen4-exp uses [`GdnGateAct::Sigmoid`], qwen4exp.cpp:806).
+#[allow(clippy::too_many_arguments)]
+pub fn gdn_decode_step(
+    state: &mut Qwen35GdnState,
+    dims: &Qwen35GdnDims,
+    gate_act: GdnGateAct,
+    qkv: &[f32],
+    z: &[f32],
+    beta_raw: &[f32],
+    alpha_raw: &[f32],
+    conv_w: &[f32],
+    ssm_a: &[f32],
+    dt_bias: &[f32],
+    norm_w: &[f32],
+) -> Vec<f32> {
     let channels = dims.conv_channels();
     let key_dim = dims.key_dim();
     let value_dim = dims.value_dim();
@@ -365,8 +425,12 @@ pub fn qwen35_gdn_decode_step(
         out[hv * hd..(hv + 1) * hd].copy_from_slice(&o);
     }
 
-    // 6. Per-head gated RMSNorm × SiLU(z).
-    gated_rmsnorm_silu(&mut out, z, norm_w, hd, dims.eps);
+    // 6. Per-head gated RMSNorm × activation(z) — silu for Qwen3.5,
+    //    sigmoid for Qwen4-exp (qwen4exp.cpp:806).
+    match gate_act {
+        GdnGateAct::Silu => gated_rmsnorm_silu(&mut out, z, norm_w, hd, dims.eps),
+        GdnGateAct::Sigmoid => gated_rmsnorm_sigmoid(&mut out, z, norm_w, hd, dims.eps),
+    }
     out
 }
 
