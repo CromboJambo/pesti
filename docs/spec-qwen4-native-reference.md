@@ -208,9 +208,11 @@ doorbell overlap); it currently has **no production callers**. `GgufWeights.raw_
     Tooling: `examples/iq_verify.rs` (`--scan` inventories IQ tensors; extract mode
     dumps raw+f32 for harness comparison). Wired into `dequantize_tensor` + K/IQ
     inference block sizes.
-    **New dtype-layout fact**: `ffn_down_exps` is IQ3_S for blk 0–15 but IQ4_XS for
-    blk 16–39; `token_embd.weight` and the PLE table are IQ4_NL. Gate/up experts are
-    IQ3_XXS on all 40 blocks.
+    **New dtype-layout fact** (corrected by `iq_verify --budget` histogram): down experts
+    are IQ3_S ×24 (blk 0–15 **and** 24–31) + IQ4_XS ×16 (blk 16–23 **and** 32–39) —
+    banded, not a linear switch; `token_embd.weight` and the PLE table are IQ4_NL;
+    gate/up experts are IQ3_XXS on all 40 blocks. Expert class = 123 tensors (120
+    `_exps` + 3 non-IQ, likely shared/nextn — verify in stage 3).
   - 0c. Lazy/streaming load design (expert-cache integration sketch).
 - **Stage 1 — FFI baseline**: ~~conformance corpus capture on UD-Q2_K_XL via
   pesti-cli FFI runner~~ **DEFERRED 2026-12-28**: the local llama-cpp-sys-2 fork
@@ -303,3 +305,95 @@ capture abstraction, expert-cache skeleton.
 **Sequencing insight**: techniques 1-4 are the qwen4-MoE enablers (stage 6 of §5);
 technique 5 (KV quant) is independent and benefits current models now; 6-8 are
 post-conformance speed work.
+
+## 8. Stage 0c — lazy/streaming load design (expert-cache integration sketch)
+
+### 8.1 Measured memory budget (`iq_verify --budget`, UD-Q2_K_XL, 2026-12-29)
+
+| class | tensors | stored GB | eager-f32 GB |
+|---|---|---|---|
+| experts (`*_exps`) | 123 | 13.7 | **132.1** |
+| tables (token_embd, PLE, output) | 3 | 12.2 | **86.0** |
+| dense (attn/ssm/hc/norm/router) | 786 | 1.7 | 7.5 |
+| **TOTAL** | 912 | 27.7 | **225.5** |
+
+Dtype histogram: IQ3_XXS ×80 (85.9 GB f32), IQ3_S ×24 (25.8), IQ4_XS ×16 (17.2),
+IQ4_NL ×2 (84.0 — PLE alone is 20.48B elems = 81.9 GB f32), Q8_0 ×262, Q5_K ×150,
+Q4_K ×17, Q6_K ×1, F32 ×335, BF16 ×24, F16 ×1.
+
+**Key insights:**
+1. Eager f32 materialization = 225.5 GB (peak 253 GB via `load_gguf_weights`, which
+   also retains raw) — the old "~140 GB" estimate missed the PLE table (20.5B elems).
+2. **The PLE table alone (81.9 GB f32) exceeds jambo's total RAM (62 GB)** — it must
+   stay IQ4_NL-raw and dequantize per-row, not just the experts.
+3. Dense class fits trivially (7.5 GB f32) — attention/ssm/hc/norm/router keep the
+   existing eager path unchanged.
+4. Stored total is 27.7 GB — the whole model fits on NVMe with room; the problem is
+   purely f32 materialization, not storage.
+
+### 8.2 Tier architecture (mapped to `pesti-expert-cache`)
+
+- **Tier D — dense, eager**: dequantize to f32 at load → existing `Linear` wiring.
+  ~7.5 GB resident. No change from today's path.
+- **Tier T — tables, row-lazy**: PLE `per_layer_token_embd.weight` stays IQ4_NL raw on
+  mmap; dequantize per-row on n-gram lookup with an LRU row cache (access pattern is
+  sparse: 160M rows, a token touches ~16 head rows). `token_embd.weight` (2.0 GB f32)
+  and `output.weight` (2.0 GB) go eager — they fit and are accessed densely.
+- **Tier E — experts, expert-cache**: IQ3_XXS/IQ3_S/IQ4_XS raw stays mmap'd in the GGUF
+  parts; `ExpertCache` manages VRAM/RAM residency via `RoutingHeatMap`; misses compute
+  on CPU through `SsdExpertSource`. Working set per token: top-8 of 256 routed + shared.
+
+Residency target on jambo (62 GB): dense 7.5 + tables 4.0 eager + PLE raw mmap 11.5
+(page-cache evictable) + expert cache budget (~20-30 GB VRAM/RAM for hot experts) +
+KV cache — fits with headroom; cold experts are NVMe reads, not OOM.
+
+### 8.3 Integration seams (concrete)
+
+1. **`LazyGgufWeights`** (new, pesti-runner beside `gguf_weight_loader.rs`): wraps
+   `SplitGguf` + mmap handles; `tensor_raw(name) -> &[u8]`, `dequant_tensor(name) ->
+   Vec<f32>` on demand, `tensor_row(name, row) -> Vec<f32>` for Tier T. Replaces the
+   eager HashMap for qwen4exp only; existing models keep `load_gguf_weights`.
+2. **`LlamaModel::from_lazy_weights`** (new constructor): dense → existing Linear path;
+   experts → register raw slices with `ExpertCache` (no materialization); PLE →
+   `RowLazyTable` wrapper. Wiring lands stage 3 (needs qwen4exp forward semantics).
+3. **`SsdExpertSource::compute_expert`** (`source.rs:~400`, currently zero-fill
+   placeholder): per-expert dequant (IQ3_XXS gate/up + IQ3_S/IQ4_XS down via the
+   stage-0b kernels) → SwiGLU GEMV using existing int8/f32 kernels. Biggest new code
+   in stages 3/6; the dequant half is already done and bit-exact.
+4. **Expert axis order** (open question §6.2): fused 3D `[d_model × ffn × n_experts]`
+   vs `[n_experts × ...]` — must resolve against llama.cpp master split segments +
+   strata packer before per-expert slicing works. Stage 0c-ii verification task.
+
+### 8.4 Crate gaps vs strata (stage 6 backlog, NOT 0c)
+
+`pesti-expert-cache` has: `ExpertCache` coordinator, `ExpertSource` trait,
+`RamExpertSource` (semi-real), `SsdExpertSource` (placeholder), `RoutingHeatMap`,
+`DoorbellProtocol`, `PinnedArena` — 2,233 lines, zero production callers.
+Missing for strata parity (§7 techniques 1-4): two-priority demand/prefetch queue with
+chunk-boundary cancellation, gate/up vs down split waits, prefetch→demand promotion,
+copyback insertion, idle preloader, in-graph doorbell, STRP heat-profile persistence.
+0c needs only the load-path skeleton; scheduler sophistication is stage 6.
+
+### 8.5 Staged implementation plan
+
+- **0c-i — DONE (this commit)**: fail-fast budget guard in both loaders
+  (`guard_eager_materialization`: reject when f32+raw estimate > MemAvailable, with
+  `PESTI_ALLOW_BIG_LOAD=1` escape hatch + >50% warn) + `iq_verify --budget` tooling +
+  5 unit/real-file tests. Qwen4-exp now dies with a clean pointer to this section
+  instead of an OOM-kill mid-load.
+- **0c-ii**: expert axis-order verification (master source + strata packer cross-check).
+- **Stage 2**: config/arch mapping (`qwen4exp.*` keys; routing decision).
+- **Stage 3a**: `LazyGgufWeights` + `RowLazyTable`(PLE) + `from_lazy_weights` skeleton
+  (dense eager, experts registered, compute stubbed).
+- **Stage 3b**: real `SsdExpertSource::compute_expert` + router/top-k wiring.
+- **Stage 6**: two-priority scheduler, doorbell, heat persistence (strata parity).
+
+### 8.6 Guard behavior (0c-i, verified)
+
+`load_gguf_weights` / `load_gguf_weights_f32_only` parse the header first, then compare
+Σ(element_count×4) [+ Σ stored when raw is retained] against `/proc/meminfo`
+MemAvailable. Qwen4-exp on jambo: 253 GB needed vs ~55 GB available →
+`RunnerError::ModelLoad("eager f32 materialization needs 253.2 GB ... requires the
+streaming/lazy load path (design: docs/spec-qwen4-native-reference.md §8; override:
+PESTI_ALLOW_BIG_LOAD=1)")`. Regression: `qwen4_exp_guard_rejects_when_ram_short`
+(header-only parse, skips on hosts where the guard wouldn't fire — zero OOM risk).

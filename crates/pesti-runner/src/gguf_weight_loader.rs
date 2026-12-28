@@ -87,17 +87,106 @@ impl GgufWeights {
     }
 }
 
+/// Total memory footprint if every tensor were eagerly materialized as f32:
+/// `(f32_bytes, stored_bytes)`. `f32_bytes` = Σ element_count × 4 (what
+/// [`dequantize_tensor`] produces); `stored_bytes` = Σ on-disk payload size
+/// (retained by [`load_gguf_weights`] alongside the f32 map).
+pub fn estimate_eager_footprint_tensors(
+    tensors: &[GgufTensorInfo],
+) -> Result<(u64, u64)> {
+    let mut f32_total: u64 = 0;
+    let mut stored_total: u64 = 0;
+    for t in tensors {
+        f32_total = f32_total
+            .checked_add(t.element_count().saturating_mul(4))
+            .ok_or_else(|| RunnerError::ModelLoad("f32 footprint estimate overflow".into()))?;
+        stored_total = stored_total
+            .checked_add(t.stored_size()?)
+            .ok_or_else(|| RunnerError::ModelLoad("stored footprint estimate overflow".into()))?;
+    }
+    Ok((f32_total, stored_total))
+}
+
+/// [`estimate_eager_footprint_tensors`] over a parsed (split) GGUF.
+pub fn estimate_eager_footprint(split: &SplitGguf) -> Result<(u64, u64)> {
+    estimate_eager_footprint_tensors(&split.header.tensors)
+}
+
+/// MemAvailable from /proc/meminfo in bytes; None if unreadable (non-Linux).
+fn available_ram_bytes() -> Option<u64> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    for line in meminfo.lines() {
+        if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            let kb: u64 = rest.trim().trim_end_matches("kB").trim().parse().ok()?;
+            return Some(kb.saturating_mul(1024));
+        }
+    }
+    None
+}
+
+/// Fail-fast guard against eager f32 materialization (stage 0c).
+///
+/// Loading a model whose f32 footprint exceeds available RAM gets OOM-killed
+/// mid-load today — Qwen4-exp UD-Q2_K_XL measures 225 GB f32 (+28 GB raw
+/// retained) vs 62 GB on jambo. Reject up front with a pointer to the
+/// streaming design instead of dying in the tensor loop.
+///
+/// `retain_raw` adds the stored-bytes term ([`load_gguf_weights`] keeps raw
+/// quantized payloads alongside the f32 map; `_f32_only` does not).
+///
+/// Escape hatch: `PESTI_ALLOW_BIG_LOAD=1` skips the check (e.g. when the
+/// operator knows more memory will be free by load time, or has swap headroom).
+fn guard_eager_materialization(split: &SplitGguf, retain_raw: bool) -> Result<()> {
+    if std::env::var("PESTI_ALLOW_BIG_LOAD").as_deref() == Ok("1") {
+        return Ok(());
+    }
+    let (f32_total, stored_total) = estimate_eager_footprint(split)?;
+    let needed = if retain_raw {
+        f32_total.saturating_add(stored_total)
+    } else {
+        f32_total
+    };
+    if let Some(avail) = available_ram_bytes() {
+        if needed > avail {
+            let raw_note = if retain_raw {
+                format!(" + {:.1} GB raw retained", stored_total as f64 / 1e9)
+            } else {
+                String::new()
+            };
+            return Err(RunnerError::ModelLoad(format!(
+                "eager f32 materialization needs {:.1} GB ({:.1} GB f32{raw_note}), \
+                 only {:.1} GB available — this model requires the streaming/lazy load \
+                 path (design: docs/spec-qwen4-native-reference.md §8; override: \
+                 PESTI_ALLOW_BIG_LOAD=1)",
+                needed as f64 / 1e9,
+                f32_total as f64 / 1e9,
+                avail as f64 / 1e9,
+            )));
+        }
+        if needed.saturating_mul(2) > avail {
+            tracing::warn!(
+                needed_gb = needed as f64 / 1e9,
+                available_gb = avail as f64 / 1e9,
+                "eager materialization uses >50% of available RAM — expect page-cache pressure"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Load all tensors from a GGUF file into memory (split-aware).
 ///
 /// Handles `-0000N-of-0000M` part sets transparently: each tensor is read
 /// from the part that declares it, at that part's own data-section offset.
 /// Non-split files behave exactly as before (single segment).
 pub fn load_gguf_weights(gguf_path: &Path) -> Result<GgufWeights> {
+    let split = parse_gguf_split(gguf_path)?;
+    guard_eager_materialization(&split, true)?;
     let SplitGguf {
         mut header,
         segments,
         tensor_segments,
-    } = parse_gguf_split(gguf_path)?;
+    } = split;
     let mut tensors = HashMap::with_capacity(header.tensors.len());
     let mut raw_tensors = HashMap::with_capacity(header.tensors.len());
 
@@ -142,11 +231,13 @@ pub fn load_gguf_weights(gguf_path: &Path) -> Result<GgufWeights> {
 /// forward): peak resident memory is the f32 map alone instead of f32 + raw,
 /// which matters for multi-GB models on memory-constrained hosts.
 pub fn load_gguf_weights_f32_only(gguf_path: &Path) -> Result<GgufWeights> {
+    let split = parse_gguf_split(gguf_path)?;
+    guard_eager_materialization(&split, false)?;
     let SplitGguf {
         mut header,
         segments,
         tensor_segments,
-    } = parse_gguf_split(gguf_path)?;
+    } = split;
     let mut tensors = HashMap::with_capacity(header.tensors.len());
 
     let tensor_infos = std::mem::take(&mut header.tensors);
@@ -2222,5 +2313,80 @@ mod avx2_parity_tests {
                 "Q6_K structured parity mismatch, block {i}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod eager_guard_tests {
+    use super::*;
+    use pesti_gguf::types::GgufTensorInfo;
+
+    fn ti(name: &str, shape: Vec<u64>, dtype: u32) -> GgufTensorInfo {
+        GgufTensorInfo {
+            name: name.into(),
+            shape,
+            offset: 0,
+            dtype,
+        }
+    }
+
+    #[test]
+    fn estimate_sums_f32_and_stored() {
+        // F32 (dtype 0): 4 B/elem stored AND f32. F16 (dtype 1): 2 B stored, 4 B f32.
+        let tensors = vec![ti("a", vec![1024], 0), ti("b", vec![512], 1)];
+        let (f32_total, stored_total) = estimate_eager_footprint_tensors(&tensors).unwrap();
+        assert_eq!(f32_total, 1024 * 4 + 512 * 4);
+        assert_eq!(stored_total, 1024 * 4 + 512 * 2);
+    }
+
+    #[test]
+    fn estimate_handles_3d_expert_shape() {
+        // Fused 3D expert tensor [2048, 512, 256] F32 → 268435456 elems.
+        let tensors = vec![ti("blk.0.ffn_gate_exps.weight", vec![2048, 512, 256], 0)];
+        let (f32_total, stored_total) = estimate_eager_footprint_tensors(&tensors).unwrap();
+        assert_eq!(f32_total, 2048 * 512 * 256 * 4);
+        assert_eq!(stored_total, f32_total);
+    }
+
+    #[test]
+    fn estimate_empty_is_zero() {
+        let (f, s) = estimate_eager_footprint_tensors(&[]).unwrap();
+        assert_eq!((f, s), (0, 0));
+    }
+
+    #[test]
+    fn available_ram_parses_on_linux() {
+        // /proc/meminfo exists on the fleet; parse must yield a plausible value.
+        if std::path::Path::new("/proc/meminfo").exists() {
+            let avail = available_ram_bytes().expect("meminfo readable");
+            assert!(avail > 100 * 1024 * 1024, "implausible MemAvailable: {avail}");
+        }
+    }
+
+    /// Real-file guard check (stage 0c): Qwen4-exp UD-Q2_K_XL must be rejected
+    /// up front on RAM-short hosts instead of OOM-killing mid-load. Header-only
+    /// parse — no tensor data touched, zero OOM risk. Skips when the real file
+    /// is absent or the host has >200 GB available (guard would not fire there).
+    #[test]
+    fn qwen4_exp_guard_rejects_when_ram_short() {
+        let path = std::path::Path::new(
+            "/home/crombo/models/hf/hub/qwen4-35b-a3b-ud-q2-k-xl-00001-of-00002.gguf",
+        );
+        if !path.exists() {
+            return;
+        }
+        let avail = available_ram_bytes().unwrap_or(0);
+        if avail == 0 || avail > 200 * 1024 * 1024 * 1024 {
+            eprintln!("skip: host RAM not in the guard-fires range (avail={avail})");
+            return;
+        }
+        let split = parse_gguf_split(path).expect("header parse");
+        let err = guard_eager_materialization(&split, true)
+            .expect_err("guard must reject 253 GB eager footprint on this host");
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("streaming/lazy load path"),
+            "unexpected error: {msg}"
+        );
     }
 }
