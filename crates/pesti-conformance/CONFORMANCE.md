@@ -459,13 +459,19 @@ short prompt (64 gen) and the 570-token prompt (32 gen, first 160 chars). Unit g
 rounding tolerance; bit-identity remains the dequant kernels' contract, where it holds
 exactly). Default-on decision pending — the data above is the input to it.
 
-Open harness question (does not affect the SIMD-dot data): the 8-gen long-prompt A/B run
-shows a deterministic native-vs-FFI divergence at char 39 (reproduced across two binary
-states), while the 32-gen run on the same prompt is identical over the same region.
-Budget-dependent divergence cannot be pure accumulation order; under investigation as a
-possible FFI-arm state artifact (the harness's FFI warmup is hardcoded to 8 tokens and both
-FFI passes share one runner). Earlier notes attributing the char-39 divergence to
-accumulation-order flips are superseded pending that investigation.
+Resolved (2026-12-28): the budget-dependent "divergence" was an off-by-one in pesti's own FFI
+`generate()`/`generate_streaming()`, not a numerical issue at all. The first token is sampled
+from the prefill logits before the decode loop, which then ran `max_tokens` *more* times —
+emitting N+1 tokens while reporting N. The extra trailing token (rendered length varied with
+budget: " dog"/"."/"程序") was the sole cause of every native-vs-FFI text "divergence" observed
+to date, including the original "char 307 flip" — that was where native's text *ended*; FFI had
+one more token. Token-ID comparison (the harness now prints both arms' IDs) proved the arms
+agree on every shared token. Fixed: the loop runs max_tokens-1 times, `generated_tokens` =
+tokens.len(), plus a max_tokens=0 guard (a prefill-only call used to emit one token) and a
+streaming `TokenInfo.position` fix (it reported the decoded token's KV slot, not the sampled
+token's position). Post-fix: IDs and text identical at budgets 8/16 (570-token prompt) and 64
+(short prompt). Conformance status: native matches llama.cpp token-for-token on every prompt
+tested.
 
 ### Audit notes (2026-12-27, crate-wide F-1-class sweep)
 

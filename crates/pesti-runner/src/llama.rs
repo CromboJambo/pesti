@@ -411,6 +411,24 @@ impl LlamaRunner {
             prompt_len as f64 / (prefill_time / 1000.0)
         );
 
+        if config.max_tokens == 0 {
+            // Prefill-only call: nothing to generate. Return empty output
+            // (matches the native path's max_tokens=0 contract). This used to
+            // fall through to the first-token sample and emit one token.
+            let mut ctx = self.context.lock().unwrap();
+            let timings = ctx.timings();
+            drop(ctx);
+            return Ok(GenerationResult {
+                text: String::new(),
+                tokens: vec![],
+                prompt_tokens: prompt_len,
+                generated_tokens: 0,
+                load_time_ms: timings.t_load_ms(),
+                prompt_eval_ms: prefill_time,
+                eval_ms: 0.0,
+            });
+        }
+
         // Sample first token — the logits output set covers only the last
         // decode call, so the sample point is its final position.
         let sample_idx = last_chunk_len as i32 - 1;
@@ -434,7 +452,14 @@ impl LlamaRunner {
         // Reuse a single batch object for all decode steps to reduce FFI overhead
         let mut decode_batch = LlamaBatch::new(1, 1);
 
-        for pos in prompt_len..(prompt_len + config.max_tokens as usize) {
+        // The first token was already sampled from the prefill logits above,
+        // so this loop runs max_tokens - 1 times: each iteration decodes the
+        // previously pushed token and samples its successor. It used to run
+        // max_tokens times, emitting N+1 tokens while reporting N — that extra
+        // trailing token was the sole cause of every native-vs-FFI A/B
+        // "divergence" observed to date (verified via token-ID comparison:
+        // the arms agree on every shared token).
+        for pos in prompt_len..(prompt_len + config.max_tokens.saturating_sub(1) as usize) {
             let t_step_start = Instant::now();
 
             // Clear previous batch entry and add new token
@@ -501,11 +526,16 @@ impl LlamaRunner {
             avg_step_ms
         );
 
+        let generated_count = tokens.len();
         Ok(GenerationResult {
             text,
             tokens,
             prompt_tokens: prompt_len,
-            generated_tokens: gen_count,
+            // tokens.len() = the full generation including the pre-loop first
+            // sample; gen_count above counts decode-loop steps only (used for
+            // the timing math). They differ by one — reporting gen_count here
+            // was the N-vs-N+1 mismatch that made A/B text comparisons lie.
+            generated_tokens: generated_count,
             load_time_ms: timings.t_load_ms(),
             prompt_eval_ms: prefill_time,
             eval_ms: gen_time,
@@ -555,6 +585,21 @@ impl LlamaRunner {
         let last_chunk_len = self.decode_prefill_chunked(&prompt_tokens, true)?;
         let prompt_time = t_start.elapsed().as_secs_f64() * 1000.0;
 
+        if config.max_tokens == 0 {
+            // Prefill-only call: stream nothing (matches generate()'s contract).
+            // This used to fall through to the first-token sample and emit one.
+            return Ok(StreamingResult {
+                text: String::new(),
+                tokens: vec![],
+                prompt_tokens: prompt_len,
+                generated_tokens: 0,
+                completed: true,
+                load_time_ms: 0.0,
+                prompt_eval_ms: prompt_time,
+                eval_ms: 0.0,
+            });
+        }
+
         // Sample first token — the output set covers only the last decode call.
         let sample_idx = last_chunk_len as i32 - 1;
         let mut tokens: Vec<LlamaToken> = vec![];
@@ -596,7 +641,10 @@ impl LlamaRunner {
         // Reuse a single batch object for all decode steps to reduce FFI overhead
         let mut decode_batch = LlamaBatch::new(1, 1);
 
-        for pos in prompt_len..(prompt_len + config.max_tokens as usize) {
+        // Runs max_tokens - 1 times: the first token was already sampled (and
+        // streamed) above. Used to run max_tokens times → N+1 tokens (same
+        // off-by-one as generate(), fixed there first).
+        for pos in prompt_len..(prompt_len + config.max_tokens.saturating_sub(1) as usize) {
             // Clear previous batch entry and add new token
             decode_batch.clear();
             decode_batch.add(token, pos as i32, &[0], true)?;
@@ -621,7 +669,11 @@ impl LlamaRunner {
             let info = TokenInfo {
                 token,
                 text: piece.clone(),
-                position: pos,
+                // The sampled token occupies KV position pos+1 (pos is the slot
+                // of the token just decoded to produce it). Was `pos` — every
+                // streamed token after the first reported its predecessor's
+                // position.
+                position: pos + 1,
                 is_first: false,
                 is_last: is_eos,
             };
@@ -630,11 +682,12 @@ impl LlamaRunner {
             if let Err(e) = on_token(&info) {
                 info!("Streaming aborted by callback: {}", e);
                 let gen_time = t_gen_start.elapsed().as_secs_f64() * 1000.0;
+                let generated_count = tokens.len();
                 return Ok(StreamingResult {
                     text: full_text,
                     tokens,
                     prompt_tokens: prompt_len,
-                    generated_tokens: gen_count,
+                    generated_tokens: generated_count,
                     completed: false,
                     load_time_ms: 0.0,
                     prompt_eval_ms: prompt_time,
@@ -671,11 +724,12 @@ impl LlamaRunner {
             }
         );
 
+        let generated_count = tokens.len();
         Ok(StreamingResult {
             text: full_text,
             tokens,
             prompt_tokens: prompt_len,
-            generated_tokens: gen_count,
+            generated_tokens: generated_count,
             completed: true,
             load_time_ms: timings.t_load_ms(),
             prompt_eval_ms: prompt_time,

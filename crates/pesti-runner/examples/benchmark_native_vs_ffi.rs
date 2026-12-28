@@ -104,6 +104,12 @@ fn main() {
         "FFI text: {:?}",
         &ffi_result.text[..ffi_result.text.len().min(160)]
     );
+    // Token IDs, not just text: text comparison conflates sampling divergence
+    // with decoder rendering edges (mistral-rs decode vs llama.cpp detokenize
+    // can differ on trailing fragments). Equal IDs + different text ⇒ decoders.
+    // `tokens` includes the prompt; print only the generated tail.
+    let gen_start = ffi_result.tokens.len().saturating_sub(ffi_result.generated_tokens);
+    println!("FFI tokens: {:?}", &ffi_result.tokens[gen_start..]);
     println!();
 
     // ─────────────────────────────────────────────────────────────────────
@@ -176,6 +182,7 @@ fn main() {
         "Native text: {:?}",
         &native_text[..native_text.len().min(160)]
     );
+    println!("Native tokens: {:?}", native_tokens);
     println!();
 
     // ─────────────────────────────────────────────────────────────────────
