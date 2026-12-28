@@ -238,8 +238,15 @@ doorbell overlap); it currently has **no production callers**. `GgufWeights.raw_
   yields `GgufKvValue::Bool`, integer accessors skip it); blk.40 (MTP) = full
   attention + compress_ratio 4; PLE table carries 498 reserved rows beyond
   Σ head_vocab_sizes (160,003,584 cols vs 160,003,086 summed).
-- **Stage 3 — MoE FFN native**: router + top-k + shared expert; unit-test router
-  logits vs FFI intermediate capture if feasible, else stage-gated e2e.
+- **Stage 3 — MoE FFN native**: **DONE 2026-12-29** — `transformer/qwen4exp_moe.rs`:
+  full recipe extracted from master with inline citations (softmax gating, top-k +
+  F16-min-clamped renormalization, no weight scale, SwiGLU experts, sigmoid-gated
+  shared expert added). `moe_ffn_forward` + slab extraction (`dequant_expert_slab`,
+  dtype geometry from the verified `GgufDtype` tables) + `DequantizedSharedExpert`.
+  FFI intermediate capture unavailable (stage 1 deferred) → verification is
+  synthetic bit-exact tests (7/7: router/GEMV/softmax/top-k/clamp/slab offsets/
+  IQ3_XXS+Q4_K+Q5_K dispatch/full-forward vs independent reference, `to_bits`
+  equality); stage-gated e2e lands with the stage-5 conformance gate.
 - **Stage 4 — hc + indexer + PLE semantics**: extract exact math from
   llama-graph.cpp; implement; per-sublayer trace comparison (qwen35 pattern).
 - **Stage 5 — conformance gate**: teacher-forced top-1 ≥95% + logit r ≥0.99 on
@@ -278,10 +285,15 @@ doorbell overlap); it currently has **no production callers**. `GgufWeights.raw_
 5. PLE forward: n-gram hash → embedding lookup → conv → add to residual where?
    **Table identified**: `per_layer_token_embd.weight [128×160003584] IQ4_NL` lives
    in split part 2 (128 = embedding_length_per_layer_input; 160M ≈ Σ head_vocab_sizes
-   over 16 n-gram heads). Lookup semantics still open. **Geometry refined (stage 2)**:
-   Σ head_vocab_sizes = 160,003,086 exactly; head_offsets are exact cumulative sums
-   of sizes; the table carries 498 reserved/padding rows beyond the head ranges —
-   reservation scheme open.
+   over 16 n-gram heads). **Lookup formula extracted (stage 3, `qwen4exp.cpp:1660-1665`
+   comment)**: `mixed_n = XOR_i(t[p−i]·m[i])` over the last n tokens (m =
+   `ple.layer_multipliers`); `row_h = mixed_n % head_vocab_sizes[h] + head_offsets[h]`;
+   hash runs host-side (ggml lacks int64/xor); EOS (`ple.eos_token_id`) resets the
+   window. **Geometry refined (stage 2)**: Σ head_vocab_sizes = 160,003,086 exactly;
+   head_offsets are exact cumulative sums of sizes; the table carries 498
+   reserved/padding rows beyond the head ranges — reservation scheme open. Still
+   open: heads_per_ngram(8) → 16 head-range mapping, conv kernel semantics,
+   residual injection point (stage 4).
 6. compress_ratios=4: KV-cache compression for those layers — how does it interact
    with the indexer's selected positions?
 7. ssm_beta_alpha [d×64] split order (beta|alpha vs alpha|beta).

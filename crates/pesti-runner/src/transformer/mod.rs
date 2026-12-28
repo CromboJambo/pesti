@@ -27,6 +27,7 @@ pub mod qwen35_attn;
 pub mod qwen35_deltanet;
 pub mod qwen35_gdn;
 pub mod qwen35_native;
+pub mod qwen4exp_moe;
 pub mod qwen4exp_native;
 pub mod rms_norm;
 pub mod rope;
