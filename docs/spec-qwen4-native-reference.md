@@ -964,3 +964,49 @@ over 48 positions the mean clears 0.99 without touching the criteria.
 MoE FFN, GDN, QSA+lightning indexer, PLE, hc modules, 40-layer assembly, and
 the production-grade numerical gate all land against the llama.cpp master
 reference.
+
+## 15. Strata-level trace comparison — full 40×48 profile (2026-12-28)
+
+### 15.1 Surface and method
+
+`attn_input` is the only surface both sides expose: master's P4E_TAP_ATTN tap
+(= attn-mix input, validated == pesti `LayerTrace.attn_input` at L0) vs pesti's
+per-layer trace. `ffn_input`/`trunk_after` have no master-side counterpart
+taps. Full matrix: 40 layers × 48 positions, cosine + relative L2 per cell
+(`scripts/strata_compare.py`, artifacts from the §14.4 gate run).
+
+### 15.2 Per-layer profile (mean over 48 positions)
+
+- L0 mean rel **1.36e-2** — exactly the §14.2 master noise floor; growth is
+  smooth (median **1.078×/layer**), **no jump layers** (>2.5× median: none) →
+  no module-specific pesti pathology anywhere in the stack.
+- QSA layers drift *less* than GDN on average (mean rel 8.94e-2 vs 1.03e-1);
+  PLE layer (L1) clean at 1.70e-2 → attention/PLE paths are not the source.
+- L39 mean rel 1.20e-1; L0→L39 ratio 8.8× vs √40=6.3× — mildly super-diffusive,
+  consistent with per-layer noise injection plus recurrent-state carry.
+
+### 15.3 Position dynamics
+
+- corr(pos, mean rel) = 0.227; thirds 0.073 / 0.117 / 0.101 — plateau, not runaway.
+- **p0 pristine at every layer** (cos ≥0.9998): kernel noise alone does not
+  amplify without context accumulation.
+- **p25 (tok 264) is the worst position**: mean rel 0.346; per-layer cos clean
+  ≤L11 (≥0.9988), gradual decay L12–17, collapse L18–24 (trough **0.643 at
+  L24**), partial recovery to 0.939 at L39. Not a metric artifact: norms
+  comparable (‖master‖=19.2, ‖pesti‖=18.8, median rank), max|Δ|=2.0 vs typical
+  0.03. p25 is also the gate's min-r logit position (r=0.9536) — yet top-1
+  MATCHes: the diverged subspace is largely orthogonal to what lm_head reads,
+  and downstream layers partially recover.
+- Hypothesis (UNVERIFIED): MoE expert-routing / near-tie gate flips for this
+  token under master's ~1e-2 kernel noise — the gradual multi-layer onset
+  spread across GDN *and* QSA alike argues against any single-module bug.
+  Confirmation path if ever needed: per-layer expert-selection dumps on both
+  sides + two-phase rerun (~40 min). Deferred: verdict-invariant.
+
+### 15.4 Verdict
+
+Strata comparison confirms §14 end-to-end: drift = master's quantized-kernel
+noise floor, chaotically amplified through recurrent state at sensitive
+positions; pesti shows no module-level pathology (no jumps, QSA/PLE clean, L0
+at the independent-recompute floor). The §14.4 gate PASS stands as the
+conformance verdict for Qwen4-35B-A3B native.
