@@ -800,3 +800,87 @@ throughput ever matters. The probe's LayerTrace sink (attn_input/ffn_input/
 trunk_after per layer) is the 4e-iii comparison hook; master side needs
 teacher-forced runs on the same token ids (qwen35 conformance pattern:
 top-1 agreement + Pearson r).
+
+## 13. Stage 4e-iii — conformance harness + the IQ4_NL sign bug (2026-12-28)
+
+### 13.1 Harness architecture
+
+Two-phase, separate processes (`examples/qwen4exp_conformance.rs`): the
+`llama` phase prefills a fixed token sequence teacher-forced and writes a
+`P4ECONF1` artifact (magic + tokens + per-position vocab logits); the `native`
+phase replays the same ids through `load_qwen4exp_model` + `decode_step` and
+reports top-1 agreement, Pearson r over the full logit vector, and max |Δ|.
+Separate processes because `LlamaRunner` leaks allocations (~10GB master side,
+~12GB native side would not coexist in jambo's 17GB headroom).
+
+The master side runs a **standalone C++ harness** against a scratch build of
+llama.cpp master (`~/.hermes/cache/scratch/llama-cpp-master`, `qwen4exp_ref.cpp`)
+rather than the vendored `.deps` copy — the vendored tree lags master and the
+gate must compare against master's `qwen4exp.cpp` semantics exactly. Manual
+batch setup is required: `llama_batch_get_one` is deprecated and never sets
+`batch.logits[i]`, so per-position logits come back empty without an explicit
+manual batch (`n_tokens` must be set; `llama_batch_init` only allocates).
+
+### 13.2 Master-side activation access — what works and what doesn't
+
+A post-compute graph dumper (hook in `llama_context::graph_compute`, gated by
+`LLAMA_DUMP_ACT`) is **unreliable for intermediates**: the ggml scheduler does
+lifetime-based buffer reuse, so a dead tensor's buffer gets overwritten by
+later compute. Evidence: the two per-layer `hc_mixed-<il>` records dumped
+byte-identical, and `hc_mixed-0`'s content fingerprint-matched
+`model.input_embed` rows. Only tensors still live at graph end (logits) dump
+validly — verified by `result_output` matching the artifact bit-exactly.
+
+The reliable mechanism is llama.cpp's own **embeddings_layer_inp extraction**:
+`llama_set_embeddings_layer_inp(ctx, lid, true)` (+ the QWEN4EXP-specific
+`llama_set_embeddings_layer_inp_attn`, `src/llama-ext.h:53`) makes the build
+tap `t_layer_inp` and `extract_layer_inputs` copy it to a dedicated buffer
+right after compute. With the attn flag the tap is `attn_mix.cur` (= pesti's
+`LayerTrace.attn_input`); without it, layer 0's tap is
+`hc_stream_mean(hc_init)` = the **raw token embedding** (streams identical).
+Verified numerically inert: logits artifact bit-identical with taps enabled.
+
+### 13.3 The bug: KVALUES_IQ4NL lost its signs
+
+First gate run failed (top-1 1/6, mean r=0.208). Bisect via the layer-0 tap
+comparison: pesti `attn_input` rel=1.8 vs master at layer 0 — divergence
+starts before the first sublayer. Raw-embedding comparison (mean tap) then
+showed the signature: **norms equal to 6 decimals, |p|==|m| elementwise, but
+39.5% of elements sign-flipped** (60.5% exact + 39.5% negated = 100%).
+
+Root cause: `iq_dequant_tables.rs` is generated from master's
+`ggml-common.h` by `~/.hermes/cache/scratch/extract_iq_refs.py`, whose
+`parse_table` regex (`\b\d+\b`, no `-?`) dropped the minus signs of the signed
+`int8_t kvalues_iq4nl` table — master's first eight entries are negative
+(`ggml-common.h:1158`: `-127, -104, ..., -10, 1, 13, ...`). The earlier
+"bit-exact vs C harness" verification passed **falsely**: the reference tool's
+table had been transcribed from the same corrupted extraction, so both sides
+shared the bug. Class audit: `iq3xxs_grid`/`iq3s_grid` are `uint32_t`
+magnitudes (signs live in separate bit planes) → unaffected; `ksigns_iq2xs`,
+`kmask_iq2xs` unsigned → unaffected. `kvalues_iq4nl` was the only signed
+table, but it is shared by `dequantize_iq4_xs` (IQ4_XS nibble decode reuses
+the same grid) — both goldens regenerated from the fixed reference.
+
+Fixes: table signs restored (`iq_dequant_tables.rs`), generator regex fixed
+(`-?` prefix in `parse_table`), scratch `iq_ref/ref.c` table fixed, goldens
+in `iq_dequant.rs` regenerated (sign-bit-only deltas). Post-fix: all six
+conformance-token embeddings **bit-exact vs master** (rel=0.0). This also
+repairs the PLE table path (`gather_ple_rows` → same kernel), which had been
+silently corrupting half its grid values.
+
+Post-fix gate rerun: **top-1 agreement 6/6 (100%), mean Pearson r=0.988
+(min 0.977), max |Δlogit|=2.64 — GATE PASS.** The per-layer tap comparison
+confirms the bisect closed: L0 `attn_input` cosine went from −0.35 to
+0.99992, with residual rel drifting 1.2e-2 (L0) → 7.4e-2 (L39) — consistent
+with master's BF16 `act_type` intermediates vs pesti's all-F32 path; the
+drift is benign at logit level (top-1 unaffected on all six positions).
+
+### 13.4 Methodology lessons
+
+- Reference tables/algorithms must be extracted from master's source text,
+  never transcribed from the implementation under test — self-consistent
+  comparisons pass falsely.
+- Equal norms + elementwise |Δ|=0 on ~40% with sign flips ⇒ table/grid sign
+  corruption, not layout or dequant-order bugs.
+- Scheduler buffer reuse makes post-hoc intermediate dumps garbage; use the
+  ctx's own extraction taps (copied at compute time) for master-side truth.
