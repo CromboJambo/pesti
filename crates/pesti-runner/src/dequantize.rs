@@ -378,3 +378,22 @@ pub fn dequantize_q5_1(data: &[u8], element_count: usize) -> Result<Vec<f32>> {
 
     Ok(result)
 }
+
+/// BF16 → F32 dequantization: GGUF stores the top 16 bits of an f32;
+/// dequantization is a left shift, exact for every representable value.
+pub fn dequantize_bf16_ggml(data: &[u8], element_count: usize) -> Result<Vec<f32>> {
+    let expected_size = element_count * 2;
+    if data.len() < expected_size {
+        return Err(RunnerError::Internal(format!(
+            "BF16 data too small: got {} bytes, need {}",
+            data.len(),
+            expected_size
+        )));
+    }
+    Ok((0..element_count)
+        .map(|i| {
+            let bits = u16::from_le_bytes([data[2 * i], data[2 * i + 1]]) as u32;
+            f32::from_bits(bits << 16)
+        })
+        .collect())
+}

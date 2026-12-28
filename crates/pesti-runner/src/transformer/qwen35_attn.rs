@@ -165,6 +165,30 @@ pub fn attention_decode(
     n_kv_heads: usize,
     head_dim: usize,
 ) -> Vec<f32> {
+    attention_decode_masked(
+        q, k_cache, v_cache, cache_len, None, n_heads, n_kv_heads, head_dim,
+    )
+}
+
+/// Same as [`attention_decode`] but adds `mask[t]` to each score before the
+/// softmax (`Some`: 0.0 for selected cells, `-inf` otherwise — the QSA
+/// selection mask; `None`: dense path, bit-exact with the original).
+///
+/// Scale stays `1/sqrt(head_dim)` internally: qwen4exp's `f_attention_scale`
+/// is unset in the KV, so master's `kq_scale` equals this default.
+pub fn attention_decode_masked(
+    q: &[f32],
+    k_cache: &[f32],
+    v_cache: &[f32],
+    cache_len: usize,
+    mask: Option<&[f32]>,
+    n_heads: usize,
+    n_kv_heads: usize,
+    head_dim: usize,
+) -> Vec<f32> {
+    if let Some(m) = mask {
+        assert_eq!(m.len(), cache_len);
+    }
     assert_eq!(q.len(), n_heads * head_dim);
     assert_eq!(k_cache.len(), cache_len * n_kv_heads * head_dim);
     assert_eq!(v_cache.len(), cache_len * n_kv_heads * head_dim);
@@ -183,7 +207,11 @@ pub fn attention_decode(
             let k_pos = &k_cache[t * n_kv_heads * head_dim + kv_group * head_dim
                 ..t * n_kv_heads * head_dim + (kv_group + 1) * head_dim];
             let dot: f32 = q_head.iter().zip(k_pos.iter()).map(|(a, b)| a * b).sum();
-            scores[t] = dot * scale;
+            let mut s = dot * scale;
+            if let Some(m) = mask {
+                s += m[t];
+            }
+            scores[t] = s;
         }
 
         // Causal mask: all cached positions are eligible (cache only holds past tokens).
