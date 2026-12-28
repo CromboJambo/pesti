@@ -469,6 +469,17 @@ longer), the comparison fell back to the common length and printed it as a "dive
 harness now reports token-ID agreement plus explicit IDENTICAL / DIVERGE / prefix cases, so
 future logs can't be misread.
 
+Attention score dots joined the dispatcher (2026-12-28): the decode and prefill-batch q·k
+reductions (`layer.rs`) now route through `dot_product()` — same gate, same semantics. The
+scalar reduction was strictly sequential (Rust f32 sum forbids reordering), so it never
+vectorized: ~24.6M latency-bound FMAs/token at 570-token context across 28 layers. Measured
+together with the KV-copy removal (`55e3bd2`): long-context decode 12.1 → 16.9 tok/s (+40%
+cumulative), long-prompt prefill 55.1 → 73.0 (+32%), short context ~flat (attention is a small
+share at 30-token context). Drift gate: IDs + full texts IDENTICAL vs FFI at budgets 8/16/64;
+`PESTI_SIMD_DOT=0` reproduces pre-change output exactly. The same scalar pattern remains in
+`qwen35_attn.rs` and `transformer_cpu/layer.rs` (other model families, separate conformance
+gates).
+
 Resolved (2026-12-28): the budget-dependent "divergence" was an off-by-one in pesti's own FFI
 `generate()`/`generate_streaming()`, not a numerical issue at all. The first token is sampled
 from the prefill logits before the decode loop, which then ran `max_tokens` *more* times —

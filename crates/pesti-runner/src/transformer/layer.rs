@@ -424,7 +424,11 @@ impl Attention {
             let mut scores = vec![0.0f32; cache_len];
             for t in 0..cache_len {
                 let k_pos = &k_head[t * self.head_dim..(t + 1) * self.head_dim];
-                let dot: f32 = q_head.iter().zip(k_pos.iter()).map(|(a, b)| a * b).sum();
+                // Shared dot dispatcher: AVX2+FMA kernel by default;
+                // PESTI_SIMD_DOT=0 restores the scalar sequential reference.
+                // Same gate as the quantized GEMM dots — one switch for all
+                // order-tolerant accumulation.
+                let dot = crate::gguf_weight_loader::dot_product(q_head, k_pos);
                 scores[t] = dot * scale;
             }
 
@@ -523,7 +527,10 @@ impl Attention {
                 let mut scores = vec![0.0f32; cache_len];
                 for t in 0..cache_len {
                     let k_pos = &k_head[t * self.head_dim..(t + 1) * self.head_dim];
-                    let dot: f32 = q_head.iter().zip(k_pos.iter()).map(|(a, b)| a * b).sum();
+                    // Shared dot dispatcher — same gate as the decode path
+                    // (see forward_with_cache_delta), so prefill rows stay
+                    // bit-identical to sequential decode under either setting.
+                    let dot = crate::gguf_weight_loader::dot_product(q_head, k_pos);
                     scores[t] = dot * scale;
                 }
 
