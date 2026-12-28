@@ -542,8 +542,9 @@ new dims**; `build_layer_attn_linear` (:1451+) is the wiring reference (4b).
 - **Padding resolved**: "the converter pads the table" (:248) — master only requires
   rows ≥ max(offsets+sizes); the 498-row delta (160,003,584 − 160,003,086) is
   converter padding. Table loads `TENSOR_READ_LAZY` (:262) — matches §8 tier T.
-- Still open: heads_per_ngram(8) → 16 head-range mapping; conv kernel semantics;
-  exact trunk combination (4d).
+- Resolved in 4d (§9.7): heads mapping = `(n_gram−1)·heads_per_ngram` formula;
+  conv = dilated depthwise causal (dil=n_gram, hist=9); trunk combination =
+  `res_hc += gated + conv_out`.
 
 ### 9.6 MTP block (blk.40; `graph_mtp` :665-762) — deferred
 
@@ -618,5 +619,70 @@ nextn `hc_head` mixer → logits. Native v1 = main stack only; MTP is optional
   nested-closure captures of Vecs hit E0507 (use explicit loops); text-only v1
   (image-token substitution at :1717-1720 unimplemented); prefill must seed the
   conv ring + hasher window.
-- **4e Assembly**: full 40-layer stack + hc modules + final mixer; per-sublayer trace
-  comparison vs strata (qwen35 pattern); then stage-5 conformance gate.
+- **4e Assembly** — **4e-i DONE 2026-12-29**: `transformer/qwen4exp_hc.rs`
+  (hc_init / hc_mix / hc_combine, §10) + PLE silu corrected to the ggml-exact
+  form. Remaining: 4e-ii model orchestration (40-layer stack + final mixer +
+  embedding; needs a Q6_K dequant arm for `output.weight`), 4e-iii per-sublayer
+  trace comparison vs strata (qwen35 pattern) — also settles the `qwen35_gdn::silu`
+  ~1-ulp question — then stage-5 conformance gate.
+
+
+## 10. Stage 4e-i — hyper-connections + head extraction (2026-12-29, master `qwen4exp.cpp`)
+
+Implemented in `transformer/qwen4exp_hc.rs` (hc_init / hc_mix / hc_combine),
+6 tests bit-exact vs independent references. All refs master unless noted.
+
+### 10.1 hc_mix (:423-497) — exact op order
+
+1. `xn = RMSNorm(trunk) ⊙ gamma` — **grouped over one stream** (`n_embd`), the
+   same op as PLE's grouped norm (shared `grouped_rmsnorm`). Gamma `[n_embd, hc]`
+   ships flat `(8192,) F32`; converter folded each to `1 + w`.
+2. Merged projection: `lo_inject = (w_down_inject · xn) / hc` — ONE matmul for
+   both outputs, `(8192, 260)` Q8_0 (`create_merged(DOWN_INJECT, DOWN, INJECT, …)`);
+   scaled by `1/hc` **before** the split into `lo[256] | inject[4]` (:455-461).
+3. `lo = silu(lo)`; `gate = w_up · lo`, up `(256, 8192)` Q8_0.
+4. `gated = xn ⊙ sigmoid(gate)` (mul by reciprocal-form sigmoid — NOT division;
+   `x·(1/y) ≠ x/y` for arbitrary x, caught by the bit-exact test); streams
+   collapsed by **sequential add chain** `((s0+s1)+s2)+s3` then `·(1/hc)`
+   (:487-495 non-fused path; fused `ggml_dsv4_hc_pre_gated` is semantically equal).
+
+The separate `w_down`/`w_inject` branch (:463, :490) is **unreachable for this
+file** — every layer ships merged `down_inject`; the head ships neither. Only
+merged + down-only paths implemented (documented in-module).
+
+### 10.2 hc_combine (:499-537)
+
+`w[c] = 2·sigmoid(inject[c])` ("centres the scatter weights on 1, so a zero
+injection is a plain residual add" — exact at inject=0: sigmoid(0)=0.5, ·2=1);
+identity comb `res[c·n_embd+d] += block[d]·w[c]`, mul-then-add order mirrored.
+
+### 10.3 Head + cvec
+
+- **Final mixer = output norm** (:650-663): `build_hc_mix(res_hc, hc_head_norm,
+  hc_head_down, hc_head_up, nullptr, nullptr)` → down-only branch, inject=None;
+  no separate final norm exists. File: `output_hc_norm [8192] F32`,
+  `output_hc_down/up (8192/256×…) Q8_0` ✓.
+- **Logits**: `output.weight [2048×248320] Q6_K` — **untied** lm_head.
+  `token_embd.weight [2048×248320] IQ4_NL` separate (1152 B/row → the PLE
+  row-lazy gather path generalizes: `gather_ple_rows(table, rows, 2048)`).
+  Vocab 248,320; eos 248046, pad 248044. **Gap**: `dequant_by_dtype` has no
+  Q6_K arm — needed for 4e-ii real-model wiring.
+- **build_cvec** (:640) = Hadamard/cvec hook (llama-graph.cpp:1841); the file
+  declares **zero** cvec/hadamard tensors → identity, skipped in native assembly.
+
+### 10.4 ggml silu/sigmoid formulas — settled from source
+
+- `ggml_silu_f32 = x/(1+expf(−x))` (vec.h:1097-1099; scalar tail and every SIMD
+  path of `ggml_vec_silu_f32` agree, vec.cpp:495+). **PLE's conv silu was
+  `x·sigmoid(x)` (~1 ulp off) — corrected in this commit.** `qwen4exp_moe`'s
+  private silu already matches. `qwen35_gdn::silu` (`x·sigmoid(x)`, pub, used by
+  `gated_rmsnorm_silu`) does NOT — alignment deferred to 4e-iii where strata
+  traces give empirical confirmation before touching committed anchored code.
+- sigmoid = `1/(1+exp(−x))` reciprocal form (vec.h:1546-1548 backward shows the
+  same core; pesti's `qwen35_gdn::sigmoid` matches).
+
+### 10.5 Per-layer hc tensor inventory (verified, part 1)
+
+`blk.{il}.hc_{attn,ffn}_norm [8192] F32`, `hc_{attn,ffn}_down_inject [8192×260]
+Q8_0`, `hc_{attn,ffn}_up [256×8192] Q8_0` — 6 tensors/layer × 40 layers; no
+separate inject/down tensors. hc_lr = 256 everywhere.
