@@ -565,9 +565,27 @@ nextn `hc_head` mixer → logits. Native v1 = main stack only; MTP is optional
   the kernel, not the flat buffer; `dequantize_q8_0_ggml` takes `(data,
   element_count)` unlike the block-count K-quant dequantizers; conv1d file layout
   `(ne0=kernel, ne1=channels)` maps 1:1 onto `conv_w[c*kernel+k]`.
-- **4c QSA attention**: per-head Q|gate views, norms, sectioned rope (`build_rope`),
-  kpool cache rows, lightning-indexer scoring, top-k pools + tail mask, gated output.
-  Largest new-math chunk.
+- **4c QSA attention — DONE 2026-12-29**: `transformer/qwen4exp_attn.rs` —
+  `Qwen4ExpAttnDims` / `QsaLayerWeights` (`from_raw`: attn_q/k/v/output Q8_0,
+  indexer q/k BF16, norms F32; new `dequantize_bf16_ggml` arm) / `QsaState`
+  (KV + per-cell raw indexer keys + pooled keys). Math extracted from master:
+  lightning score `Σ_h relu(q_h·pooled_p)·1/√idx_dim` in ops.cpp's per-head
+  accumulation order; pool key = mean(raw members, sequential adds, ×1/kpool) →
+  RMSNorm → RoPE at the **last-member position** (qwen4exp.cpp:1073 "pooling
+  happens before norm and rotation"); selection = stable top-`indexer_top_k/kpool`
+  pools + always-live tail cells of the incomplete block; additive 0/−inf mask
+  (master's dump-row remap is flash-attn compat only — skipped); indexer uses the
+  *layer* rope params (`build_rope`, not `build_rope_indexer`). `qwen35_attn.rs`
+  refactored: `attention_decode_masked(Option<mask>)`, None path bit-exact
+  (guard test). Deviations documented: ggml_top_k tie order vs stable sort
+  (boundary ties only); Hadamard KV rotation + V undo skipped (f32 cache =
+  identity). 6 tests incl. two-token full step bit-exact vs independent
+  reference (exercises tail-only path + pool completion + scoring).
+  PITFALLS: `dequant_by_dtype(dtype, raw, n)` — dtype FIRST;
+  `attention_decode_masked` asserts cache len == `cache_len·kv_dim` exactly →
+  pass the used prefix slice, not the full allocation; Q8_0 blocks are 34 B
+  (f16 scale + 32×i8); `GgufDtype` is not `as u32`-castable (use literals or
+  `.to_u32()`).
 - **4d PLE**: read `build_ple` (:1842+); hash gather + conv + trunk injection;
   heads mapping open question.
 - **4e Assembly**: full 40-layer stack + hc modules + final mixer; per-sublayer trace
