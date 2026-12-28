@@ -306,29 +306,46 @@ impl Linear {
         // the same scalar sequential loop regardless of the env.
         let simd_dot = crate::gguf_weight_loader::simd_dot_enabled();
 
-        // int8 decode GEMV path (m=1, Q4_K, k%32==0, PESTI_INT8_GEMV=1, AVX2):
-        // consume q4_K weight bytes directly against int8-quantized activations —
-        // no f32 tile materialization, ~4× less L1 load pressure per MAC. See the
-        // gemv_i8 module docs for the math and the numerics contract (activation
-        // quantization error; NOT bit-identical to the f32 path below).
-        let int8_gemv =
-            crate::gguf_weight_loader::int8_gemv_usable(m, k, *dtype == QuantDtype::Q4_K);
+        // int8 decode GEMV path (m=1, Q4_K/Q6_K, k%32==0, PESTI_INT8_GEMV!=0,
+        // AVX2): consume K-quant weight bytes directly against int8-quantized
+        // activations — no f32 tile materialization, ~4× less L1 load pressure
+        // per MAC. See the gemv_i8 module docs for the math and the numerics
+        // contract (activation quantization error; NOT bit-identical to the f32
+        // path below). Q4_K_M-family models keep attention tensors as Q6_K, so
+        // this gate covers both halves of those files' decode.
+        let int8_gemv = crate::gguf_weight_loader::int8_gemv_usable(
+            m,
+            k,
+            matches!(*dtype, QuantDtype::Q4_K | QuantDtype::Q6_K),
+        );
 
         if int8_gemv {
             // Quantize the single activation row once: 32-element blocks align
-            // with q4_K sub-blocks (k % 32 == 0 gate), and the block sums feed
-            // the bias term — shared across every output row.
-            let (nx, act_scales, act_sums) =
-                crate::gguf_weight_loader::gemv_i8::quantize_activations_i8(&x[..k]);
+            // with the K-quant sub-block structure (k % 32 == 0 gate). Q4_K
+            // consumes per-32 block sums (its bias term −B_s·Σx); Q6_K's scale
+            // groups are 16 wide, so it consumes per-half sums instead — same
+            // quantization, different sum granularity. Shared across all rows.
+            let is_q6k = *dtype == QuantDtype::Q6_K;
+            let (nx, act_scales, aux) = if is_q6k {
+                crate::gguf_weight_loader::gemv_i8::quantize_activations_i8_q6k(&x[..k])
+            } else {
+                crate::gguf_weight_loader::gemv_i8::quantize_activations_i8(&x[..k])
+            };
             staged
                 .par_chunks_mut(32) // EXPERIMENT: coarse chunks, per-row kernel inside
                 .enumerate()
                 .for_each(|(chunk_idx, acc_rows)| {
                     let o0 = chunk_idx * 32;
                     for (r, acc) in acc_rows.iter_mut().enumerate() {
-                        *acc = crate::gguf_weight_loader::gemv_q4k_row(
-                            raw_bytes, k, o0 + r, &nx, &act_scales, &act_sums,
-                        );
+                        *acc = if is_q6k {
+                            crate::gguf_weight_loader::gemv_q6k_row(
+                                raw_bytes, k, o0 + r, &nx, &act_scales, &aux,
+                            )
+                        } else {
+                            crate::gguf_weight_loader::gemv_q4k_row(
+                                raw_bytes, k, o0 + r, &nx, &act_scales, &aux,
+                            )
+                        };
                     }
                 });
         } else {

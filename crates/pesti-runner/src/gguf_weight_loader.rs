@@ -695,7 +695,7 @@ mod dot_avx2_tests {
 }
 
 // ============================================================================
-// int8 GEMV for decode (m=1): q4_K weights × int8-quantized activations.
+// int8 GEMV for decode (m=1): q4_K/q6_K weights × int8-quantized activations.
 //
 // Motivation (perf record 2026-12-28): the f32 dot kernel runs at ~77% of its
 // L1 load-bandwidth ceiling — 8 bytes loaded per MAC (weight f32 + activation
@@ -716,6 +716,18 @@ mod dot_avx2_tests {
 // k % 32 == 0 so row-local activation blocks align with q4_K sub-blocks
 // (rows then never straddle a sub-block boundary). The bias term needs only
 // the block sums t — one cheap pass per GEMM call, reused by every row.
+//
+// Q6_K (same design class, symmetric — value = d·s_g·(q − 32) with q the
+// unsigned 6-bit code and s_g an int8 scale per 16-element group; block
+// layout ql[128]/qh[64]/scales[16]/d at +208):
+//
+//   Σ_i w_i·x_i  ≈  d·sx·[ s_a·(p_a − 32·t_a) + s_b·(p_b − 32·t_b) ]
+//
+// per 32-element activation block, where (p_a, t_a) / (p_b, t_b) are the
+// exact integer dot / activation sums over the block's two 16-element
+// halves. Q6_K's scale groups are 16 wide, so activations keep the SAME
+// 32-element quantization blocks as q4_K but carry per-half sums; the
+// zero-point (−32) folds into t exactly like q4_K's B_s term.
 //
 // Numerics: NOT bit-identical to the f32 path — activations carry int8
 // quantization error (~0.5% relative per element at per-32 absmax scaling),
@@ -738,10 +750,10 @@ pub(crate) fn int8_gemv_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var("PESTI_INT8_GEMV").as_deref() != Ok("0"))
 }
 
-/// Full call-site gate: single token (m=1), Q4_K weights, k a multiple of 32,
-/// env enabled, AVX2 host.
-pub(crate) fn int8_gemv_usable(m: usize, k: usize, dtype_is_q4_k: bool) -> bool {
-    m == 1 && dtype_is_q4_k && k % 32 == 0 && int8_gemv_enabled() && avx2_supported()
+/// Full call-site gate: single token (m=1), K-quant weights with an int8 GEMV
+/// kernel (Q4_K, Q6_K), k a multiple of 32, env enabled, AVX2 host.
+pub(crate) fn int8_gemv_usable(m: usize, k: usize, dtype_supported: bool) -> bool {
+    m == 1 && dtype_supported && k % 32 == 0 && int8_gemv_enabled() && avx2_supported()
 }
 
 /// One output row of the q4_K GEMV against pre-quantized activations.
@@ -759,6 +771,25 @@ pub(crate) fn gemv_q4k_row(
         return unsafe { gemv_i8_avx2::gemv_q4k_row_avx2(raw, k, o, nx, act_scales, act_sums) };
     }
     gemv_i8::gemv_q4k_row_scalar(raw, k, o, nx, act_scales, act_sums)
+}
+
+/// One output row of the Q6_K GEMV against pre-quantized activations.
+/// `half_sums` carries per-16-element activation sums (Q6_K scale groups are
+/// 16 wide). Dispatches to the AVX2 kernel on capable hosts, scalar reference
+/// otherwise.
+pub(crate) fn gemv_q6k_row(
+    raw: &[u8],
+    k: usize,
+    o: usize,
+    nx: &[i8],
+    act_scales: &[f32],
+    half_sums: &[i32],
+) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    if avx2_supported() {
+        return unsafe { gemv_i8_avx2::gemv_q6k_row_avx2(raw, k, o, nx, act_scales, half_sums) };
+    }
+    gemv_i8::gemv_q6k_row_scalar(raw, k, o, nx, act_scales, half_sums)
 }
 
 /// Portable int8 GEMV pieces: activation quantization + scalar reference kernel.
@@ -839,6 +870,101 @@ pub(crate) mod gemv_i8 {
             }
             let sx = act_scales[j];
             acc += (a_s * sx) * p as f32 - (b_s * sx) * act_sums[j] as f32;
+        }
+        acc
+    }
+
+    /// Q6_K variant of [`quantize_activations_i8`]: activations are quantized
+    /// in the SAME 32-element blocks (identical error class to the q4_K path —
+    /// same absmax scaling, same clamp), but sums are reported per 16-element
+    /// half. Q6_K's scale groups are 16 elements wide, so the zero-point term
+    /// −32·Σx must be split at group boundaries inside each 32-element block.
+    pub fn quantize_activations_i8_q6k(x: &[f32]) -> (Vec<i8>, Vec<f32>, Vec<i32>) {
+        debug_assert!(x.len() % 32 == 0);
+        let nb = x.len() / 32;
+        let mut nx = vec![0i8; x.len()];
+        let mut scales = vec![0f32; nb];
+        let mut half_sums = vec![0i32; nb * 2];
+        for j in 0..nb {
+            let blk = &x[j * 32..(j + 1) * 32];
+            let absmax = blk.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+            // All-zero block: keep 1.0 to avoid a division by zero producing
+            // NaN (same convention as the 32-sum variant).
+            let scale = if absmax > 0.0 { absmax / 127.0 } else { 1.0 };
+            let mut sums = [0i32; 2];
+            for (i, &v) in blk.iter().enumerate() {
+                let q = (v / scale).round().clamp(-127.0, 127.0) as i8;
+                nx[j * 32 + i] = q;
+                sums[i / 16] += q as i32;
+            }
+            scales[j] = scale;
+            half_sums[2 * j] = sums[0];
+            half_sums[2 * j + 1] = sums[1];
+        }
+        (nx, scales, half_sums)
+    }
+
+    /// Scalar reference kernel for Q6_K — mirrors the AVX2 kernel's math and
+    /// f32 accumulation order exactly (integer partials are exact in both),
+    /// so the two agree to rounding.
+    ///
+    /// Geometry: with k % 32 == 0, a 32-element activation block always
+    /// aligns with one 32-element region of one 128-element chunk inside a
+    /// superblock (regions cycle 0..4 per chunk; chunks 0..2 per superblock).
+    /// Each region spans TWO Q6_K scale groups (16 elements each) — hence the
+    /// pa/pb split and the per-half sums. Element layout within a region (from
+    /// the dequant decoders): ql run = chunk*64 + (region&1)*32, low nibble
+    /// for regions 0/1 and high for 2/3; qh byte l holds region r's upper two
+    /// bits at bit pair 2r; scales at chunk*8 + region*2 (+1).
+    pub fn gemv_q6k_row_scalar(
+        raw: &[u8],
+        k: usize,
+        o: usize,
+        nx: &[i8],
+        act_scales: &[f32],
+        half_sums: &[i32],
+    ) -> f32 {
+        let nb = k / 32;
+        debug_assert_eq!(nx.len(), k);
+        debug_assert_eq!(act_scales.len(), nb);
+        debug_assert_eq!(half_sums.len(), nb * 2);
+        let mut acc = 0.0f32;
+        for j in 0..nb {
+            let g0 = o * k + j * 32; // first flat element of the block (multiple of 32)
+            let sb = g0 / 256;
+            let e_local = g0 % 256;
+            let chunk = e_local / 128;
+            let region = (e_local % 128) / 32; // [0, 4)
+            let hdr = sb * 210;
+            let d = super::f16_to_f32(&raw[hdr + 208..hdr + 210]);
+            // Region r covers scale groups 2r (first half) and 2r+1 (second).
+            let s_a = raw[hdr + 192 + chunk * 8 + region * 2] as i8 as f32;
+            let s_b = raw[hdr + 192 + chunk * 8 + region * 2 + 1] as i8 as f32;
+            let ql_base = hdr + chunk * 64 + (region & 1) * 32;
+            let qh_base = hdr + 128 + chunk * 32;
+            let hi_nibble = region >= 2;
+            let qh_shift = region * 2;
+            let nx_base = j * 32;
+            let mut pa = 0i32; // first scale group (elements 0..16 of the block)
+            let mut pb = 0i32; // second scale group (elements 16..32)
+            for g in 0..32 {
+                let ql = raw[ql_base + g];
+                let qlo = if hi_nibble { ql >> 4 } else { ql & 0x0F };
+                let qhi = (raw[qh_base + g] >> qh_shift) & 0x03;
+                let q = (qlo | (qhi << 4)) as i32; // unsigned 6-bit code, 0..63
+                let n = nx[nx_base + g] as i32;
+                if g < 16 {
+                    pa += q * n;
+                } else {
+                    pb += q * n;
+                }
+            }
+            let sx = act_scales[j];
+            // value = d·s·(q − 32)  ⇒  block contribution
+            //   ≈ d·sx·[ s_a·(pa − 32·t_a) + s_b·(pb − 32·t_b) ]
+            let pa_t = (pa - 32 * half_sums[2 * j]) as f32;
+            let pb_t = (pb - 32 * half_sums[2 * j + 1]) as f32;
+            acc += (d * sx) * (s_a * pa_t + s_b * pb_t);
         }
         acc
     }
@@ -933,12 +1059,109 @@ mod gemv_i8_avx2 {
         }
         acc
     }
+
+    /// Horizontal sum of four i32 lanes ([a0..a3] → Σa): adjacent dword pairs
+    /// (0x4E swaps them), then lane0 + lane1 — the 128-bit twin of
+    /// [`hsum_i32_256`].
+    #[inline(always)]
+    unsafe fn hsum_i32x4(v: __m128i) -> i32 {
+        let s = _mm_add_epi32(v, _mm_shuffle_epi32::<0x4E>(v));
+        let t = _mm_add_epi32(s, _mm_shuffle_epi32::<0x55>(s));
+        _mm_cvtsi128_si32(t)
+    }
+
+    /// AVX2 Q6_K GEMV kernel. Per 32-element block (one region of one chunk):
+    /// the qh bit pair is extracted with `_mm256_srlv_epi32` — a per-dword
+    /// variable shift is safe because all four bytes of a dword share the
+    /// region's shift count, and the per-byte 0x03 mask keeps exactly the
+    /// wanted pair (bleed from the neighboring byte lands in masked-off
+    /// bits). Then `_mm256_maddubs_epi16` (u8×i8 → 16 i16 pair sums, |·| ≤
+    /// 16002 — no saturation), `_mm256_madd_epi16` against ones (→ 8 i32),
+    /// and a SPLIT horizontal sum: maddubs lanes 0..8 covered elements 0..15
+    /// (first scale group), lanes 8..16 elements 16..31 (second) — the two
+    /// 128-bit halves of the i32 result are the two groups' partials. The f32
+    /// scale accumulation mirrors the scalar kernel's op order.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn gemv_q6k_row_avx2(
+        raw: &[u8],
+        k: usize,
+        o: usize,
+        nx: &[i8],
+        act_scales: &[f32],
+        half_sums: &[i32],
+    ) -> f32 {
+        let nb = k / 32;
+        debug_assert_eq!(nx.len(), k);
+        let mut acc = 0.0f32;
+        let mask_0f = _mm256_set1_epi8(0x0F);
+        let mask_03 = _mm256_set1_epi8(0x03);
+        let ones = _mm256_set1_epi16(1);
+
+        // Walk superblocks: d decodes once per superblock (constant across its
+        // 8 blocks) — same structure as the q4_K kernel. The f32 accumulation
+        // stays in ascending block order, so results are identical to the
+        // scalar reference (integer partials are exact either way).
+        let mut j = 0;
+        while j < nb {
+            let g0 = o * k + j * 32;
+            let sb = g0 / 256;
+            let start_l = (g0 % 256) / 32; // local block within the superblock [0, 8)
+            let hdr = sb * 210;
+            let d = super::f16_to_f32(&raw[hdr + 208..hdr + 210]);
+            let take = (8 - start_l).min(nb - j);
+            for li in 0..take {
+                let l = start_l + li; // local 32-element block within the superblock
+                let chunk = l / 4; // 128-element chunk: four blocks of 32 per chunk
+                let region = l % 4; // 32-element region within the chunk [0, 4)
+                let s_a = raw[hdr + 192 + chunk * 8 + region * 2] as i8 as f32;
+                let s_b = raw[hdr + 192 + chunk * 8 + region * 2 + 1] as i8 as f32;
+                let ql_base = hdr + chunk * 64 + (region & 1) * 32;
+                let qh_base = hdr + 128 + chunk * 32;
+
+                let qlv = _mm256_loadu_si256(raw.as_ptr().add(ql_base) as *const __m256i);
+                let qhv = _mm256_loadu_si256(raw.as_ptr().add(qh_base) as *const __m256i);
+                // Lower four bits: regions 0/1 take the low nibble, 2/3 the
+                // high (shift within 16-bit lanes then mask — kills cross-byte
+                // bleed, same extraction the q4_K kernel uses).
+                let w_ql = if region < 2 {
+                    _mm256_and_si256(qlv, mask_0f)
+                } else {
+                    _mm256_and_si256(_mm256_srli_epi16::<4>(qlv), mask_0f)
+                };
+                // Upper two bits: bit pair [2·region, 2·region+1] of every
+                // byte, then ×16 into the high-nibble position.
+                let w_qh = _mm256_slli_epi16::<4>(_mm256_and_si256(
+                    _mm256_srlv_epi32(qhv, _mm256_set1_epi32((region * 2) as i32)),
+                    mask_03,
+                ));
+                let w = _mm256_or_si256(w_ql, w_qh); // u8 values 0..63
+
+                let xv = _mm256_loadu_si256(nx.as_ptr().add((j + li) * 32) as *const __m256i);
+                let pairs = _mm256_maddubs_epi16(w, xv); // u8 × i8 → i16 pair sums
+                let wide = _mm256_madd_epi16(pairs, ones); // → 8 × i32
+                let pa = hsum_i32x4(_mm256_castsi256_si128(wide));
+                let pb = hsum_i32x4(_mm256_extracti128_si256::<1>(wide));
+
+                let sx = act_scales[j + li];
+                let pa_t = (pa - 32 * half_sums[2 * (j + li)]) as f32;
+                let pb_t = (pb - 32 * half_sums[2 * (j + li) + 1]) as f32;
+                acc += (d * sx) * (s_a * pa_t + s_b * pb_t);
+            }
+            j += take;
+        }
+        acc
+    }
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
 mod gemv_i8_tests {
-    use super::gemv_i8::{gemv_q4k_row_scalar, quantize_activations_i8};
-    use super::{gemv_q4k_row, gemv_i8_avx2, q4_k_dequant_block};
+    use super::gemv_i8::{
+        gemv_q4k_row_scalar, gemv_q6k_row_scalar, quantize_activations_i8,
+        quantize_activations_i8_q6k,
+    };
+    use super::{
+        gemv_q4k_row, gemv_q6k_row, gemv_i8_avx2, q4_k_dequant_block, q6_k_dequant_block,
+    };
 
     /// Deterministic xorshift64* — same family as the dot/k-quant tests.
     struct Rng(u64);
@@ -1113,6 +1336,128 @@ mod gemv_i8_tests {
         assert!(nx.iter().all(|&q| q == 0));
         assert!(act_sums.iter().all(|&t| t == 0));
         let got = gemv_q4k_row_scalar(&raw, k, 0, &nx, &act_scales, &act_sums);
+        assert_eq!(got, 0.0);
+    }
+
+    /// Synthetic Q6_K tensor: `n_sb` superblocks (210 B each) with cycling d
+    /// encodings (1.0, −1.0, 2.0, 0.5 — sign and magnitude variation across
+    /// the stream), random int8 scale bytes, and random ql/qh payloads.
+    fn make_q6k_raw(n_sb: usize, rng: &mut Rng) -> Vec<u8> {
+        let d_vals: [[u8; 2]; 4] = [
+            [0x00, 0x3C], //  1.0 (f16 LE)
+            [0x00, 0xBC], // -1.0
+            [0x00, 0x40], //  2.0
+            [0x00, 0x38], //  0.5
+        ];
+        let mut raw = Vec::with_capacity(n_sb * 210);
+        for sb in 0..n_sb {
+            for _ in 0..128 {
+                raw.push(rng.next_u8()); // ql
+            }
+            for _ in 0..64 {
+                raw.push(rng.next_u8()); // qh
+            }
+            for _ in 0..16 {
+                raw.push(rng.next_u8()); // scales — int8, any byte pattern valid
+            }
+            raw.extend_from_slice(&d_vals[sb % 4]);
+        }
+        raw
+    }
+
+    fn dequant_stream_q6k(raw: &[u8], total_elems: usize) -> Vec<f32> {
+        let mut w = Vec::with_capacity(total_elems);
+        let mut base = 0;
+        while base + 210 <= raw.len() && w.len() < total_elems {
+            q6_k_dequant_block(raw, base, 256, &mut w);
+            base += 210;
+        }
+        w.truncate(total_elems);
+        w
+    }
+
+    #[test]
+    fn gemv_q6k_row_matches_dequant_reference() {
+        let mut rng = Rng(0xC0FF_EE12_3456_789A);
+        // k=288 → row 1 starts at flat element 288 (mid-superblock), row 2 at
+        // 576 — exercises the general block geometry, not just the
+        // superblock-aligned case. Same shape as the q4_K parity test.
+        let k = 288usize;
+        let n_rows = 3usize;
+        let total = k * n_rows; // 864 elements
+        let n_sb = (total + 255) / 256; // 4 superblocks cover 1024 elements
+        let raw = make_q6k_raw(n_sb, &mut rng);
+        let w_stream = dequant_stream_q6k(&raw, total);
+        let x: Vec<f32> = (0..k)
+            .map(|_| (rng.next_u32() as f64 / u32::MAX as f64 * 4.0 - 2.0) as f32)
+            .collect();
+        let (nx, act_scales, half_sums) = quantize_activations_i8_q6k(&x);
+
+        // The q6_K quantizer must agree with the shared 32-block quantizer on
+        // nx and scales; its half sums must reconstruct the 32-block sums.
+        let (nx_ref, scales_ref, sums_ref) = quantize_activations_i8(&x);
+        assert_eq!(nx, nx_ref);
+        assert_eq!(act_scales, scales_ref);
+        for j in 0..k / 32 {
+            assert_eq!(half_sums[2 * j] + half_sums[2 * j + 1], sums_ref[j]);
+        }
+
+        let x_norm: f64 = (0..k)
+            .map(|i| f64::from(x[i]) * f64::from(x[i]))
+            .sum::<f64>()
+            .sqrt();
+
+        for o in 0..n_rows {
+            let expected = reference_row(&raw, k, o, &w_stream, &x);
+            // Cauchy-Schwarz normalization (same discipline as the q4_K test).
+            let w_norm: f64 = (0..k)
+                .map(|i| {
+                    let w = f64::from(w_stream[o * k + i]);
+                    w * w
+                })
+                .sum::<f64>()
+                .sqrt();
+            let norm = (w_norm * x_norm).max(1e-9);
+
+            let scalar = gemv_q6k_row_scalar(&raw, k, o, &nx, &act_scales, &half_sums);
+            let rel = (f64::from(scalar) - expected).abs() / norm;
+            assert!(
+                rel < 0.02,
+                "row {o}: scalar {scalar} vs reference {expected} (rel {rel} ≥ 0.02)"
+            );
+
+            if super::avx2_supported() {
+                let vec = unsafe {
+                    gemv_i8_avx2::gemv_q6k_row_avx2(&raw, k, o, &nx, &act_scales, &half_sums)
+                };
+                // Integer partials are exact in both kernels and the f32 scale
+                // accumulation order mirrors — only conversion-level slack.
+                let rel_vs_scalar = (vec - scalar).abs() / scalar.abs().max(1.0);
+                assert!(
+                    rel_vs_scalar < 1e-5,
+                    "row {o}: avx2 {vec} vs scalar {scalar}"
+                );
+                // Dispatcher routes to the AVX2 kernel on this host.
+                let dispatched = gemv_q6k_row(&raw, k, o, &nx, &act_scales, &half_sums);
+                assert!((dispatched - vec).abs() <= 1e-6 * vec.abs().max(1.0));
+            } else {
+                // Non-AVX2 host: dispatcher must fall back to the scalar kernel.
+                let dispatched = gemv_q6k_row(&raw, k, o, &nx, &act_scales, &half_sums);
+                assert!((dispatched - scalar).abs() <= 1e-6 * scalar.abs().max(1.0));
+            }
+        }
+    }
+
+    #[test]
+    fn gemv_q6k_row_zero_activations_is_exact_zero() {
+        let mut rng = Rng(0x0F0F_9876_5432_10BA);
+        let raw = make_q6k_raw(2, &mut rng);
+        let k = 64usize; // two activation blocks, inside superblock 0
+        let x = vec![0.0f32; k];
+        let (nx, act_scales, half_sums) = quantize_activations_i8_q6k(&x);
+        assert!(nx.iter().all(|&q| q == 0));
+        assert!(half_sums.iter().all(|&t| t == 0));
+        let got = gemv_q6k_row_scalar(&raw, k, 0, &nx, &act_scales, &half_sums);
         assert_eq!(got, 0.0);
     }
 }
