@@ -383,6 +383,8 @@ pub struct GgufTokenizerConfig {
     pub bos_token_id: Option<u32>,
     /// EOS token ID (`tokenizer.ggml.eos_token_id`), if present.
     pub eos_token_id: Option<u32>,
+    /// Padding token ID (`tokenizer.ggml.padding_token_id`), if present.
+    pub padding_token_id: Option<u32>,
 }
 
 impl GgufTokenizerConfig {
@@ -400,12 +402,37 @@ impl GgufTokenizerConfig {
 
         let bos_token_id = header.get_kv_u32("tokenizer.ggml.bos_token_id");
         let eos_token_id = header.get_kv_u32("tokenizer.ggml.eos_token_id");
+        let padding_token_id = header.get_kv_u32("tokenizer.ggml.padding_token_id");
 
         Self {
             vocab_size,
             bos_token_id,
             eos_token_id,
+            padding_token_id,
         }
+    }
+
+    /// All token IDs that should stop generation, mirroring llama.cpp's
+    /// `llama_vocab_is_eog()` behavior. For Qwen2/Qwen2.5 models, llama.cpp
+    /// marks the BOS/EOS/padding special tokens as end-of-generation; the GGUF
+    /// metadata declares these individually but not as a unified EOG set.
+    /// Returns the deduplicated union of all declared special token IDs.
+    pub fn eog_token_ids(&self) -> Vec<u32> {
+        let mut ids = Vec::with_capacity(3);
+        if let Some(id) = self.eos_token_id {
+            ids.push(id);
+        }
+        if let Some(id) = self.bos_token_id {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if let Some(id) = self.padding_token_id {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids
     }
 }
 
@@ -447,6 +474,7 @@ pub fn load_tokenizer_from_hf_dir(
         vocab_size,
         bos_token_id: None,
         eos_token_id: None,
+        padding_token_id: None,
     };
 
     Ok((config, tokenizer))

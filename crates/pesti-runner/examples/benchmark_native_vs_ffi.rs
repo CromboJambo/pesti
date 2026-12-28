@@ -148,9 +148,15 @@ fn main() {
     }
     println!("load: {:.2}s", t0.elapsed().as_secs_f64());
 
-    let (_tok_cfg, tokenizer) =
+    let (tok_cfg, tokenizer) =
         load_tokenizer_from_gguf(Path::new(&model_path), TokenizerBackend::MistralRs)
             .expect("Native: tokenizer load failed");
+    // Mirror llama.cpp's EOS stopping: pass all declared special token IDs
+    // (EOS + BOS + padding) so native halts where FFI's is_eog() would fire.
+    // For Qwen2.5 instruct models, the model generates <|im_end|> (151643,
+    // which is also bos_token_id/padding_token_id) — not just <|endoftext|>
+    // (151645, the declared eos_token_id). Found via Qwen2.5-3B breadth test.
+    let stop_tokens = tok_cfg.eog_token_ids();
     let prompt_tokens = tokenizer.encode(&prompt).expect("Native: encode failed");
     println!("prompt tokens (native tokenizer): {}", prompt_tokens.len());
 
@@ -164,7 +170,7 @@ fn main() {
     // Warmup (8 tokens, unmeasured)
     let mut rng = rand::rngs::StdRng::seed_from_u64(42);
     model
-        .generate(&prompt_tokens, 8, &sampling, &mut rng, &[])
+        .generate(&prompt_tokens, 8, &sampling, &mut rng, &stop_tokens)
         .expect("Native: warmup failed");
 
     // Prefill-only pass (max_tokens=0 runs prefill, returns empty) — gives a
@@ -172,7 +178,7 @@ fn main() {
     let mut rng = rand::rngs::StdRng::seed_from_u64(42);
     let t_prefill = Instant::now();
     model
-        .generate(&prompt_tokens, 0, &sampling, &mut rng, &[])
+        .generate(&prompt_tokens, 0, &sampling, &mut rng, &stop_tokens)
         .expect("Native: prefill-only pass failed");
     let native_prefill_s = t_prefill.elapsed().as_secs_f64();
 
@@ -180,7 +186,7 @@ fn main() {
     let mut rng = rand::rngs::StdRng::seed_from_u64(42);
     let t_nat = Instant::now();
     let native_tokens = model
-        .generate(&prompt_tokens, max_tokens, &sampling, &mut rng, &[])
+        .generate(&prompt_tokens, max_tokens, &sampling, &mut rng, &stop_tokens)
         .expect("Native: generation failed");
     let native_wall = t_nat.elapsed().as_secs_f64();
 

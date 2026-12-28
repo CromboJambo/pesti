@@ -4255,7 +4255,11 @@ impl LlamaModel {
     /// `max_tokens` — maximum tokens to generate
     /// `sampling_config` — sampling parameters (temperature, top-p, top-k)
     /// `rng` — random number generator
-    /// `stop_tokens` — token IDs that stop generation
+    /// `stop_tokens` — token IDs that stop generation. The stop token itself
+    /// is INCLUDED in the returned sequence (llama.cpp EOS parity: the sampled
+    /// end-of-generation token, e.g. `<|endoftext|>`, is part of FFI output).
+    /// Pass the model's `tokenizer.ggml.eos_token_id` here to mirror llama.cpp
+    /// stopping behavior; an empty slice runs to `max_tokens`.
     ///
     /// Returns: generated token IDs (excluding prompt)
     pub fn generate(
@@ -4397,8 +4401,12 @@ impl LlamaModel {
                 Self::sample_from_logits(&logits, sampling_config, rng)
             };
 
-            // Check for stop tokens
+            // Check for stop tokens. The stop token itself IS included in the
+            // output, matching llama.cpp's EOS behavior (the sampled end-of-
+            // generation token is part of the sequence; e.g. <|endoftext|>
+            // appears in FFI output and native must match token-for-token).
             if stop_tokens.contains(&next_token) {
+                generated.push(next_token);
                 break;
             }
 
@@ -4504,8 +4512,10 @@ impl LlamaModel {
                 Self::sample_from_logits(&logits, &current_config, rng)
             };
 
-            // Check for stop tokens
+            // Check for stop tokens (stop token included in output — see
+            // generate_with_hook for the llama.cpp-parity rationale).
             if stop_tokens.contains(&next_token) {
+                generated.push(next_token);
                 break;
             }
 
