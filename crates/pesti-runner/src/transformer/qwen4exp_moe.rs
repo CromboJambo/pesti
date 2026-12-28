@@ -60,7 +60,9 @@ use pesti_gguf::types::GgufDtype;
 
 use crate::dequantize::{dequantize_bf16_ggml, dequantize_f16_ggml, dequantize_q8_0_ggml};
 use crate::error::{Result, RunnerError};
-use crate::gguf_weight_loader::{dequantize_q4_k_blocks, dequantize_q5_k_blocks};
+use crate::gguf_weight_loader::{
+    dequantize_q4_k_blocks, dequantize_q5_k_blocks, dequantize_q6_k_blocks,
+};
 use crate::iq_dequant::{
     dequantize_iq3_s, dequantize_iq3_xxs, dequantize_iq4_nl, dequantize_iq4_xs,
 };
@@ -153,6 +155,9 @@ pub fn dequant_by_dtype(dtype: u32, raw: &[u8], element_count: usize) -> Result<
         }
         GgufDtype::Q4_K => k_blocks(raw, element_count, "Q4_K", dequantize_q4_k_blocks),
         GgufDtype::Q5_K => k_blocks(raw, element_count, "Q5_K", dequantize_q5_k_blocks),
+        // lm_head `output.weight` (§10.3): 210-byte superblocks of 256 elems —
+        // same shape as the K-block types, canonical ggml dequant.
+        GgufDtype::Q6_K => k_blocks(raw, element_count, "Q6_K", dequantize_q6_k_blocks),
         GgufDtype::Q8_0 => {
             // Q8_0 blocks are 32 elements (not 256) — the dequantizer derives
             // length from raw; geometry check keeps callers honest.

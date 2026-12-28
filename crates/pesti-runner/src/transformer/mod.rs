@@ -30,6 +30,7 @@ pub mod qwen35_native;
 pub mod qwen4exp_attn;
 pub mod qwen4exp_gdn;
 pub mod qwen4exp_hc;
+pub mod qwen4exp_model;
 pub mod qwen4exp_moe;
 pub mod qwen4exp_native;
 pub mod qwen4exp_ple;
