@@ -83,9 +83,33 @@ F32 335, Q8_0 262, Q5_K 150, **IQ3_XXS 80** (expert gate/up), IQ3_S 24 (expert d
 BF16 24, Q4_K 17, **IQ4_XS 16**, Q6_K 1 (output), **IQ4_NL 1** (token_embd), F16 1.
 ~911 tensors total. pesti's `dequantize_tensor` errors on all IQ variants today.
 
-## 2. Semantic reference sources (llama.cpp 0.1.161)
+## 2. Semantic reference sources (llama.cpp 0.1.161 + upstream master)
 
 Root: `~/.cargo/registry/src/index.crates.io-*/llama-cpp-sys-2-0.1.161/llama.cpp/`
+
+**ORACLE BLOCKER FOUND + FIXED VIA LOCAL FORK (2026-12-28):** 0.1.161 has
+`LLM_ARCH_QWEN4EXP` but its vocab loader rejects the file's `tokenizer.ggml.pre =
+"qwen4"` ("unknown pre-tokenizer type"). Upstream llama.cpp master registers:
+
+```cpp
+} else if (tokenizer_pre == "qwen4") {
+    pre_type = LLAMA_VOCAB_PRE_TYPE_QWEN35;
+    ignore_merges = true;
+    clean_spaces = false;
+}
+```
+
+→ **Qwen4 tokenization = QWEN35 splitter with merges IGNORED.** No released
+llama-cpp-sys-2 carries it (0.1.161 is latest on crates.io; repo HEAD has no
+submodule bump). Fix: local fork `.deps/llama-cpp-sys-2` (40MB copy of the registry
+crate, gitignored) with the registration cherry-picked verbatim + `[patch.crates-io]`
+in workspace Cargo.toml. Remove both when a release carries it upstream; consider
+promoting the fork to fleet Gitea meanwhile.
+
+**NATIVE TOKENIZER GAP (stage 2):** pesti `tokenizer.rs::from_gguf` requires
+`tokenizer.ggml.merges` and applies merges unconditionally; it never reads
+`tokenizer.ggml.pre`. For qwen4 it must skip merge application (same splitter as
+qwen35 — which conformance-verified 64/64 — minus merges).
 
 - `src/llama-model.cpp` — tensor names, QKV split segments (QWEN4EXP grouped with
   QWEN3NEXT/QWEN35/QWEN35MOE/CLEF at ~line 613), nextn eh_proj scales (~1705)
@@ -93,16 +117,22 @@ Root: `~/.cargo/registry/src/index.crates.io-*/llama-cpp-sys-2-0.1.161/llama.cpp
   kpool + select_tail/row/by_order, block_size, local_blocks, is_indexer_full_impl),
   `n_ff_shexp` (111), `dsv4_hc_mult`/`dsv4_hc_sinkhorn_iters` (303–304),
   PLE defines (13–14: LLAMA_MAX_PLE_NGRAM 8, LLAMA_MAX_PLE_HEADS 64) +
-  `ple_layer_multipliers` bit-packing (327)
+  `ple_layer_multipliers` bit-packing (327); master adds 3 qwen4 refs
 - `src/llama-graph.cpp` — forward construction (locate via hparams flags; arch enum
   not referenced directly there)
 - `src/llama-memory-hybrid-idx.{h,cpp}` — indexer-aware hybrid KV memory
 - `src/llama-kv-cache.{h,cpp}` — compress_ratio handling
 
-Strata (`~/.hermes/cache/scratch/strata-src`): `engine/src/hy4flash_gguf/`,
-`engine/src/inkling2/` (ep_dual_gpu.cu, hybrid_doorbell.cu, ink_cold_store.hpp),
-`terminal/serve/` expert heat. Survey in progress →
-`~/.hermes/cache/scratch/strata_speed_survey.md`.
+Strata (`~/.hermes/cache/scratch/strata-src`): **"Strata was written for one model
+(Qwen3.8-Flash-Next, `qwen4exp`)"** (`engine/include/strata/artifact/model_family.hpp:3`)
+— Qwen4Exp family = Qwen3.8-Flash-Next + fine-tunes/pruned variants (Swift 1.5, the
+Coder). Strata does NOT consume llama.cpp's Qwen4 GGUFs directly:
+`gguf_reader.hpp::split_qwen4_merged()` (~582) rewrites merged projections
+(attn_qkv_gate, ssm_beta_alpha) into a trunk view via `tools/qwen4_split_gguf.py`;
+app/host scripts (`add-qwen4-*.mjs`) patch GGUF metadata at ingest. These are
+Python/TS reference implementations of the tensor-split semantics — cross-check
+against llama.cpp before trusting either alone (open Q8). Engine backends:
+`hy4flash_gguf/`, `inkling2/` (see §7 survey).
 
 ## 3. Deltas from qwen35 (what must be built)
 
