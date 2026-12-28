@@ -586,7 +586,37 @@ nextn `hc_head` mixer → logits. Native v1 = main stack only; MTP is optional
   pass the used prefix slice, not the full allocation; Q8_0 blocks are 34 B
   (f16 scale + 32×i8); `GgufDtype` is not `as u32`-castable (use literals or
   `.to_u32()`).
-- **4d PLE**: read `build_ple` (:1842+); hash gather + conv + trunk injection;
-  heads mapping open question.
+- **4d PLE — DONE 2026-12-29**: `transformer/qwen4exp_ple.rs` — full per-layer
+  n-gram embedding injection (layer 1 only; master throws if a PLE layer isn't
+  recurrent, :200-204). **Hash resolved** (`set_input` :1700-1770):
+  `n_heads = (n_gram−1)·heads_per_ngram = 16` — heads [0,8) hash the bigram,
+  [8,16) the trigram (:1748-1762); per n-gram size `mixed = XOR_j ctx[j]·m[j]`
+  (u64 wrapping), `row_h = mixed % vocab[h] + offset[h]`; EOS-cut: a missing or
+  EOS predecessor turns all deeper context slots into EOS (the token's own EOS
+  doesn't cut its own context). Host-side by design — ggml has no int64/xor.
+  **Table**: IQ4_NL `[128 × 160_003_584]` = exactly 72 B/row (rows never
+  straddle blocks); `gather_ple_rows` dequantizes only the 16 gathered rows per
+  token (tier-T seam; the 81.9 GB eager-f32 table never materializes). No
+  `per_layer_token_embd.scale` tensor in this file → master's optional scale
+  path stays dormant. **Forward** (`build_ple` :1842-1935): `ple_key·emb` /
+  `ple_value·emb`; grouped RMSNorm over n_embd per hc stream (weights
+  `[n_embd, hc]`, stream-major); per-stream dot scaled 1/√n_embd; **signed-sqrt
+  gate** `sigmoid(sgn(s)·√max(|s|,1e-6))` (:1875-1878); gated value broadcast;
+  second grouped norm; **dilated depthwise causal conv** K=4, dil=n_gram=3,
+  hist=9 from the recurrent row (`out[c,t] = Σ_k w[k,c]·x[c,t−(K−1−k)·dil]`,
+  :1893-1896; file `[4×8192] F16`, kernel-fastest `w[k+K·c]`); silu; injection
+  `res_hc += gated + conv_out` before the sublayer hc-mix (:589). File inventory:
+  ple_key [2048×8192] BF16, ple_value [2048×2048] BF16, norms [8192] F32.
+  New `dequantize_f16_ggml` + F16 arm in `dequant_by_dtype`. 7 tests: hand-
+  computed hash anchors (incl. EOS-cut), gather ≡ whole-table dequant (bit-exact,
+  random IQ4_NL bytes), two-token forward bit-exact vs independent reference
+  (exercises the zero-prefix ring alignment), config validation, from_raw
+  geometry. PITFALLS: conv ring is **right-aligned** (`off = hist − len`, zero
+  prefix at sequence start — the recurrent row stores the tail of `state ⊕ x`);
+  RMS association mirrors master's two-op order `(v·scale)·w`, which differs in
+  the last ulp from `rmsnorm_per_head`'s fused `v·(scale·w)` — deliberate;
+  nested-closure captures of Vecs hit E0507 (use explicit loops); text-only v1
+  (image-token substitution at :1717-1720 unimplemented); prefill must seed the
+  conv ring + hasher window.
 - **4e Assembly**: full 40-layer stack + hc modules + final mixer; per-sublayer trace
   comparison vs strata (qwen35 pattern); then stage-5 conformance gate.
