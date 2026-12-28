@@ -1020,6 +1020,37 @@ impl HybridBlock {
         }
     }
 
+    /// Batched prefill with KV caching: `m` rows at consecutive positions
+    /// `[start_pos, start_pos + m)`.
+    ///
+    /// Attention layers take the batched path (projections amortized over
+    /// the chunk). DeltaNet variants are recurrent/stateful and fall back to
+    /// per-row sequential processing — identical math to single-token decode,
+    /// row by row in position order.
+    pub fn forward_with_cache_batch(
+        &mut self,
+        x: &[f32], // [m * dim] row-major
+        kv_cache: &mut crate::transformer::kv_cache::LayerKvCache,
+        start_pos: usize,
+        m: usize,
+    ) -> Vec<f32> {
+        if let HybridBlock::Attention(layer) = self {
+            return layer.forward_with_cache_batch(x, kv_cache, start_pos);
+        }
+
+        // DeltaNet variants: per-row sequential fallback. Rows are processed
+        // in position order so recurrent state evolves exactly as in the
+        // single-token path.
+        let dim = x.len() / m;
+        let mut h = Vec::with_capacity(x.len());
+        for j in 0..m {
+            let row_out =
+                self.forward_with_cache(&x[j * dim..(j + 1) * dim], kv_cache, start_pos + j);
+            h.extend_from_slice(&row_out);
+        }
+        h
+    }
+
     /// Forward pass for a batch of tokens (prefill).
     pub fn forward_batch(&mut self, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
         match self {

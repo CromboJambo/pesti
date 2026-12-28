@@ -416,12 +416,18 @@ greedy, Qwen2.5-Coder-1.5B Q4_K_M) measured native **3.40 tok/s decode vs FFI 25
    *slower* than f32; rayon row-parallelism (same pattern as `forward_cpu_naive`) recovered
    and exceeded the f32 path.
 
-Remaining gaps to FFI (ratio ~0.11–0.12×; FFI numbers vary 25–41 tok/s with machine load,
-native decode is stable at 4.52): scalar dequantization (no SIMD fused kernel), scalar
-attention, sequential prefill — Phase 2 levers per PURE_RUST_INFERENCE.md. Phase 1's "no
-f32 weight storage" is still not fully met: the loader materializes f32 weights at load
-*and* raw bytes are now kept alongside; skipping f32 dequantization for wired tensors is
-the next structural step (also removes the ~50–160 s scalar load-time dequant under load).
+Remaining gaps to FFI (decode ratio ~0.14×; FFI numbers vary 25–41 tok/s with machine load,
+native decode is stable at ~4.8): scalar dequantization (no SIMD fused kernel), scalar
+attention — Phase 2 levers per PURE_RUST_INFERENCE.md. **Sequential prefill is closed**
+(2026-12-27): generate()'s CPU path now runs chunked batched prefill (PESTI_PREFILL_CHUNK,
+default 512) via `forward_layers_with_cache_batch` — K/V appended row-by-row under
+all-active masking keeps per-row math bit-identical to the sequential path (verified: text
+byte-identical vs sequential at m=7 and m=342, and across a 4-chunk split), output head
+runs only on the final row. Prefill 5.2 → 15.0 tok/s (short prompt), 5.4 → 21.4 tok/s
+(342-token prompt). Phase 1's "no f32 weight storage" is still not fully met: the loader
+materializes f32 weights at load *and* raw bytes are now kept alongside; skipping f32
+dequantization for wired tensors is the next structural step (also removes the ~50–160 s
+scalar load-time dequant under load).
 
 ### Audit notes (2026-12-27, crate-wide F-1-class sweep)
 

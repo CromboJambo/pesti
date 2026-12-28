@@ -449,6 +449,88 @@ impl Attention {
         // Output projection
         self.wo.forward(&attn_output, 1)
     }
+
+    /// Batched prefill attention for `m` rows at consecutive positions
+    /// `[start_pos, start_pos + m)`.
+    ///
+    /// - `x`: `[m * embed_dim]` row-major, RMSNorm'd inputs
+    /// - Returns: `[m * embed_dim]` post-`wo` attention output
+    ///
+    /// Projections run once for the whole chunk — the inverted fused
+    /// dequant+GEMM amortizes weight dequantization over all `m` rows.
+    /// K/V are appended row-by-row and each row attends to cache-with-self
+    /// under an all-active mask (causality by construction), so per-row math
+    /// is bit-identical to running the decode path sequentially token by
+    /// token. Spectral profiling stays on the decode path only.
+    pub fn forward_prefill_batch(
+        &self,
+        x: &[f32],
+        kv_cache: &mut LayerKvCache,
+        start_pos: usize,
+    ) -> Vec<f32> {
+        let embed_dim = self.num_heads * self.head_dim;
+        let kv_dim = self.num_kv_heads * self.head_dim;
+        let m = x.len() / embed_dim;
+
+        // Batched projections — one dequant pass amortized over m rows.
+        let q_all = self.wq.forward(x, m); // [m * embed_dim]
+        let k_all = self.wk.forward(x, m); // [m * kv_dim]
+        let v_all = self.wv.forward(x, m); // [m * kv_dim]
+
+        let mut attn_output = vec![0.0f32; m * embed_dim];
+        let scale = 1.0 / (self.head_dim as f32).sqrt();
+
+        for i in 0..m {
+            let pos = start_pos + i;
+            let mut q = q_all[i * embed_dim..(i + 1) * embed_dim].to_vec();
+            let mut k_rotated = k_all[i * kv_dim..(i + 1) * kv_dim].to_vec();
+            let v_row = &v_all[i * kv_dim..(i + 1) * kv_dim];
+
+            // CPU RoPE at this row's position — same math the decode path
+            // uses (the GPU rope kernel is never set on the dispatch=None
+            // prefill route), so results are bit-identical across builds.
+            self.rope.apply_single(&mut q, self.num_heads, 1, pos);
+            self.rope
+                .apply_single(&mut k_rotated, self.num_kv_heads, 1, pos);
+
+            // Append this row, then attend to cache-with-self: identical
+            // cache_len growth and masking to sequential decode.
+            kv_cache.append(&k_rotated, v_row);
+            let cache_len = kv_cache.seq_len();
+
+            for h in 0..self.num_heads {
+                let kv_group = h / (self.num_heads / self.num_kv_heads);
+
+                let q_head = &q[h * self.head_dim..(h + 1) * self.head_dim];
+                let k_head = kv_cache.k_head(kv_group).to_vec();
+                let v_head = kv_cache.v_head(kv_group).to_vec();
+
+                let mut scores = vec![0.0f32; cache_len];
+                for t in 0..cache_len {
+                    let k_pos = &k_head[t * self.head_dim..(t + 1) * self.head_dim];
+                    let dot: f32 = q_head.iter().zip(k_pos.iter()).map(|(a, b)| a * b).sum();
+                    scores[t] = dot * scale;
+                }
+
+                // All cached positions eligible (causal by construction —
+                // row i's own K/V was just appended, nothing beyond it).
+                let mask = Softmask::all_active(cache_len);
+                let weights = segmented_softmax(&scores, &mask);
+
+                let out_head = &mut attn_output
+                    [i * embed_dim + h * self.head_dim..i * embed_dim + (h + 1) * self.head_dim];
+                for t in 0..cache_len {
+                    let v_pos = &v_head[t * self.head_dim..(t + 1) * self.head_dim];
+                    for d in 0..self.head_dim {
+                        out_head[d] += weights[t] * v_pos[d];
+                    }
+                }
+            }
+        }
+
+        // Output projection — batched over all rows.
+        self.wo.forward(&attn_output, m)
+    }
 }
 
 /// Feed-forward network with SwiGLU activation.
@@ -606,6 +688,48 @@ impl TransformerLayer {
 
         // Residual
         for i in 0..embed_dim {
+            h[i] += ffn_out[i];
+        }
+
+        h
+    }
+
+    /// Batched prefill with KV caching: `m` rows at consecutive positions
+    /// `[start_pos, start_pos + m)`.
+    ///
+    /// - `x`: `[m * embed_dim]` row-major hidden states
+    /// - Returns: `[m * embed_dim]` updated hidden states
+    ///
+    /// Mirrors `forward_with_cache_delta`'s structure exactly (norm →
+    /// attention → residual → norm → FFN → residual) with batch_size = m
+    /// throughout. Bit-identical to running the single-token path per row:
+    /// norms are row-independent, projections are m-invariant per output
+    /// element, and attention appends row-by-row (see
+    /// `Attention::forward_prefill_batch`).
+    pub fn forward_with_cache_batch(
+        &self,
+        x: &[f32],
+        kv_cache: &mut LayerKvCache,
+        start_pos: usize,
+    ) -> Vec<f32> {
+        let embed_dim = self.attention.num_heads * self.attention.head_dim;
+        let m = x.len() / embed_dim;
+
+        // Attention sub-layer: x + attn(RMSNorm(x))
+        let normed = self.attention_norm.forward(x, m);
+        let attn_out = self
+            .attention
+            .forward_prefill_batch(&normed, kv_cache, start_pos);
+
+        // Residual
+        let mut h: Vec<f32> = x.iter().zip(attn_out.iter()).map(|(a, b)| a + b).collect();
+
+        // FFN sub-layer: h + ffn(RMSNorm(h))
+        let normed_ffn = self.ffn_norm.forward(&h, m);
+        let ffn_out = self.feed_forward.forward(&normed_ffn, m);
+
+        // Residual
+        for i in 0..h.len() {
             h[i] += ffn_out[i];
         }
 

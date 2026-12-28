@@ -3301,21 +3301,10 @@ impl LlamaModel {
         Ok(h)
     }
 
-    /// Pass hidden states through all transformer layers with KV caching.
-    ///
-    /// This is the efficient autoregressive decode path. Each layer's KV cache
-    /// stores previously computed keys and values, so attention only computes
-    /// over the new position rather than recomputing the entire sequence.
-    ///
-    /// - `hidden`: `[embed_dim]` — single token's hidden state
-    /// - `start_pos`: position in the sequence (for RoPE and cache slot)
-    ///
-    /// Returns: `[embed_dim]` — updated hidden state after all layers.
-    pub fn forward_layers_with_cache(
-        &mut self,
-        hidden: &[f32],
-        start_pos: usize,
-    ) -> Result<Vec<f32>> {
+    /// Lazily initialize CPU KV caches (+ delta-encoded caches) on first use.
+    /// Shared by the single-token and batched prefill paths so both see
+    /// identical cache geometry.
+    fn ensure_cpu_kv_caches(&mut self) {
         // Initialize CPU KV caches on first call
         if self.cpu_kv_caches.is_none() {
             let caches: Vec<crate::transformer::kv_cache::LayerKvCache> = self
@@ -3376,6 +3365,63 @@ impl LlamaModel {
             }
             self.delta_kv_caches = delta_caches;
         }
+    }
+
+    /// Batched prefill: run `m` tokens at consecutive positions
+    /// `[start_pos, start_pos + m)` through all layers, one pass per layer.
+    ///
+    /// - `hidden`: `[m * embed_dim]` row-major (embeddings of the chunk)
+    /// - Returns: `[m * embed_dim]` updated hidden states; callers typically
+    ///   need only the last row (for the output head)
+    ///
+    /// Mirrors [`forward_layers_with_cache`](Self::forward_layers_with_cache)
+    /// (same lazy cache init, same dispatch, same final norm) with batch_size
+    /// = m. Per-row math is bit-identical to the sequential path: attention
+    /// appends row-by-row under all-active masking, projections are
+    /// m-invariant per output element, norms are row-independent.
+    pub fn forward_layers_with_cache_batch(
+        &mut self,
+        hidden: &[f32],
+        start_pos: usize,
+        m: usize,
+    ) -> Result<Vec<f32>> {
+        self.ensure_cpu_kv_caches();
+
+        let caches = self.cpu_kv_caches.as_mut().unwrap();
+        let mut h = hidden.to_vec();
+
+        for (layer_idx, layer) in self.layers.iter_mut().enumerate() {
+            // Set layer index on profiler if attached (for spectral profiling attribution)
+            if let HybridBlock::Attention(tl) = layer {
+                tl.set_layer_index(layer_idx);
+            }
+            h = layer.forward_with_cache_batch(&mut h, &mut caches[layer_idx], start_pos, m);
+        }
+
+        // Apply final norm for architectures that have it (qwen2/qwen3)
+        if let Some(ref norm) = self.final_norm {
+            h = norm.forward(&h, m);
+        }
+
+        Ok(h)
+    }
+
+    /// Pass hidden states through all transformer layers with KV caching.
+    ///
+    /// This is the efficient autoregressive decode path. Each layer's KV cache
+    /// stores previously computed keys and values, so attention only computes
+    /// over the new position rather than recomputing the entire sequence.
+    ///
+    /// - `hidden`: `[embed_dim]` — single token's hidden state
+    /// - `start_pos`: position in the sequence (for RoPE and cache slot)
+    ///
+    /// Returns: `[embed_dim]` — updated hidden state after all layers.
+    pub fn forward_layers_with_cache(
+        &mut self,
+        hidden: &[f32],
+        start_pos: usize,
+    ) -> Result<Vec<f32>> {
+        self.ensure_cpu_kv_caches();
 
         let caches = self.cpu_kv_caches.as_mut().unwrap();
         let mut h = hidden.to_vec();
@@ -4303,17 +4349,36 @@ impl LlamaModel {
                 pos = chunk_end;
             }
         } else {
-            // CPU-only fallback: sequential processing with KV cache
-            for (i, &tok) in prompt.iter().enumerate() {
-                let hidden = self.embed(tok, i)?;
-                let is_last_prompt_token = i == prompt_len.saturating_sub(1);
-                if is_last_prompt_token {
-                    let hidden_out = self.forward_layers_with_cache(&hidden, i)?;
-                    logits = self.apply_output_head(&hidden_out)?;
-                } else {
-                    let _hidden_out = self.forward_layers_with_cache(&hidden, i)?;
+            // CPU-only: chunked batched prefill. Each chunk runs through all
+            // layers once with m = chunk rows — the inverted fused dequant+GEMM
+            // amortizes weight dequantization over the chunk, and the output
+            // head runs only on the final row (vs every token sequentially).
+            // Per-row math is bit-identical to the sequential path: attention
+            // appends row-by-row with all-active masking (causality by
+            // construction), projections are m-invariant per element.
+            let chunk_size: usize = std::env::var("PESTI_PREFILL_CHUNK")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(512);
+
+            for chunk_start in (0..prompt_len).step_by(chunk_size) {
+                let chunk_end = (chunk_start + chunk_size).min(prompt_len);
+                let chunk = &prompt[chunk_start..chunk_end];
+
+                // Embed all rows of the chunk (embedding lookup is
+                // position-independent; RoPE handles positioning downstream).
+                let mut hidden = Vec::with_capacity(chunk.len() * self.config.embed_dim);
+                for (j, &tok) in chunk.iter().enumerate() {
+                    hidden.extend_from_slice(&self.embed(tok, chunk_start + j)?);
                 }
-                pos = i + 1;
+
+                let h = self.forward_layers_with_cache_batch(&hidden, chunk_start, chunk.len())?;
+                if chunk_end == prompt_len {
+                    // Final chunk: output head on the last row only.
+                    let dim = self.config.embed_dim;
+                    logits = self.apply_output_head(&h[(chunk.len() - 1) * dim..])?;
+                }
+                pos = chunk_end;
             }
         }
 
