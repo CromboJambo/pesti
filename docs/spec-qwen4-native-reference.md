@@ -1,0 +1,194 @@
+# Qwen4-exp Native Reference — Staged Implementation Spec
+
+Status: **stage 0 planning** (2026-12-28). Characterization complete from GGUF header
+analysis; no native implementation yet. Follows the `spec-qwen35-native-reference.md`
+pattern: verify against the FFI oracle at every stage, never re-derive from memory.
+
+## Scope
+
+Native (pure-Rust) inference for `general.architecture = qwen4exp` GGUF files in
+pesti-runner, with minimal-to-no FFI at runtime. The bundled llama.cpp
+(`llama-cpp-sys-2` 0.1.161) **supports QWEN4EXP** — it is the conformance oracle and
+the semantic reference for tensor contract + forward order. Strata
+(Niko1221/Strata, cloned at `~/.hermes/cache/scratch/strata-src`) is the secondary
+reference: its `hy4flash_gguf` backend targets exactly this family and its
+expert-streaming design informs the speed work (see §7).
+
+Test file: unsloth `Qwen4-35B-A3B-GGUF/UD-Q2_K_XL` (2-part split GGUF, ~32 GB),
+downloading to `/home/crombo/models/hf/hub/qwen4-ud-q2-k-xl-part{1,2}.gguf.part`.
+
+## 1. Verified header facts (UD-Q2_K_XL part 1, gguf-inspect --json)
+
+### Config keys (`qwen4exp.*`)
+
+| Key | Value | Notes |
+|---|---|---|
+| block_count | 41 | 40 main + 1 nextn/MTP (`blk.40.nextn.*`) |
+| context_length | 1,048,576 | 1M ctx |
+| embedding_length | 2048 | |
+| attention.head_count / head_count_kv | 16 / 2 | GQA |
+| attention.key_length / value_length | 256 / 256 | wide heads (≠ embed/heads = 128) |
+| attention.layer_types | recurrent, full_attention alternating, period 4 | also explicit `recurrent_layers` bool[41] |
+| attention.full_attention_interval | 4 | |
+| expert_count | 256 | MoE |
+| expert_used_count | 8 | top-8 routing |
+| expert_feed_forward_length | 512 | per-expert FFN width |
+| expert_shared_feed_forward_length | 512 | shared expert present |
+| hyper_connection.count / low_rank | 4 / 256 | multi-stream residuals |
+| attention.indexer.head_count / key_length / top_k | 4 / 128 / 2048 | lightning indexer (DSA-style) |
+| attention.compress_ratios | int[41], mostly 0, =4 at layers ≡3 mod 4 (+last) | per-layer KV compression |
+| ple.layers / ngram_size / heads_per_ngram / conv_kernel | [1] / 3 / 8 / 4 | PLE = per-layer n-gram embeddings |
+| ple.embedding_length_per_layer_input | 128 | |
+| ple.head_vocab_sizes | int[16] ≈ 10,000,0xx each | cumulative via head_offsets |
+| ple.layer_multipliers | uint64[] — **bit-packed**, not scalars | llama.cpp: `ple_layer_multipliers` array |
+| rope.dimension_sections / freq_base / dimension_count | [11,11,10,0] / 10M / 64 | same as qwen35 |
+| ssm.conv_kernel / state_size / group_count / time_step_rank / inner_size | 4 / 128 / 16 / 32 / 4096 | same SSM params as qwen35 |
+| general.file_type | 10 | |
+
+### Tensor layout (per block)
+
+Recurrent (DeltaNet) blocks — e.g. `blk.0`:
+- `ssm_conv1d.weight [4×8192] F32`
+- `ssm_a [32] F32`, `ssm_dt.bias [32] F32`, `ssm_norm.weight [128] F32`
+- `ssm_beta_alpha.weight [2048×64] Q8_0` — **fused** beta+alpha (qwen35 has separate ssm_alpha/ssm_beta)
+- `in_proj_z.weight [2048×4096] BF16`, `in_proj_a/b.weight [2048×32/2048×32] F32`
+- `attn_gate.weight [2048×4096] Q8_0`
+- MoE FFN (all layers):
+  - `ffn_gate_inp.weight [2048×256] F32` — router
+  - `ffn_gate_inp_shexp.weight [2048] F32` — shared-expert gate scalar
+  - `ffn_gate_exps.weight [2048×512×256] IQ3_XXS` — fused 3D experts (d_model × ffn_exp × n_experts)
+  - `ffn_up_exps.weight [2048×512×256] IQ3_XXS`
+  - `ffn_down_exps.weight [512×2048×256] IQ3_S`
+  - `ffn_norm.weight [2048] F32`, `post_attention_norm.weight [2048] F32`
+
+Full-attention blocks — e.g. `blk.3`:
+- `attn_q.weight [2048×8192] Q8_0` — Q|gate interleaved (16×256×2), same as qwen35
+- `attn_k/attn_v.weight [2048×512] Q8_0` — 2 kv heads × 256
+- `attn_output.weight [4096×2048] Q8_0` — in = n_head×key_length
+- `attn_q_norm/attn_k_norm.weight [256] F32`
+- Indexer: `indexer.q_proj [2048×512] BF16`, `indexer.k_proj [2048×128] BF16`, `indexer.q_norm/k_norm [128] F32`
+- Hyper-connections: `hc_attn_down_inject.weight [8192×260] Q8_0`, `hc_attn_norm.weight [8192]`, `hc_ffn_down_inject.weight [8192×260] Q8_0`, `hc_ffn_norm.weight [8192]` — 8192 = 4 streams × 2048; 260 ≈ low_rank 256 + count 4 (verify)
+- Same MoE FFN tensors as recurrent blocks
+
+Global:
+- `token_embd.weight [2048×248320] IQ4_NL` — **not tied**
+- `output.weight [2048×248320] Q6_K` — separate head
+- `output_norm.weight [2048] F32`
+- Hyper-connection output head: `output_hc_up.weight [256×8192]`, `output_hc_down.weight [8192×256]`, `output_hc_norm.weight [8192]`
+- Nextn/MTP block `blk.40.nextn.*`: `eh_proj`, `enorm`, `hnorm`, `hc_head_up/down/norm`, `post_attention_norm`, `ssm_*`, `attn_gate`
+
+### Dtype histogram (UD-Q2_K_XL — "dynamic" per-tensor quants)
+
+F32 335, Q8_0 262, Q5_K 150, **IQ3_XXS 80** (expert gate/up), IQ3_S 24 (expert down),
+BF16 24, Q4_K 17, **IQ4_XS 16**, Q6_K 1 (output), **IQ4_NL 1** (token_embd), F16 1.
+~911 tensors total. pesti's `dequantize_tensor` errors on all IQ variants today.
+
+## 2. Semantic reference sources (llama.cpp 0.1.161)
+
+Root: `~/.cargo/registry/src/index.crates.io-*/llama-cpp-sys-2-0.1.161/llama.cpp/`
+
+- `src/llama-model.cpp` — tensor names, QKV split segments (QWEN4EXP grouped with
+  QWEN3NEXT/QWEN35/QWEN35MOE/CLEF at ~line 613), nextn eh_proj scales (~1705)
+- `src/llama-hparams.h` — `indexer_*` fields (283–298: n_head, head_size, top_k,
+  kpool + select_tail/row/by_order, block_size, local_blocks, is_indexer_full_impl),
+  `n_ff_shexp` (111), `dsv4_hc_mult`/`dsv4_hc_sinkhorn_iters` (303–304),
+  PLE defines (13–14: LLAMA_MAX_PLE_NGRAM 8, LLAMA_MAX_PLE_HEADS 64) +
+  `ple_layer_multipliers` bit-packing (327)
+- `src/llama-graph.cpp` — forward construction (locate via hparams flags; arch enum
+  not referenced directly there)
+- `src/llama-memory-hybrid-idx.{h,cpp}` — indexer-aware hybrid KV memory
+- `src/llama-kv-cache.{h,cpp}` — compress_ratio handling
+
+Strata (`~/.hermes/cache/scratch/strata-src`): `engine/src/hy4flash_gguf/`,
+`engine/src/inkling2/` (ep_dual_gpu.cu, hybrid_doorbell.cu, ink_cold_store.hpp),
+`terminal/serve/` expert heat. Survey in progress →
+`~/.hermes/cache/scratch/strata_speed_survey.md`.
+
+## 3. Deltas from qwen35 (what must be built)
+
+1. **MoE FFN**: router top-8 over 256 experts + shared expert; fused 3D expert
+   tensors `[d_model × ffn_exp × n_experts]` (GGUF ne[0]-fastest layout — verify
+   axis order against llama.cpp split code); per-expert dequant on demand.
+2. **Hyper-connections**: 4 residual streams (8192-wide state), down_inject mixes
+   [8192×260], sinkhorn-normalized combination (dsv4_hc_* params). Replaces the
+   single-stream residual + post-attn/post-ffn norm pattern.
+3. **Lightning indexer**: q/k projections → top-k (2048) KV selection per query,
+   key-pool rows (3 slots, pooled key in last), block structure; sparse attention
+   over selected positions only. compress_ratios=4 layers interact with KV cache.
+4. **PLE**: per-layer n-gram embeddings (ngram 3, 8 heads/ngram, conv 4, ~10M vocab
+   per head, bit-packed layer multipliers). Only `ple.layers=[1]` here — one layer.
+5. **Fused ssm_beta_alpha** [d×64] split into beta|alpha halves (verify order vs
+   qwen35's separate tensors).
+6. **Explicit recurrent_layers bool array** instead of derived i%4!=3.
+7. **HC output head**: 8192→mix→256 up/down before `output.weight`.
+8. **Nextn/MTP block** with its own hc_head_* — excluded from main forward
+   (nextn_predict_layers=1), same as qwen35.
+
+## 4. Memory reality (drives load-path design)
+
+35B params × f32 = ~140 GB > jambo's 62 GB RAM. The current
+`load_gguf_weights` (dequantize-all-to-f32 + raw_tensors) cannot hold this model.
+Required: streaming/lazy path — mmap raw quantized data, dequantize per-tensor or
+per-expert on demand, keep hot experts cached. `pesti-expert-cache` crate is the
+designed home for this (VRAM adaptive cache / RAM pinned arena / SSD mmap tier +
+doorbell overlap); it currently has **no production callers**. `GgufWeights.raw_tensors`
++ QuantizedLinear tile-dequant is the existing partial mechanism.
+
+## 5. Staged plan
+
+- **Stage 0 — load-path prerequisites** (unblocks everything):
+  - 0a. Split GGUF: determine part-2 format (header vs raw continuation); support
+    via concatenation or parser continuation offsets.
+  - 0b. IQ dequant kernels: IQ3_XXS, IQ3_S, IQ4_XS, IQ4_NL (minimum for this file;
+    consider full IQ family — fleet UD files use more). Reference: llama.cpp
+    `src/llama-quant.cpp` / imatrix-quants. Cross-test strategy: strata format
+    vectors if available, else end-to-end vs FFI generation.
+  - 0c. Lazy/streaming load design (expert-cache integration sketch).
+- **Stage 1 — FFI baseline**: conformance corpus capture on UD-Q2_K_XL via
+  pesti-cli FFI runner (oracle works: llama.cpp 0.1.161 has LLM_ARCH_QWEN4EXP).
+- **Stage 2 — config + arch mapping**: `qwen4exp.*` key derivation; native path
+  accepts "qwen4exp" (extend `derive_config` arch check + key prefix); ModelArch
+  variant or string-based routing (decide: qwen35_native.rs uses strings).
+- **Stage 3 — MoE FFN native**: router + top-k + shared expert; unit-test router
+  logits vs FFI intermediate capture if feasible, else stage-gated e2e.
+- **Stage 4 — hc + indexer + PLE semantics**: extract exact math from
+  llama-graph.cpp; implement; per-sublayer trace comparison (qwen35 pattern).
+- **Stage 5 — conformance gate**: teacher-forced top-1 ≥95% + logit r ≥0.99 on
+  UD-Q2_K_XL (judge by TF, not free-run — qwen35 lesson).
+- **Stage 6 — speed**: integrate expert streaming (strata survey → pesti), finish
+  plan.rs CUDA-graph capture for jambo GPUs, measure vs FFI + strata.
+
+## 6. Open questions (resolve during stages)
+
+1. ~~Split GGUF part-2 format~~ — **RESOLVED (2026-12-28)**: each part is an
+   independent GGUF v3 file. Part 2's mini-header carries KV
+   `split.no=1, split.count=2, split.tensors.count=912` and declares exactly one
+   tensor: `per_layer_token_embd.weight [128×160003584] IQ4_NL` (stored
+   11,520,258,048 B, offset 0 relative to part-2 data). Part 1's header does NOT
+   list it (911 tensors; 911+1=912 ✓). Stage 0a design: multi-segment
+   `GgufWeights` — parse part 1 normally, then each sibling part's mini-header,
+   map declared tensors to (segment, offset) slices. Filename pattern
+   `-0000N-of-0000M.gguf` for discovery; `split.*` keys for validation.
+2. Expert tensor axis order in the fused 3D layout ([d×ffn×n_exp] vs [n_exp×ffn×d])
+   — verify against llama.cpp split segments + strata packer.
+3. hc_down_inject [8192×260]: exact decomposition of 260 (low_rank+count?) and
+   sinkhorn iteration semantics.
+4. Indexer top-k selection: per-query or per-block? k-pool row update order?
+5. PLE forward: n-gram hash → embedding lookup → conv → add to residual where?
+   **Table identified**: `per_layer_token_embd.weight [128×160003584] IQ4_NL` lives
+   in split part 2 (128 = embedding_length_per_layer_input; 160M ≈ Σ head_vocab_sizes
+   over 16 n-gram heads). Lookup semantics still open.
+6. compress_ratios=4: KV-cache compression for those layers — how does it interact
+   with the indexer's selected positions?
+7. ssm_beta_alpha [d×64] split order (beta|alpha vs alpha|beta).
+8. Does strata hy4flash_gguf diverge semantically from llama.cpp anywhere (e.g.
+   their own hc/indexer implementation)? Cross-check before trusting either alone.
+
+## 7. Strata speed survey (pending)
+
+Subagent survey → `~/.hermes/cache/scratch/strata_speed_survey.md`. Expected inputs
+to stage 6: expert streaming/eviction policy, doorbell CPU/GPU overlap, per-layer
+CUDA graph capture, expert heat learning (`expert_heat.py`), batch formation.
+pesti already has groundwork: `pesti-expert-cache` (tiered cache + heatmap +
+doorbell), `plan.rs` (capture-once replay-many, "inspired by Strata's per-layer
+CUDA graph capture").
