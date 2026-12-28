@@ -306,48 +306,72 @@ impl Linear {
         // the same scalar sequential loop regardless of the env.
         let simd_dot = crate::gguf_weight_loader::simd_dot_enabled();
 
-        staged
-            .par_chunks_mut(m)
-            .enumerate()
-            .for_each(|(o, acc_row)| {
-                for tile_start in (0..k).step_by(tile_size) {
-                    let tile_end = (tile_start + tile_size).min(k);
-                    let tile_len = tile_end - tile_start;
+        // int8 decode GEMV path (m=1, Q4_K, k%32==0, PESTI_INT8_GEMV=1, AVX2):
+        // consume q4_K weight bytes directly against int8-quantized activations —
+        // no f32 tile materialization, ~4× less L1 load pressure per MAC. See the
+        // gemv_i8 module docs for the math and the numerics contract (activation
+        // quantization error; NOT bit-identical to the f32 path below).
+        let int8_gemv =
+            crate::gguf_weight_loader::int8_gemv_usable(m, k, *dtype == QuantDtype::Q4_K);
 
-                    // Dequantize this tile of the weight row.
-                    // F-8: a failed tile used to be silently skipped, producing
-                    // output computed from partial sums — silently wrong numbers.
-                    // The forward API returns Vec<f32> (no Result channel), so the
-                    // honest failure here is loud, with full context, matching the
-                    // GPU path's .expect convention above.
-                    let w_tile = match self
-                        .dequantize_weight_tile(raw_bytes, dtype, o, tile_start, tile_len)
-                    {
-                        Ok(w) => w,
-                        Err(e) => panic!(
-                            "weight tile dequantization failed — row {o}, \
-                         elems {tile_start}..{tile_end}, dtype {dtype:?}: {e}"
-                        ),
-                    };
+        if int8_gemv {
+            // Quantize the single activation row once: 32-element blocks align
+            // with q4_K sub-blocks (k % 32 == 0 gate), and the block sums feed
+            // the bias term — shared across every output row.
+            let (nx, act_scales, act_sums) =
+                crate::gguf_weight_loader::gemv_i8::quantize_activations_i8(&x[..k]);
+            staged
+                .par_chunks_mut(1)
+                .enumerate()
+                .for_each(|(o, acc_row)| {
+                    acc_row[0] = crate::gguf_weight_loader::gemv_q4k_row(
+                        raw_bytes, k, o, &nx, &act_scales, &act_sums,
+                    );
+                });
+        } else {
+            staged
+                .par_chunks_mut(m)
+                .enumerate()
+                .for_each(|(o, acc_row)| {
+                    for tile_start in (0..k).step_by(tile_size) {
+                        let tile_end = (tile_start + tile_size).min(k);
+                        let tile_len = tile_end - tile_start;
 
-                    // Dot product for this tile, against every batch row.
-                    for b in 0..m {
-                        let x_row = &x[b * k..(b + 1) * k];
-                        let mut dot = acc_row[b];
-                        if simd_dot {
-                            dot += crate::gguf_weight_loader::dot_product(
-                                &x_row[tile_start..tile_end],
-                                &w_tile,
-                            );
-                        } else {
-                            for (i, &w) in w_tile.iter().enumerate() {
-                                dot += x_row[tile_start + i] * w;
+                        // Dequantize this tile of the weight row.
+                        // F-8: a failed tile used to be silently skipped, producing
+                        // output computed from partial sums — silently wrong numbers.
+                        // The forward API returns Vec<f32> (no Result channel), so the
+                        // honest failure here is loud, with full context, matching the
+                        // GPU path's .expect convention above.
+                        let w_tile = match self
+                            .dequantize_weight_tile(raw_bytes, dtype, o, tile_start, tile_len)
+                        {
+                            Ok(w) => w,
+                            Err(e) => panic!(
+                                "weight tile dequantization failed — row {o}, \
+                             elems {tile_start}..{tile_end}, dtype {dtype:?}: {e}"
+                            ),
+                        };
+
+                        // Dot product for this tile, against every batch row.
+                        for b in 0..m {
+                            let x_row = &x[b * k..(b + 1) * k];
+                            let mut dot = acc_row[b];
+                            if simd_dot {
+                                dot += crate::gguf_weight_loader::dot_product(
+                                    &x_row[tile_start..tile_end],
+                                    &w_tile,
+                                );
+                            } else {
+                                for (i, &w) in w_tile.iter().enumerate() {
+                                    dot += x_row[tile_start + i] * w;
+                                }
                             }
+                            acc_row[b] = dot;
                         }
-                        acc_row[b] = dot;
                     }
-                }
-            });
+                });
+        }
 
         // Transpose staged [o][m] into row-major [b][n]. One strided-read pass
         // per matrix — cheap next to the dequant work it amortizes.
