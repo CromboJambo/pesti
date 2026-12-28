@@ -546,27 +546,30 @@ fn avx2_fma_supported() -> bool {
     })
 }
 
-/// PESTI_SIMD_DOT=1 routes quantized-GEMM dot products through the AVX2+FMA
-/// kernel. Default OFF — deliberately:
+/// Quantized-GEMM dot products route through the AVX2+FMA kernel by default.
+/// `PESTI_SIMD_DOT=0` opts back out to the scalar sequential reference.
 ///
-/// - The scalar sequential accumulation in `forward_quantized_cpu` is the
-///   historical reference; with the env unset every result stays bit-identical
-///   to it (golden vectors, parity tests, conformance text unchanged).
-/// - The vector path changes accumulation order twice over: lane-split
-///   partial sums combined at the end, and FMA's single rounding per element.
-///   Near-tie sampling flips therefore move relative to llama.cpp — a
-///   user-visible output change that must be measured (speed + drift) before
-///   anyone defaults it on. See CONFORMANCE.md "SIMD dot" for the data.
+/// The default flipped on 2026-12-28 after measurement (CONFORMANCE.md "SIMD
+/// dot"): 1.74× decode / 4.1× short-prompt prefill, and zero drift — native
+/// output token-identical to both the scalar path and the llama.cpp FFI arm at
+/// every budget/prompt tested (8/16 on a 570-token prompt, 64 short).
+///
+/// The escape hatch stays because the vector path changes accumulation order
+/// twice over (lane-split partial sums combined at the end; FMA's single
+/// rounding per element), so it is NOT bit-identical to scalar sequential —
+/// bit-exact A/B work against the historical reference sets PESTI_SIMD_DOT=0.
+/// Non-AVX2+FMA hosts fall back to scalar regardless of env.
 pub(crate) fn simd_dot_enabled() -> bool {
     use std::sync::OnceLock;
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("PESTI_SIMD_DOT").as_deref() == Ok("1"))
+    *ENABLED.get_or_init(|| std::env::var("PESTI_SIMD_DOT").as_deref() != Ok("0"))
 }
 
-/// Dot product of two equal-length f32 slices. With PESTI_SIMD_DOT=1 on an
-/// AVX2+FMA host this is the vector kernel (NOT bit-identical to scalar — see
-/// [`simd_dot_enabled`]); otherwise the scalar sequential reference, which
-/// callers may rely on for bit-exactness.
+/// Dot product of two equal-length f32 slices. On an AVX2+FMA host this is the
+/// vector kernel by default (NOT bit-identical to scalar — see
+/// [`simd_dot_enabled`]); with PESTI_SIMD_DOT=0, or on hosts without AVX2+FMA,
+/// it is the scalar sequential reference, which callers may rely on for
+/// bit-exactness.
 pub(crate) fn dot_product(x: &[f32], w: &[f32]) -> f32 {
     debug_assert_eq!(x.len(), w.len());
     #[cfg(target_arch = "x86_64")]

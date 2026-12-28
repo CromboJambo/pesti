@@ -102,7 +102,7 @@ fn main() {
     );
     println!(
         "FFI text: {:?}",
-        &ffi_result.text[..ffi_result.text.len().min(160)]
+        &ffi_result.text[..ffi_result.text.len().min(480)]
     );
     // Token IDs, not just text: text comparison conflates sampling divergence
     // with decoder rendering edges (mistral-rs decode vs llama.cpp detokenize
@@ -180,7 +180,7 @@ fn main() {
         .expect("Native: decode failed");
     println!(
         "Native text: {:?}",
-        &native_text[..native_text.len().min(160)]
+        &native_text[..native_text.len().min(480)]
     );
     println!("Native tokens: {:?}", native_tokens);
     println!();
@@ -207,17 +207,54 @@ fn main() {
         ffi_e2e_tps, native_e2e_tps
     );
 
-    // Text agreement over the common prefix (tokenizers may differ at edges;
-    // text is the practical parity signal).
+    // Token-ID agreement is the conformance signal; text can differ even with
+    // equal IDs because the two decoders (mistral-rs decode vs llama.cpp
+    // detokenize) render token boundaries differently — measured 2026-12-28:
+    // identical 64-token ID sequences still produced a text divergence at
+    // char 307 from decoder rendering alone. Report both.
+    let ffi_ids_s: Vec<String> = ffi_result.tokens[gen_start..]
+        .iter()
+        .map(|t| t.to_string())
+        .collect();
+    let native_ids_s: Vec<String> = native_tokens.iter().map(|t| t.to_string()).collect();
+    let ids_agree = ffi_ids_s == native_ids_s;
+    println!(
+        "token-ID agreement: {} ({} vs {} generated)",
+        if ids_agree { "IDENTICAL" } else { "DIVERGE" },
+        ffi_ids_s.len(),
+        native_ids_s.len()
+    );
+
     let common = native_text.len().min(ffi_result.text.len());
     let div = native_text
         .char_indices()
         .zip(ffi_result.text.char_indices())
         .position(|(a, b)| a.1 != b.1)
         .unwrap_or(common);
-    println!(
-        "text agreement: first divergence at char {} (common prefix {:?})",
-        div,
-        &native_text[..div.min(40)]
-    );
+    // div == common does NOT mean "divergence at common" — it means no differing
+    // char exists in the common span (texts equal, or one is a prefix of the
+    // other). The old wording printed "first divergence at char {common}" for
+    // that case, which read as a real divergence and produced phantom reports
+    // (e.g. "char 307") in historical logs. State the three cases explicitly.
+    if div < common {
+        println!(
+            "text agreement: DIVERGE at char {} (common prefix {:?}){}",
+            div,
+            &native_text[..div.min(40)],
+            if ids_agree {
+                "  <- IDs identical: decoder rendering difference, not sampling"
+            } else {
+                ""
+            }
+        );
+    } else if native_text.len() == ffi_result.text.len() {
+        println!("text agreement: IDENTICAL ({} chars)", common);
+    } else {
+        println!(
+            "text agreement: one text is a prefix of the other — common {} chars, FFI={} Native={}",
+            common,
+            ffi_result.text.len(),
+            native_text.len()
+        );
+    }
 }

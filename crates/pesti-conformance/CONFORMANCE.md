@@ -434,13 +434,14 @@ materializes f32 weights at load *and* raw bytes are now kept alongside; skippin
 dequantization for wired tensors is the next structural step (also removes the ~50–160 s
 scalar load-time dequant under load).
 
-### SIMD dot product — PESTI_SIMD_DOT, default OFF (measured 2026-12-28)
+### SIMD dot product — on by default since 2026-12-28 (`PESTI_SIMD_DOT=0` opts out)
 
 AVX2+FMA 8-wide dot kernel for the quantized GEMM (`gguf_weight_loader::dot_avx2`, two
-vector accumulators), gated behind `PESTI_SIMD_DOT=1` because it changes accumulation order
-twice over: lane-split partial sums combined at the end, and FMA's single rounding per
-element. Default off = bit-identical to the historical scalar sequential path (the gate is a
-bool read once per forward call; non-AVX2+FMA hosts fall back to scalar regardless of env).
+vector accumulators). On by default since 2026-12-28; `PESTI_SIMD_DOT=0` opts out to the
+scalar sequential reference. The kernel changes accumulation order twice over (lane-split
+partial sums combined at the end; FMA's single rounding per element), so it is NOT
+bit-identical to scalar — the escape hatch exists for bit-exact A/B work. The gate is a bool
+read once per forward call; non-AVX2+FMA hosts fall back to scalar regardless of env.
 
 Speed (Qwen2.5-Coder-1.5B Q4_K_M, jambo i7-12700K, greedy, 64-gen short prompt):
 
@@ -453,11 +454,20 @@ Speed (Qwen2.5-Coder-1.5B Q4_K_M, jambo i7-12700K, greedy, 64-gen short prompt):
 Batched prefill benefits most (the m-row dot loops were the dominant cost once dequant went
 AVX2). Decode ratio vs FFI rises to ~0.56×; short-prompt prefill ratio ~0.85×.
 
-Drift: **zero across every direct comparison** — scalar ≡ SIMD ≡ FFI byte-identical on the
-short prompt (64 gen) and the 570-token prompt (32 gen, first 160 chars). Unit gate:
-`dot_f32_avx2_tracks_scalar_within_tolerance` (kernel tracks scalar within accumulated-
-rounding tolerance; bit-identity remains the dequant kernels' contract, where it holds
-exactly). Default-on decision pending — the data above is the input to it.
+Drift: **zero across every direct comparison** — scalar ≡ SIMD ≡ FFI, and post-fix the full
+generated texts are byte-identical (short prompt 64 gen: 307/307 chars; long-prompt budgets
+8/16: 39/39 and 86/86 chars, IDs identical). Unit gate: `dot_f32_avx2_tracks_scalar_within_tolerance`
+(kernel tracks scalar within accumulated-rounding tolerance; bit-identity remains the dequant
+kernels' contract, where it holds exactly). **Default-on decision (2026-12-28): flipped ON** —
+verified with the env unset: IDs and full texts identical at budgets 8/16 (570-token prompt)
+and 64 (short), native decode 18.8–19.3 tok/s. `PESTI_SIMD_DOT=0` restores the historical
+scalar reference for bit-exact A/B work.
+
+Harness note: the "first divergence at char N" lines in historical A/B logs (39/43/58/86/307)
+were prefix-length artifacts — when one text was a prefix of the other (the N+1 bug made FFI's
+longer), the comparison fell back to the common length and printed it as a "divergence". The
+harness now reports token-ID agreement plus explicit IDENTICAL / DIVERGE / prefix cases, so
+future logs can't be misread.
 
 Resolved (2026-12-28): the budget-dependent "divergence" was an off-by-one in pesti's own FFI
 `generate()`/`generate_streaming()`, not a numerical issue at all. The first token is sampled

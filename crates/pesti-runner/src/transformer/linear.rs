@@ -299,8 +299,8 @@ impl Linear {
         use rayon::prelude::*;
         let tile_size = 512;
         let mut staged = vec![0.0f32; n * m];
-        // PESTI_SIMD_DOT=1 switches the inner dot to the AVX2+FMA kernel —
-        // order-changing, env-gated, default off (see
+        // The inner dot routes through the AVX2+FMA kernel by default —
+        // order-changing, opt-out via PESTI_SIMD_DOT=0 (see
         // gguf_weight_loader::simd_dot_enabled). Read once per forward call,
         // not per tile; on hosts without AVX2+FMA dot_product falls back to
         // the same scalar sequential loop regardless of the env.
