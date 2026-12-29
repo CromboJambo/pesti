@@ -14,13 +14,13 @@ use std::sync::{Arc, Mutex};
 use tracing::debug;
 
 use crate::gguf_weight_loader::{GgufWeights, load_gguf_weights};
+#[cfg(feature = "cuda")]
+use crate::kernel::GemmKernel;
 use crate::kernel::dispatch::DispatchContext;
 #[cfg(feature = "cuda")]
 use crate::kernel::q4k_kvcache::Q4KVCache;
 #[cfg(feature = "cuda")]
 use crate::kernel::rope::CudaRopeKernel;
-#[cfg(feature = "cuda")]
-use crate::kernel::GemmKernel;
 use crate::kernel::{Kvcache, delta_kvcache::DeltaKvCache};
 use crate::model_loader::GgufHeaderExt;
 use crate::safetensors_weight_loader::SafetensorsWeights;
