@@ -1,0 +1,12 @@
+version: 2
+updates:
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      # Minor+patch updates batch into one PR; majors stay individual so
+      # breaking changes get their own review.
+      cargo-minor-and-patch:
+        update-types: ["minor", "patch"]
