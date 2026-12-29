@@ -1,14 +1,14 @@
 # Changelog
 
-## [0.1.12] - 2026-12-29
+## [0.1.13] - 2026-12-29
 
 ### Changed
-- Bump version to 0.1.12
+- Bump version to 0.1.13
 
 ### Added
-- docs(roadmap): fork tracking + dependabot removal rationale
-- ci(security): remove cargo dependabot entry — structurally incompatible with this workspace
-- chore(safetensors): prune unused bytemuck, add repository field
+- build(deps): switch to published llama-cpp forks; drop .deps patch machinery
+
+## [0.1.12](https://github.com/CromboJambo/pesti/compare/v0.1.11...v0.1.12) (2026-12-29)
 
 ## [0.1.11](https://github.com/CromboJambo/pesti/compare/v0.1.10...v0.1.11) (2026-12-29)
 
