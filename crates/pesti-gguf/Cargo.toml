@@ -13,7 +13,7 @@ authors = ["CromboJambo <dustinjgrover@gmail.com>"]
 [dependencies]
 # Serialization (downstream only)
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = { version = "1.0", optional = true }
 
 # Error handling
 thiserror = "2.0"
@@ -25,7 +25,7 @@ tracing-subscriber = { version = "0.3", optional = true, features = ["env-filter
 
 [features]
 default = []
-cli = ["dep:clap", "dep:tracing", "dep:tracing-subscriber"]
+cli = ["dep:clap", "dep:tracing", "dep:tracing-subscriber", "dep:serde_json"]
 
 [[bin]]
 name = "gguf-inspect"

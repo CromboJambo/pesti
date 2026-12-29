@@ -2787,8 +2787,6 @@ dependencies = [
  "memmap2",
  "num-traits",
  "parking_lot",
- "serde",
- "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -2971,7 +2969,6 @@ name = "pesti-structural-tokenizer"
 version = "0.1.5"
 dependencies = [
  "criterion 0.8.2",
- "serde",
  "serde_json",
  "syn 2.0.119",
 ]

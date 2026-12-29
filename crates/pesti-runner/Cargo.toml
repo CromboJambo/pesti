@@ -39,7 +39,7 @@ ndarray.workspace = true
 
 # CUDA support (optional)
 cudarc = { workspace = true, optional = true, features = ["f16", "driver"] }
-nvml-wrapper.workspace = true
+nvml-wrapper = { workspace = true, optional = true }
 
 # Async runtime and HTTP
 tokio.workspace = true
@@ -76,7 +76,7 @@ default = []
 # CUDA backend (real CudaDevice instead of the dummy stub — without this,
 # candle_bridge GEMM falls back to CPU at runtime). Does NOT pull in
 # llama.cpp's CUDA backend — use `llama-cpp-cuda` for that separately.
-cuda = ["cudarc", "candle-core/cuda"]
+cuda = ["cudarc", "candle-core/cuda", "dep:nvml-wrapper"]
 # Enables llama.cpp's CUDA backend (requires working CUDA toolkit build).
 llama-cpp-cuda = ["llama-cpp-2/cuda"]
 llama_cpp_2_v156 = []
