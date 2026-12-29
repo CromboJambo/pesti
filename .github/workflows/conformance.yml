@@ -10,8 +10,11 @@
 #
 # Scope: CPU-only cases + harness unit tests. The CUDA-backend cases need a
 # GPU device; on hosted runners they would report SKIPPED (device probe), so
-# they run locally on GPU machines per CONFORMANCE.md. Compilation rot in the
-# cuda-gated pesti-runner code is covered by ci.yml's --all-features jobs.
+# they run locally on GPU machines per CONFORMANCE.md. Compilation of the
+# cuda-gated pesti-runner code is verified on local GPU machines and by
+# release.yml's verify build; a hosted cuda compile gate needs toolkit
+# version alignment (CI installs 12.6, dev machines run 13.x) — tracked in
+# ROADMAP known issues. ci.yml runs default features for the same reason.
 
 name: Kernel Conformance
 
