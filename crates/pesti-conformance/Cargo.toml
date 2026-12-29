@@ -1,6 +1,6 @@
 [package]
 name = "pesti-conformance"
-version = "0.1.14"
+version = "0.1.15"
 edition = "2024"
 description = "Differential conformance testing for pesti against reference implementations"
 

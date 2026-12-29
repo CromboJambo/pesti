@@ -1,12 +1,14 @@
 # Changelog
 
-## [0.1.14] - 2026-12-29
+## [0.1.15] - 2026-12-29
 
 ### Changed
-- Bump version to 0.1.14
+- Bump version to 0.1.15
 
 ### Added
-- build(release): ungate pesti-safetensors + pesti-plug-in for crates.io publishing
+- chore(pesti-gguf): release 0.2.6 — split-GGUF loading + cleanup (publish prerequisite)
+
+## [0.1.14](https://github.com/CromboJambo/pesti/compare/v0.1.13...v0.1.14) (2026-12-29)
 
 ## [0.1.13](https://github.com/CromboJambo/pesti/compare/v0.1.12...v0.1.13) (2026-12-29)
 
