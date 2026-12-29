@@ -4,8 +4,8 @@
 
 use anyhow::Result;
 use clap::{Arg, Command};
-use pesti_jev_training::selection::{select_minimal_dataset, SelectionConfig};
 use pesti_jev_training::metrics::evaluate_selection;
+use pesti_jev_training::selection::{SelectionConfig, select_minimal_dataset};
 
 fn main() -> Result<()> {
     let matches = Command::new("pesti-jev-training")
@@ -14,14 +14,14 @@ fn main() -> Result<()> {
         .arg(
             Arg::new("input")
                 .required(true)
-                .help("Path to training examples file (JSON lines)")
+                .help("Path to training examples file (JSON lines)"),
         )
         .arg(
             Arg::new("embedding-model")
                 .short('m')
                 .long("embedding-model")
                 .default_value("/path/to/embedding-model.gguf")
-                .help("Path to embedding model GGUF file")
+                .help("Path to embedding model GGUF file"),
         )
         .arg(
             Arg::new("threshold")
@@ -29,29 +29,33 @@ fn main() -> Result<()> {
                 .long("threshold")
                 .value_name("THRESHOLD")
                 .default_value("0.5")
-                .help("Constraint novelty threshold (higher = stricter)")
+                .help("Constraint novelty threshold (higher = stricter)"),
         )
         .arg(
             Arg::new("max-examples")
                 .short('n')
                 .long("max-examples")
                 .value_name("N")
-                .help("Maximum number of examples to consider")
+                .help("Maximum number of examples to consider"),
         )
         .arg(
             Arg::new("output")
                 .short('o')
                 .long("output")
                 .default_value("selected.json")
-                .help("Output file for selected subset")
+                .help("Output file for selected subset"),
         )
         .get_matches();
 
     let input_path = matches.get_one::<String>("input").unwrap();
-    let embedding_model = matches.get_one::<String>("embedding-model").unwrap().clone();
+    let embedding_model = matches
+        .get_one::<String>("embedding-model")
+        .unwrap()
+        .clone();
     let threshold_str = matches.get_one::<String>("threshold").unwrap().as_str();
     let threshold: f32 = threshold_str.parse().unwrap_or(0.5);
-    let max_examples = matches.get_one::<String>("max-examples")
+    let max_examples = matches
+        .get_one::<String>("max-examples")
         .map(|s| s.parse::<usize>().unwrap_or(0));
     let output_path = matches.get_one::<String>("output").unwrap().clone();
 
@@ -76,7 +80,11 @@ fn main() -> Result<()> {
 
     // Save selected subset
     save_examples(&output_path, &result.selected)?;
-    println!("Selected {} examples saved to {}", result.selected.len(), output_path);
+    println!(
+        "Selected {} examples saved to {}",
+        result.selected.len(),
+        output_path
+    );
 
     Ok(())
 }
@@ -98,7 +106,12 @@ fn load_examples(path: &str) -> Result<Vec<pesti_jev_training::TrainingExample>>
             text: obj["text"].as_str().unwrap_or("").to_string(),
             labels: obj["labels"]
                 .as_array()
-                .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(String::from).collect())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(String::from)
+                        .collect()
+                })
                 .unwrap_or_default(),
         });
     }

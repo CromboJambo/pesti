@@ -4,7 +4,7 @@
 //! all behavioral constraints in the full dataset. Uses PESTI structural
 //! embeddings to identify novel vs redundant constraint contributions.
 
-pub mod selection;
 pub mod metrics;
+pub mod selection;
 
-pub use selection::{select_minimal_dataset, SelectionConfig, SelectedSubset, TrainingExample};
+pub use selection::{SelectedSubset, SelectionConfig, TrainingExample, select_minimal_dataset};

@@ -90,7 +90,7 @@ pub fn select_minimal_dataset(
     let to_consider = &examples[..max_examples];
 
     // Load embedding model
-    let embedder = Embedder::load(&config.embedding_model)?;
+    let mut embedder = Embedder::load(&config.embedding_model)?;
 
     let mut selected: Vec<TrainingExample> = Vec::new();
     let mut deferred = Vec::new();

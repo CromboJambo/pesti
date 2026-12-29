@@ -1,8 +1,8 @@
 [package]
 name = "pesti-conformance"
 version = "0.1.16"
-license.workspace = true
-repository.workspace = true
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/CromboJambo/pesti"
 edition = "2024"
 description = "Differential conformance testing for pesti against reference implementations"
 
