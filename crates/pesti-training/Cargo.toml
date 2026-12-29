@@ -7,8 +7,8 @@ authors.workspace = true
 description = "QLoRA fine-tuning pipeline for crabjar decision engine training data"
 
 [dependencies]
-pesti-runner = { path = "../pesti-runner" }
-qwen2-bpe = { path = "../qwen2-bpe" }
+pesti-runner = { path = "../pesti-runner", version = "0.1" }
+qwen2-bpe = { path = "../qwen2-bpe", version = "0.1" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror.workspace = true

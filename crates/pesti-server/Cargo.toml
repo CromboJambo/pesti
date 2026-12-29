@@ -7,7 +7,7 @@ authors.workspace = true
 description = "OpenAI-compatible HTTP server wrapper for pesti-runner inference"
 
 [dependencies]
-pesti-runner = { path = "../pesti-runner", features = ["cuda"] }
+pesti-runner = { path = "../pesti-runner", version = "0.1", features = ["cuda"] }
 axum = { version = "0.8", features = ["json"] }
 tokio = { version = "1", features = ["full"] }
 serde = { workspace = true }

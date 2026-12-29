@@ -7,10 +7,10 @@ authors.workspace = true
 description = "Weight-space programming API for PESTI — read, analyze, and surgically edit model weights at inference time"
 
 [dependencies]
-pesti-runner = { path = "../pesti-runner", default-features = false }
-pesti-safetensors = { path = "../pesti-safetensors" }
+pesti-runner = { path = "../pesti-runner", version = "0.1", default-features = false }
+pesti-safetensors = { path = "../pesti-safetensors", version = "0.1" }
 pesti-gguf.workspace = true
-pesti-state = { path = "../pesti-state" }
+pesti-state = { path = "../pesti-state", version = "0.1" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

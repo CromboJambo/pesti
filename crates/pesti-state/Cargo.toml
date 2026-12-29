@@ -7,7 +7,7 @@ authors.workspace = true
 description = "Persistence and provenance layer for PESTI weight-space operations"
 
 [dependencies]
-pesti-durable-objects = { path = "../pesti-durable-objects" }
+pesti-durable-objects = { path = "../pesti-durable-objects", version = "0.1" }
 pesti-gguf.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,7 +23,7 @@ clap.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-pesti-weightspace = { path = "../pesti-weightspace" }
+pesti-weightspace = { path = "../pesti-weightspace", version = "0.1" }
 
 [lints]
 workspace = true

@@ -11,7 +11,7 @@ name = "pesti-studio"
 path = "src/main.rs"
 
 [dependencies]
-pesti-runner = { path = "../pesti-runner" }
+pesti-runner = { path = "../pesti-runner", version = "0.1" }
 clap = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }

@@ -40,14 +40,15 @@ version = "0.1.8"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 authors = ["PESTI Contributors"]
+repository = "https://github.com/CromboJambo/pesti"
 
 [workspace.dependencies]
 # GGUF parser
-pesti-gguf = { path = "crates/pesti-gguf" }
+pesti-gguf = { path = "crates/pesti-gguf", version = "0.2" }
 # Plugin system (llm-plug-in package)
-pesti-plug-in = { path = "crates/llm-plug-in" }
+pesti-plug-in = { path = "crates/llm-plug-in", version = "0.1" }
 # Safetensors support
-pesti-safetensors = { path = "crates/pesti-safetensors" }
+pesti-safetensors = { path = "crates/pesti-safetensors", version = "0.1" }
 
 # LLM inference (FFI path)
 llama-cpp-2 = "0.1.146"

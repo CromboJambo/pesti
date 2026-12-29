@@ -15,8 +15,8 @@ path = "src/main.rs"
 cuda = ["pesti-runner/cuda", "dep:cudarc"]
 
 [dependencies]
-pesti-runner = { path = "../pesti-runner" }
-pesti-gguf = { path = "../pesti-gguf" }
+pesti-runner = { path = "../pesti-runner", version = "0.1" }
+pesti-gguf = { path = "../pesti-gguf", version = "0.2" }
 half = "2.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 clap = { version = "4.4", features = ["derive"] }

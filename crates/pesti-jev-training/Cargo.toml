@@ -7,7 +7,7 @@ authors.workspace = true
 description = "JEV training data selection - minimal sufficient subset via constraint propagation"
 
 [dependencies]
-pesti-embeddings = { path = "../pesti-embeddings" }
+pesti-embeddings = { path = "../pesti-embeddings", version = "0.1" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }

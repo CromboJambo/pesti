@@ -2217,7 +2217,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-plug-in"
-version = "0.1.6"
+version = "0.1.8"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -2231,7 +2231,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-runner"
-version = "0.1.6"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -2267,7 +2267,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-safetensors"
-version = "0.1.6"
+version = "0.1.8"
 dependencies = [
  "bytemuck",
  "chrono",
