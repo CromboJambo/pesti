@@ -2851,13 +2851,11 @@ dependencies = [
  "chrono",
  "pesti-safetensors",
  "rusqlite",
- "safetensors 0.7.0",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
- "uuid",
 ]
 
 [[package]]
