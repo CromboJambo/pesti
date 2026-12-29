@@ -87,7 +87,7 @@ cargo test -p pesti-runner --features cuda --lib
 | **24-layer CPU forward pass** | **Conformant vs numpy oracle** — max per-layer Δ 7.6e-5, correlation 1.000000 (see [Conformance](#conformance)) |
 | Coherent CPU text generation | `"The capital of France is"` → `"Paris. It is the largest city in Europe..."` |
 | Self-contained GGUF tokenizer | Fox-sentence encodes to `[785, 3974, 13876, 38835, 34208, 916, 279, 15678, 5562, 13]`, matches HF reference |
-| Library test suite | **296 passed / 0 failed / 1 ignored** (`cargo test -p pesti-runner --features cuda --lib`, verified 2026-12-29 at current HEAD) |
+| Library test suite | **287 passed / 0 failed / 2 ignored** (`cargo test -p pesti-runner --lib`) and **295 passed / 0 failed / 2 ignored** (`--features cuda --lib`), both verified 2026-12-29 post-dependency-bump; timing bench #[ignore]d (load-sensitive) |
 | pesti-runner F16 GPU inference | **65.5 tok/s** best config (large-batch, ctx=8192/batch=1024) on Qwen2.5-0.5B-Q4_K_M — committed artifact [BASELINE-RERUN-2026-12-27](docs/benchmarks/BASELINE-RERUN-2026-12-27.md); the Week-29 ~73 tok/s figure's model file is now a 447-byte stub |
 | Hybrid DeltaNet/MoE native path | **Qwen3.5-4B BF16 conformance complete (stage 4):** 64/64 top-1 vs llama.cpp, Pearson r=1.0; quantized-hybrid loading panics (open — see ROADMAP known issues). The historical ~12.5 tok/s figure was the FFI CPU baseline |
 | llama.cpp FFI runner | ~218 tok/s on TinyLlama-1.1B, consistent across Q3_K_M–Q8_0 (historical, no committed artifact — recorded in `test_models/README.md`; removed from the runner README in the 2026-12-14 audit) |

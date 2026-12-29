@@ -19,7 +19,7 @@ from 3.40 to ~34 tok/s.
 - DeltaKvCache integrated into the inference path: 75% KV memory savings, output identical to full-precision baseline across models/devices
 - Qwen3.5-4B BF16 native conformance: 64/64 top-1 agreement, Pearson r=1.0 (stage 4, `ca64d6f`); quantized-hybrid loading is an open panic (below)
 - qwen4exp native: stage-5 gate 46/48 = 95.8% top-1, mean r=0.992; stage-6 speed landed — 6-pos replay 24.5s → 8.2s, every change trace-md5 exact
-- Workspace hygiene: zero-warning builds across four configs; 296 lib tests passing; pesti-safetensors 42/42 (re-run 2026-12-29)
+- Workspace hygiene: workspace + conformance + cuda-feature checks clean after the dependency security bumps (candle 0.11.1 / zip 9.10.1, serde_json 1.0.157); runner lib suite 287 passed / 2 ignored plain, 295 / 2 with `--features cuda`; pesti-safetensors 42/42 (verified 2026-12-29)
 - Release automation closed-loop: every push to main verifies, bumps, regenerates the changelog above the preservation marker, and tags — proven through v0.1.8 in production
 - crates.io Phase A surgery landed (`e55e67b` + `84cdcaf`): version requirements on every path dep; publish-first set ready; qwen2-bpe packaging-verified
 
