@@ -1,16 +1,16 @@
 //! Semantic annotation projection onto token stream.
-//! 
+//!
 //! Encodes semantic properties (ownership, error handling, mutability) into
 //! compact bit-packed tags that can be projected alongside structural tokens.
 
 use std::collections::HashMap;
 
-use super::errors::{analyze_errors, ErrorAnnotation, ErrorHandling};
-use super::mutability::{analyze_mutability, MutabilityAnnotation};
-use super::ownership::{analyze_ownership, OwnershipAnnotation, OwnershipMode};
+use super::errors::{ErrorAnnotation, ErrorHandling, analyze_errors};
+use super::mutability::{MutabilityAnnotation, analyze_mutability};
+use super::ownership::{OwnershipAnnotation, OwnershipMode, analyze_ownership};
 
 /// Semantic feature bits packed into a single u8 per position.
-/// 
+///
 /// Bit layout:
 ///   0-1: ownership mode (00=none, 01=owned, 10=borrowed, 11=mut_borrowed)
 ///   2-4: error handling (000=none, 001=?, 010=unwrap, 011=expect, 100=match)
@@ -116,10 +116,7 @@ pub struct SemanticAnnotations {
 }
 
 /// Run all semantic analyzers and project onto token positions.
-pub fn annotate_all(
-    source: &str,
-    token_count: usize,
-) -> SemanticAnnotations {
+pub fn annotate_all(source: &str, token_count: usize) -> SemanticAnnotations {
     let ownership = analyze_ownership(source);
     let errors = analyze_errors(source);
     let mutability = analyze_mutability(source);
@@ -157,7 +154,8 @@ pub fn project_annotations(
     tokens: Vec<usize>,
     sem: &SemanticAnnotations,
 ) -> Vec<(usize, SemanticTag)> {
-    tokens.iter()
+    tokens
+        .iter()
         .zip(sem.tags.iter())
         .map(|(&tok, tag)| (tok, *tag))
         .collect()

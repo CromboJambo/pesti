@@ -20,13 +20,18 @@ async fn main() {
     });
 
     let path = PathBuf::from("/tmp/fleet_task_snapshot.json");
-    pesti_durable_objects::save_snapshot(&path, &task_state).await.unwrap();
+    pesti_durable_objects::save_snapshot(&path, &task_state)
+        .await
+        .unwrap();
     println!("Task state saved to snapshot");
 
     // Simulate crash/restart - load task state back
     let loaded: serde_json::Value = pesti_durable_objects::load_snapshot(&path).await.unwrap();
     println!("Restored task status: {}", loaded["status"]);
-    println!("Progress: {}%", loaded["progress"].as_f64().unwrap() * 100.0);
+    println!(
+        "Progress: {}%",
+        loaded["progress"].as_f64().unwrap() * 100.0
+    );
 
     // Cleanup
     tokio::fs::remove_file(&path).await.unwrap();

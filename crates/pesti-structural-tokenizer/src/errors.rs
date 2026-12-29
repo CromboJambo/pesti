@@ -72,7 +72,10 @@ pub enum ErrorKind {
     /// Internal tokenizer error (bug or unexpected state)
     Internal { detail: String },
     /// Budget exceeded during tokenization
-    BudgetExceeded { tokens_emitted: usize, budget: usize },
+    BudgetExceeded {
+        tokens_emitted: usize,
+        budget: usize,
+    },
     /// Semantic analyzer failure
     AnalyzerError { analyzer: String, detail: String },
     /// Input too large for available memory
@@ -236,7 +239,9 @@ impl<T> AnalysisResult<T> {
         match self.value {
             Some(value) => Ok(value),
             None if !self.errors.is_empty() => Err(self.errors[0].clone()),
-            None => Err(TokenizerError::internal("Analysis failed with no specific error")),
+            None => Err(TokenizerError::internal(
+                "Analysis failed with no specific error",
+            )),
         }
     }
 }
@@ -329,7 +334,10 @@ mod tests {
     #[test]
     fn test_analysis_result_with_errors() {
         let mut result: AnalysisResult<Vec<i32>> = AnalysisResult::ok(vec![1, 2, 3]);
-        result.add_error(TokenizerError::analyzer_error("ownership", "unknown pattern"));
+        result.add_error(TokenizerError::analyzer_error(
+            "ownership",
+            "unknown pattern",
+        ));
         assert!(result.value.is_some()); // Still has value despite recoverable error
         assert_eq!(result.errors.len(), 1);
     }

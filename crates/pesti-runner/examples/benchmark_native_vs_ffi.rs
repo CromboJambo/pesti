@@ -121,7 +121,10 @@ fn main() {
         // with decoder rendering edges (mistral-rs decode vs llama.cpp detokenize
         // can differ on trailing fragments). Equal IDs + different text ⇒ decoders.
         // `tokens` includes the prompt; keep only the generated tail.
-        let gen_start = ffi_result.tokens.len().saturating_sub(ffi_result.generated_tokens);
+        let gen_start = ffi_result
+            .tokens
+            .len()
+            .saturating_sub(ffi_result.generated_tokens);
         ffi_ids = ffi_result.tokens[gen_start..]
             .iter()
             .map(|t| t.to_string())
@@ -186,7 +189,13 @@ fn main() {
     let mut rng = rand::rngs::StdRng::seed_from_u64(42);
     let t_nat = Instant::now();
     let native_tokens = model
-        .generate(&prompt_tokens, max_tokens, &sampling, &mut rng, &stop_tokens)
+        .generate(
+            &prompt_tokens,
+            max_tokens,
+            &sampling,
+            &mut rng,
+            &stop_tokens,
+        )
         .expect("Native: generation failed");
     let native_wall = t_nat.elapsed().as_secs_f64();
 

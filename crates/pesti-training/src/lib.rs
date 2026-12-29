@@ -39,8 +39,8 @@ pub mod trainer;
 // Re-export key types for ergonomic use
 pub use crate::dataset::{DatasetLoader, TrainingSample};
 pub use crate::error::{Result, TrainingError};
-pub use crate::lora::{QLoRAConfig, build_adapter, save_adapter, load_adapter};
+pub use crate::lora::{QLoRAConfig, build_adapter, load_adapter, save_adapter};
 pub use crate::trainer::{
-    prepare_training_data, create_lora_adapter, validate_dataset, TrainArgs,
-    DEFAULT_LR, DEFAULT_EPOCHS, DEFAULT_BATCH_SIZE, DEFAULT_GRADIENT_ACCUMULATION,
+    DEFAULT_BATCH_SIZE, DEFAULT_EPOCHS, DEFAULT_GRADIENT_ACCUMULATION, DEFAULT_LR, TrainArgs,
+    create_lora_adapter, prepare_training_data, validate_dataset,
 };

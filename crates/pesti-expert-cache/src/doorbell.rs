@@ -11,9 +11,9 @@
 //! 4. CPU writes results to pre-allocated output buffers and rings its own doorbell.
 //! 5. GPU checks doorbells before starting the next layer's MoE combine.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 #[cfg(test)]
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use thiserror::Error;
@@ -144,7 +144,9 @@ pub struct DoorbellProtocol {
 impl DoorbellProtocol {
     /// Create a new doorbell protocol with the given configuration.
     pub fn new(config: DoorbellConfig) -> Self {
-        let slots = (0..config.num_layers).map(|_| DoorbellSlot::new()).collect();
+        let slots = (0..config.num_layers)
+            .map(|_| DoorbellSlot::new())
+            .collect();
 
         Self {
             config,
@@ -170,7 +172,10 @@ impl DoorbellProtocol {
         let current = slot.state();
 
         // Validate state transition.
-        if !matches!(current, DoorbellState::Free | DoorbellState::AwaitingGpuConsume) {
+        if !matches!(
+            current,
+            DoorbellState::Free | DoorbellState::AwaitingGpuConsume
+        ) {
             return Err(DoorbellError::ProtocolViolation(format!(
                 "layer {layer}: cannot signal from state {:?}",
                 current
@@ -347,7 +352,10 @@ mod tests {
         // GPU signals layer complete.
         let seq = protocol.gpu_signal_layer_complete(0).unwrap();
         assert_eq!(seq, 1);
-        assert_eq!(protocol.slot_state(0), Some(DoorbellState::AwaitingGpuSignal));
+        assert_eq!(
+            protocol.slot_state(0),
+            Some(DoorbellState::AwaitingGpuSignal)
+        );
 
         // CPU begins computation.
         protocol.cpu_begin_compute(0).unwrap();

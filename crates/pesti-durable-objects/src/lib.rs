@@ -9,13 +9,13 @@
 //! - Object identity via UUIDs with lifecycle tracking
 //! - Async operations for disk I/O
 
-pub mod snapshot;
-pub mod object_id;
 pub mod migration;
+pub mod object_id;
+pub mod snapshot;
 
 // Re-export core types
-pub use snapshot::{save_snapshot, load_snapshot, SnapshotError};
 pub use object_id::ObjectId;
+pub use snapshot::{load_snapshot, save_snapshot, SnapshotError};
 
 // Optional hermes agent memory integration
 #[cfg(feature = "hermes-memory")]

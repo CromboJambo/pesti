@@ -191,7 +191,8 @@ impl RoutingHeatMap {
         // Re-initialize VRAM residency with first N experts per layer.
         let mut vram_resident = HashMap::new();
         for layer in 0..self.num_layers {
-            let initial: Vec<usize> = (0..self.slots_per_layer.min(self.experts_per_layer)).collect();
+            let initial: Vec<usize> =
+                (0..self.slots_per_layer.min(self.experts_per_layer)).collect();
             vram_resident.insert(layer, initial);
         }
         *self.vram_resident.write() = vram_resident;

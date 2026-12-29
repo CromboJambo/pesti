@@ -28,10 +28,8 @@ use std::collections::HashMap;
 
 use proptest::prelude::*;
 
-use pesti_gguf::types::{
-    GgufDtype, GgufKvPair, GgufKvValue, GgufTensorInfo, GgufValueType,
-};
 use pesti_gguf::GgufWriter;
+use pesti_gguf::types::{GgufDtype, GgufKvPair, GgufKvValue, GgufTensorInfo, GgufValueType};
 use pesti_weightspace::stats::{StatType, WeightStatOp};
 use pesti_weightspace::{WeightEdit, WeightSpaceSession};
 
@@ -85,11 +83,7 @@ fn align_up(pos: u64, alignment: u64) -> u64 {
         return pos;
     }
     let rem = pos % alignment;
-    if rem == 0 {
-        pos
-    } else {
-        pos + alignment - rem
-    }
+    if rem == 0 { pos } else { pos + alignment - rem }
 }
 
 /// Encode tensor data per dtype. F32 is little-endian f32; F16 goes through
@@ -194,27 +188,38 @@ fn f16_exact_value() -> impl Strategy<Value = f32> {
 
 const NAMES: [&str; 3] = ["t0.weight", "t1.weight", "t2.weight"];
 
-fn tensor_spec_with(i: usize, vals: impl Strategy<Value = Vec<f32>> + 'static) -> impl Strategy<Value = TensorSpec> {
-    (1usize..=3, prop::collection::vec(1usize..=5, 3), vals).prop_map(move |(ndims, dims, mut data)| {
-        let shape: Vec<usize> = dims.into_iter().take(ndims).collect();
-        let n: usize = shape.iter().product();
-        data.truncate(n);
-        while data.len() < n {
-            data.push(1.0);
-        }
-        TensorSpec {
-            name: NAMES[i].to_string(),
-            shape,
-            data,
-        }
-    })
+fn tensor_spec_with(
+    i: usize,
+    vals: impl Strategy<Value = Vec<f32>> + 'static,
+) -> impl Strategy<Value = TensorSpec> {
+    (1usize..=3, prop::collection::vec(1usize..=5, 3), vals).prop_map(
+        move |(ndims, dims, mut data)| {
+            let shape: Vec<usize> = dims.into_iter().take(ndims).collect();
+            let n: usize = shape.iter().product();
+            data.truncate(n);
+            while data.len() < n {
+                data.push(1.0);
+            }
+            TensorSpec {
+                name: NAMES[i].to_string(),
+                shape,
+                data,
+            }
+        },
+    )
 }
 
 fn model_strategy_f32() -> impl Strategy<Value = Vec<TensorSpec>> {
     (
         tensor_spec_with(0, prop::collection::vec(weight_value(), 125)),
-        prop::option::of(tensor_spec_with(1, prop::collection::vec(weight_value(), 125))),
-        prop::option::of(tensor_spec_with(2, prop::collection::vec(weight_value(), 125))),
+        prop::option::of(tensor_spec_with(
+            1,
+            prop::collection::vec(weight_value(), 125),
+        )),
+        prop::option::of(tensor_spec_with(
+            2,
+            prop::collection::vec(weight_value(), 125),
+        )),
     )
         .prop_map(|(a, b, c)| {
             let mut v = vec![a];

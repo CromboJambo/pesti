@@ -20,7 +20,7 @@
 //!   cargo run -p pesti-runner --release --example iq_verify -- <gguf> --budget
 //!   cargo run -p pesti-runner --release --example iq_verify -- <gguf> <substr> <n_blocks> <prefix>
 
-use pesti_gguf::split::{parse_gguf_split, SplitGguf};
+use pesti_gguf::split::{SplitGguf, parse_gguf_split};
 use pesti_gguf::types::GgufDtype;
 use pesti_runner::iq_dequant;
 use std::collections::BTreeMap;
@@ -105,7 +105,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let n_blocks = t.stored_size()? as usize / bsz;
                 println!(
                     "{:<48} dtype={:<2} fmt={:<8} block={}B elem/blk={} seg={} off={} blocks={} elems={}",
-                    t.name, t.dtype, fmt, bsz, epb, seg, off, n_blocks, n_blocks * epb
+                    t.name,
+                    t.dtype,
+                    fmt,
+                    bsz,
+                    epb,
+                    seg,
+                    off,
+                    n_blocks,
+                    n_blocks * epb
                 );
             }
         }

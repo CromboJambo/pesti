@@ -6,12 +6,12 @@
 //! - SSE streaming for chat completions
 //! - Hardware-aware auto-tuning integration
 
+use axum::Router;
 use axum::extract::{Json, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Sse};
 use axum::response::sse::Event;
+use axum::response::{IntoResponse, Sse};
 use axum::routing::{get, post};
-use axum::Router;
 use chrono::Utc;
 use pesti_runner::llama::{LlamaChatMessage, LlamaRunner, SamplingConfig};
 use serde::{Deserialize, Serialize};
@@ -43,9 +43,15 @@ struct ChatMessage {
     content: String,
 }
 
-fn default_temperature() -> f64 { 0.7 }
-fn default_top_p() -> f64 { 1.0 }
-fn default_max_tokens() -> u32 { 512 }
+fn default_temperature() -> f64 {
+    0.7
+}
+fn default_top_p() -> f64 {
+    1.0
+}
+fn default_max_tokens() -> u32 {
+    512
+}
 
 #[derive(Debug, Serialize)]
 struct ChatCompletionResponse {
@@ -129,7 +135,7 @@ impl AppState {
             let models = self.loaded_models.read().await;
             models.get(model_id).cloned()
         };
-        
+
         if let Some(path) = path {
             return Ok((0, path)); // Slot 0 for simplicity
         }
@@ -153,23 +159,35 @@ impl AppState {
                     }
                     Err(e) => {
                         let err = format!("Failed to load model '{}': {}", model_id, e);
-                        return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": err}))));
+                        return Err((
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(serde_json::json!({"error": err})),
+                        ));
                     }
                 }
             }
         }
 
-        Err((StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({
-            "error": "No available model slots"
-        }))))
+        Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "No available model slots"
+            })),
+        ))
     }
 
-    async fn unload_model(&self, model_id: &str) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    async fn unload_model(
+        &self,
+        model_id: &str,
+    ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
         let mut models = self.loaded_models.write().await;
         if !models.contains_key(model_id) {
-            return Err((StatusCode::NOT_FOUND, Json(serde_json::json!({
-                "error": format!("Model '{}' not loaded", model_id)
-            }))));
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "error": format!("Model '{}' not loaded", model_id)
+                })),
+            ));
         }
 
         // Find and clear the slot
@@ -191,18 +209,19 @@ impl AppState {
 
 // ── Handlers ────────────────────────────────────────────────────────
 
-async fn list_models(
-    State(app): State<AppState>,
-) -> Json<serde_json::Value> {
+async fn list_models(State(app): State<AppState>) -> Json<serde_json::Value> {
     let models = app.loaded_models.read().await;
-    let data: Vec<serde_json::Value> = models.keys().map(|id| {
-        serde_json::json!({
-            "id": id,
-            "object": "model",
-            "created": Utc::now().timestamp(),
-            "owned_by": "pesti"
+    let data: Vec<serde_json::Value> = models
+        .keys()
+        .map(|id| {
+            serde_json::json!({
+                "id": id,
+                "object": "model",
+                "created": Utc::now().timestamp(),
+                "owned_by": "pesti"
+            })
         })
-    }).collect();
+        .collect();
 
     Json(serde_json::json!({"object": "list", "data": data}))
 }
@@ -235,7 +254,10 @@ async fn unload_model_handler(
     Json(req): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let model_id = req["model"].as_str().ok_or_else(|| {
-        (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Missing 'model' field"})))
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "Missing 'model' field"})),
+        )
     })?;
 
     app.unload_model(model_id).await?;
@@ -263,25 +285,32 @@ async fn chat_completions(
     {
         let slot = &app.slots[slot_idx];
         let s = slot.lock().await;
-        
+
         if let Some(runner) = &s.runner {
             // Convert messages to llama.cpp chat format
-            let llama_messages: Vec<LlamaChatMessage> = req.messages.iter()
-                .filter_map(|m| {
-                    match LlamaChatMessage::new(m.role.clone(), m.content.clone()) {
+            let llama_messages: Vec<LlamaChatMessage> = req
+                .messages
+                .iter()
+                .filter_map(
+                    |m| match LlamaChatMessage::new(m.role.clone(), m.content.clone()) {
                         Ok(msg) => Some(msg),
                         Err(e) => {
                             eprintln!("Failed to create chat message: {}", e);
                             None
                         }
-                    }
-                })
+                    },
+                )
                 .collect();
-            
+
             // Apply chat template (uses model's built-in template)
-            let prompt = runner.apply_chat_template(&llama_messages, true).map_err(|e| {
-                (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()})))
-            })?;
+            let prompt = runner
+                .apply_chat_template(&llama_messages, true)
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({"error": e.to_string()})),
+                    )
+                })?;
 
             if stream {
                 // Generate response first (llama.cpp generates all at once)
@@ -295,7 +324,14 @@ async fn chat_completions(
                 let generation_result = runner.generate(&prompt, &sampling);
 
                 // Now create stream with the result
-                let _id = format!("chatcmpl-{}", Uuid::new_v4().to_string().chars().take(8).collect::<String>());
+                let _id = format!(
+                    "chatcmpl-{}",
+                    Uuid::new_v4()
+                        .to_string()
+                        .chars()
+                        .take(8)
+                        .collect::<String>()
+                );
                 let _created = Utc::now().timestamp();
                 let model_id_clone = model_id.clone();
 
@@ -335,7 +371,10 @@ async fn chat_completions(
                         return Ok(Sse::new(stream).into_response());
                     }
                     Err(e) => {
-                        return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))));
+                        return Err((
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(serde_json::json!({"error": e.to_string()})),
+                        ));
                     }
                 }
             } else {
@@ -346,11 +385,18 @@ async fn chat_completions(
                     max_tokens,
                     ..Default::default()
                 };
-                
+
                 match runner.generate(&prompt, &sampling) {
                     Ok(result) => {
-                        let id = format!("chatcmpl-{}", Uuid::new_v4().to_string().chars().take(8).collect::<String>());
-                        
+                        let id = format!(
+                            "chatcmpl-{}",
+                            Uuid::new_v4()
+                                .to_string()
+                                .chars()
+                                .take(8)
+                                .collect::<String>()
+                        );
+
                         return Ok(Json(ChatCompletionResponse {
                             id,
                             object: "chat.completion".to_string(),
@@ -369,17 +415,24 @@ async fn chat_completions(
                                 completion_tokens: result.generated_tokens as i32,
                                 total_tokens: result.generated_tokens as i32,
                             },
-                        }).into_response());
+                        })
+                        .into_response());
                     }
                     Err(e) => {
-                        return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))));
+                        return Err((
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(serde_json::json!({"error": e.to_string()})),
+                        ));
                     }
                 }
             }
         }
     }
 
-    Err((StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": "Runner not available"}))))
+    Err((
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({"error": "Runner not available"})),
+    ))
 }
 
 async fn health_check() -> Json<serde_json::Value> {
@@ -399,10 +452,7 @@ async fn main() {
             .add_directive("axum=info".parse().unwrap())
     });
 
-    fmt()
-        .with_writer(std::io::stderr)
-        .pretty()
-        .init();
+    fmt().with_writer(std::io::stderr).pretty().init();
 
     let port: u16 = std::env::var("PESTI_SERVER_PORT")
         .ok()
@@ -433,7 +483,5 @@ async fn main() {
     tracing::info!(addr = %addr, "pesti-server listening");
 
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
-    axum::serve(listener, app)
-        .await
-        .expect("server failed");
+    axum::serve(listener, app).await.expect("server failed");
 }

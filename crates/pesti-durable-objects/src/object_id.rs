@@ -3,8 +3,8 @@
 //! Mirrors herdr's workspace/tab/pane ID system: unique identifiers that persist
 //! across session restarts and provide stable references to objects.
 
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use serde::{Serialize, Deserialize};
 
 /// Unique identifier for a durable object.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -63,7 +63,6 @@ impl ComplexityAnalyzer {
             },
         );
     }
-
 }
 
 /// Compute complexity metrics for a Rust source string.

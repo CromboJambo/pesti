@@ -19,9 +19,7 @@ pub enum ExpertError {
     ExpertNotFound { layer: usize, expert_id: usize },
 
     /// Geometry mismatch between expected and actual expert shape.
-    #[error(
-        "geometry mismatch: expected hidden_dim={expected_hidden}, got {actual_hidden}"
-    )]
+    #[error("geometry mismatch: expected hidden_dim={expected_hidden}, got {actual_hidden}")]
     GeometryMismatch {
         expected_hidden: usize,
         actual_hidden: usize,
@@ -357,14 +355,12 @@ impl SsdExpertSource {
         hidden_dim: usize,
     ) -> Result<Self, ExpertError> {
         // Validate the file exists and is readable.
-        let file = std::fs::File::open(&model_path).map_err(|e| {
-            ExpertError::ComputationFailed(format!("cannot open model file: {e}"))
-        })?;
+        let file = std::fs::File::open(&model_path)
+            .map_err(|e| ExpertError::ComputationFailed(format!("cannot open model file: {e}")))?;
 
         // Memory-map the file (read-only). OS page cache handles eviction.
-        let mm = unsafe { memmap2::MmapOptions::new().map(&file) }.map_err(|e| {
-            ExpertError::ComputationFailed(format!("cannot mmap model file: {e}"))
-        })?;
+        let mm = unsafe { memmap2::MmapOptions::new().map(&file) }
+            .map_err(|e| ExpertError::ComputationFailed(format!("cannot mmap model file: {e}")))?;
 
         Ok(Self {
             name,

@@ -3,7 +3,7 @@
 //! These tests validate the parser against larger GGUF files with more complex structures,
 //! ensuring correctness across a wider range of model architectures and tensor configurations.
 
-use crate::{parse_gguf, GgufKvValue};
+use crate::{GgufKvValue, parse_gguf};
 use std::collections::HashMap;
 
 /// Test parsing a larger model (3B parameters) — verifies basic structure works
@@ -81,7 +81,11 @@ fn test_large_model_tensor_structure() {
     // Validate no duplicate names
     let mut seen_names = std::collections::HashSet::new();
     for tensor in &header.tensors {
-        assert!(seen_names.insert(&tensor.name), "Duplicate tensor name: {}", tensor.name);
+        assert!(
+            seen_names.insert(&tensor.name),
+            "Duplicate tensor name: {}",
+            tensor.name
+        );
     }
     eprintln!("✓ No duplicate tensor names");
 
@@ -97,13 +101,19 @@ fn test_large_model_data_section() {
     let header = parse_gguf(&path).expect("Failed to parse GGUF file");
 
     // Validate data section start exists and is positive
-    assert!(header.data_section_start > 0, "Data section start should be positive");
+    assert!(
+        header.data_section_start > 0,
+        "Data section start should be positive"
+    );
     eprintln!("✓ Data section starts at: {}", header.data_section_start);
 
     // Validate alignment if present
     if let Some(alignment) = header.data_alignment {
         eprintln!("✓ Data alignment: {}", alignment);
-        assert!(alignment >= 32, "Alignment should be at least 32 for quantized models");
+        assert!(
+            alignment >= 32,
+            "Alignment should be at least 32 for quantized models"
+        );
     }
 
     eprintln!("✓ Large model data section validated!");
@@ -124,7 +134,10 @@ fn test_large_model_kv_type_consistency() {
         .filter(|p| matches!(p.value, GgufKvValue::String(_)))
         .count();
 
-    eprintln!("✓ Found {} string-valued KV pairs in large model", string_count);
+    eprintln!(
+        "✓ Found {} string-valued KV pairs in large model",
+        string_count
+    );
     assert!(string_count >= 5, "Expected at least 5 string KV pairs");
 
     // Validate no NaN values (caught during parsing)

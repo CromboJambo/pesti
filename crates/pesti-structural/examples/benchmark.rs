@@ -92,27 +92,55 @@ fn main() {
     }
 
     let total_time = start_all.elapsed();
-    let total_lines: usize = files.iter().filter_map(|f| fs::read_to_string(f).ok()).map(|s| s.lines().count()).sum();
+    let total_lines: usize = files
+        .iter()
+        .filter_map(|f| fs::read_to_string(f).ok())
+        .map(|s| s.lines().count())
+        .sum();
 
     println!("=== Parse Performance ===");
-    println!("Files parsed:     {}/{}", files.len() - failed_files.len(), files.len());
+    println!(
+        "Files parsed:     {}/{}",
+        files.len() - failed_files.len(),
+        files.len()
+    );
     println!("Total time:       {:.3}s", total_time.as_secs_f64());
-    println!("Avg time/file:    {:.2}ms", parse_times.iter().map(|t| t.as_secs_f64()).sum::<f64>() / parse_times.len() as f64 * 1000.0);
+    println!(
+        "Avg time/file:    {:.2}ms",
+        parse_times.iter().map(|t| t.as_secs_f64()).sum::<f64>() / parse_times.len() as f64
+            * 1000.0
+    );
 
     let mut sorted_times = parse_times.clone();
     sorted_times.sort_by_key(|t| t.as_nanos());
     if !sorted_times.is_empty() {
-        println!("Median time/file: {:.2}ms", sorted_times[sorted_times.len() / 2].as_secs_f64() * 1000.0);
-        println!("P95 time/file:    {:.2}ms", sorted_times[(sorted_times.len() as f64 * 0.95) as usize].as_secs_f64() * 1000.0);
-        println!("Max time/file:    {:.2}ms", sorted_times.last().unwrap().as_secs_f64() * 1000.0);
+        println!(
+            "Median time/file: {:.2}ms",
+            sorted_times[sorted_times.len() / 2].as_secs_f64() * 1000.0
+        );
+        println!(
+            "P95 time/file:    {:.2}ms",
+            sorted_times[(sorted_times.len() as f64 * 0.95) as usize].as_secs_f64() * 1000.0
+        );
+        println!(
+            "Max time/file:    {:.2}ms",
+            sorted_times.last().unwrap().as_secs_f64() * 1000.0
+        );
     }
 
     println!("Total features:   {}", total_features);
     if !feature_counts.is_empty() {
-        println!("Avg features/file: {:.1}", feature_counts.iter().sum::<usize>() as f64 / feature_counts.len() as f64);
+        println!(
+            "Avg features/file: {:.1}",
+            feature_counts.iter().sum::<usize>() as f64 / feature_counts.len() as f64
+        );
     }
     println!("Lines processed:  {}", total_lines);
-    println!("Throughput:       {:.0} files/s, {:.0} lines/s", files.len() as f64 / total_time.as_secs_f64(), total_lines as f64 / total_time.as_secs_f64());
+    println!(
+        "Throughput:       {:.0} files/s, {:.0} lines/s",
+        files.len() as f64 / total_time.as_secs_f64(),
+        total_lines as f64 / total_time.as_secs_f64()
+    );
 
     if !failed_files.is_empty() {
         println!("\nFailed files ({}):", failed_files.len());
@@ -179,10 +207,18 @@ fn collect_rust_files(path: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn count_annotated_nodes(node: &pesti_structural::tree::TreeNode, grammar: &pesti_structural::grammar::StructuralGrammar) -> usize {
+fn count_annotated_nodes(
+    node: &pesti_structural::tree::TreeNode,
+    grammar: &pesti_structural::grammar::StructuralGrammar,
+) -> usize {
     let mut count = 0;
     let rule_name = node.label.strip_prefix("capture:").unwrap_or(&node.label);
-    if grammar.annotations.contains_key(&pesti_structural::grammar::Nonterminal(rule_name.to_string())) {
+    if grammar
+        .annotations
+        .contains_key(&pesti_structural::grammar::Nonterminal(
+            rule_name.to_string(),
+        ))
+    {
         count += 1;
     }
     for child in &node.children {
@@ -194,9 +230,18 @@ fn count_annotated_nodes(node: &pesti_structural::tree::TreeNode, grammar: &pest
     count
 }
 
-fn count_roles(node: &pesti_structural::tree::TreeNode, grammar: &pesti_structural::grammar::StructuralGrammar, out: &mut HashMap<String, usize>) {
+fn count_roles(
+    node: &pesti_structural::tree::TreeNode,
+    grammar: &pesti_structural::grammar::StructuralGrammar,
+    out: &mut HashMap<String, usize>,
+) {
     let rule_name = node.label.strip_prefix("capture:").unwrap_or(&node.label);
-    if let Some(ann) = grammar.annotations.get(&pesti_structural::grammar::Nonterminal(rule_name.to_string())) {
+    if let Some(ann) = grammar
+        .annotations
+        .get(&pesti_structural::grammar::Nonterminal(
+            rule_name.to_string(),
+        ))
+    {
         *out.entry(ann.role.clone()).or_insert(0) += 1;
     }
     for child in &node.children {
@@ -287,14 +332,23 @@ fn transform_data(data: Vec<i32>) -> Vec<i32> {
     println!("Avg similarity (diff structure):  {:.3}", dissimilar_avg);
 
     if similar_avg > dissimilar_avg {
-        println!("\n✓ PASS: Structurally similar functions score closer ({:.3} > {:.3})", similar_avg, dissimilar_avg);
+        println!(
+            "\n✓ PASS: Structurally similar functions score closer ({:.3} > {:.3})",
+            similar_avg, dissimilar_avg
+        );
     } else {
-        println!("\n✗ FAIL: Structural similarity not captured ({:.3} <= {:.3})", similar_avg, dissimilar_avg);
+        println!(
+            "\n✗ FAIL: Structural similarity not captured ({:.3} <= {:.3})",
+            similar_avg, dissimilar_avg
+        );
     }
 }
 
 /// Extract a feature signature from source code.
-fn extract_feature_sig(source: &str, grammar: &pesti_structural::grammar::StructuralGrammar) -> FeatureSig {
+fn extract_feature_sig(
+    source: &str,
+    grammar: &pesti_structural::grammar::StructuralGrammar,
+) -> FeatureSig {
     let (tokens, _) = tokenize_rust(source);
     if tokens.is_empty() {
         return vec![];
@@ -308,10 +362,22 @@ fn extract_feature_sig(source: &str, grammar: &pesti_structural::grammar::Struct
     sig
 }
 
-fn collect_features(node: &pesti_structural::tree::TreeNode, grammar: &pesti_structural::grammar::StructuralGrammar, out: &mut FeatureSig) {
+fn collect_features(
+    node: &pesti_structural::tree::TreeNode,
+    grammar: &pesti_structural::grammar::StructuralGrammar,
+    out: &mut FeatureSig,
+) {
     let rule_name = node.label.strip_prefix("capture:").unwrap_or(&node.label);
-    if let Some(ann) = grammar.annotations.get(&pesti_structural::grammar::Nonterminal(rule_name.to_string())) {
-        out.push((ann.role.clone(), ann.similarity_class.clone().unwrap_or_default()));
+    if let Some(ann) = grammar
+        .annotations
+        .get(&pesti_structural::grammar::Nonterminal(
+            rule_name.to_string(),
+        ))
+    {
+        out.push((
+            ann.role.clone(),
+            ann.similarity_class.clone().unwrap_or_default(),
+        ));
     }
     for child in &node.children {
         collect_features(child, grammar, out);
@@ -341,7 +407,10 @@ fn feature_similarity(a: &FeatureSig, b: &FeatureSig) -> f64 {
     }
 
     // Intersection: min count for each feature.
-    let intersection: usize = counts_a.iter().map(|(k, v)| (*v).min(*counts_b.get(k).unwrap_or(&0))).sum();
+    let intersection: usize = counts_a
+        .iter()
+        .map(|(k, v)| (*v).min(*counts_b.get(k).unwrap_or(&0)))
+        .sum();
     let union = a.len() + b.len() - intersection;
 
     if union == 0 {

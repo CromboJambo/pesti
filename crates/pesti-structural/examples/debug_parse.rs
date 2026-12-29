@@ -1,9 +1,9 @@
 //! Debug: show exactly where parsing fails on a given file.
-use std::env;
-use std::fs;
 use pesti_structural::evaluator::PegEvaluator;
 use pesti_structural::lexer::tokenize_rust;
 use pesti_structural::parser::parse_peg;
+use std::env;
+use std::fs;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -26,10 +26,16 @@ fn main() {
     let result = eval.parse();
 
     println!("File: {}", path);
-    println!("Tokens: {}, Errors in parse: {}", tokens.len(), result.errors.len());
+    println!(
+        "Tokens: {}, Errors in parse: {}",
+        tokens.len(),
+        result.errors.len()
+    );
     for err in &result.errors {
-        println!("  ERROR at [{}..{}]: {} (expected: {:?})",
-            err.span.start, err.span.end, err.message, err.expected);
+        println!(
+            "  ERROR at [{}..{}]: {} (expected: {:?})",
+            err.span.start, err.span.end, err.message, err.expected
+        );
         // Show context around the error
         let line_start = source[..err.span.start.min(source.len())]
             .rfind('\n')
@@ -39,12 +45,24 @@ fn main() {
             .find('\n')
             .map(|p| line_start + p)
             .unwrap_or(source.len());
-        println!("  CONTEXT: {:?}", &source[line_start..line_end.min(line_start + 120)]);
+        println!(
+            "  CONTEXT: {:?}",
+            &source[line_start..line_end.min(line_start + 120)]
+        );
         // Show tokens around error position
-        let err_token_idx = tokens.iter().position(|t| t.span.start >= err.span.start).unwrap_or(tokens.len() - 1);
-        for i in (err_token_idx.saturating_sub(3)..=err_token_idx.min(tokens.len().saturating_sub(1))).collect::<Vec<_>>() {
+        let err_token_idx = tokens
+            .iter()
+            .position(|t| t.span.start >= err.span.start)
+            .unwrap_or(tokens.len() - 1);
+        for i in (err_token_idx.saturating_sub(3)
+            ..=err_token_idx.min(tokens.len().saturating_sub(1)))
+            .collect::<Vec<_>>()
+        {
             let t = &tokens[i];
-            println!("    tok[{}]: {:?} '{}' [{}..{}]", i, t.kind, t.text, t.span.start, t.span.end);
+            println!(
+                "    tok[{}]: {:?} '{}' [{}..{}]",
+                i, t.kind, t.text, t.span.start, t.span.end
+            );
         }
     }
 

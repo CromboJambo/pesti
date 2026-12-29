@@ -34,8 +34,18 @@ struct FunctionProfile {
 
 impl FunctionProfile {
     fn complexity_score(&self) -> usize {
-        let role_diversity = self.roles.iter().map(|s| s.as_str()).collect::<HashSet<&str>>().len();
-        let class_diversity = self.classes.iter().map(|s| s.as_str()).collect::<HashSet<&str>>().len();
+        let role_diversity = self
+            .roles
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<HashSet<&str>>()
+            .len();
+        let class_diversity = self
+            .classes
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<HashSet<&str>>()
+            .len();
         let impl_weight = self
             .roles
             .iter()
@@ -279,7 +289,11 @@ fn main() {
             p.line_end,
             p.name,
             p.complexity_score(),
-            p.roles.iter().map(|r| r.as_str()).collect::<HashSet<_>>().len()
+            p.roles
+                .iter()
+                .map(|r| r.as_str())
+                .collect::<HashSet<_>>()
+                .len()
         );
     }
 
@@ -341,7 +355,5 @@ fn main() {
     println!("Cross-file duplicates: {}", duplicate_pairs.len());
     println!("\nComparison with current code-audit-mcp:");
     println!("  - Current: flat token counts, no structural context");
-    println!(
-        "  - This: role/class-based profiles, cross-file similarity, accurate line numbers"
-    );
+    println!("  - This: role/class-based profiles, cross-file similarity, accurate line numbers");
 }

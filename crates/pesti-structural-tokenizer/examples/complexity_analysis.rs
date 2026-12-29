@@ -1,7 +1,7 @@
+use pesti_structural_tokenizer::{StructuralTokenizer, TokenKind};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use pesti_structural_tokenizer::{StructuralTokenizer, TokenKind};
 
 #[derive(Debug)]
 struct FunctionInfo {
@@ -12,7 +12,9 @@ struct FunctionInfo {
     control_flow: u32,
 }
 
-fn analyze_function_complexity(tokens: &[pesti_structural_tokenizer::StructuralToken]) -> (u32, u32, u32) {
+fn analyze_function_complexity(
+    tokens: &[pesti_structural_tokenizer::StructuralToken],
+) -> (u32, u32, u32) {
     let mut nesting_depth = 0;
     let mut max_depth = 0;
     let mut control_flow_count = 0;
@@ -30,8 +32,12 @@ fn analyze_function_complexity(tokens: &[pesti_structural_tokenizer::StructuralT
                     nesting_depth -= 1;
                 }
             }
-            TokenKind::IfElse | TokenKind::WhileLoop | TokenKind::ForLoop
-            | TokenKind::MatchExpr | TokenKind::ReturnExpr | TokenKind::BreakExpr
+            TokenKind::IfElse
+            | TokenKind::WhileLoop
+            | TokenKind::ForLoop
+            | TokenKind::MatchExpr
+            | TokenKind::ReturnExpr
+            | TokenKind::BreakExpr
             | TokenKind::ContinueExpr => {
                 control_flow_count += 1;
             }
@@ -49,7 +55,10 @@ fn walk_dir(path: &str) -> Vec<PathBuf> {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.is_dir() {
-                let name = p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy())
+                    .unwrap_or_default();
                 if name != "target" && name != ".venv" && name != ".git" {
                     results.extend(walk_dir(&p.to_string_lossy()));
                 }
@@ -65,7 +74,10 @@ fn main() {
     let root = "/home/crombo/projects/active/pesti";
     let files = walk_dir(root);
 
-    println!("Analyzing {} Rust source files for complexity...", files.len());
+    println!(
+        "Analyzing {} Rust source files for complexity...",
+        files.len()
+    );
 
     let tokenizer = StructuralTokenizer::new();
     let mut all_functions = Vec::new();
@@ -96,9 +108,17 @@ fn main() {
                 }
 
                 // Analyze complexity from this point to the next FnDecl or end
-                let body_end = tokens.iter().skip(i + 1).position(|t| {
-                    matches!(t.kind, TokenKind::FnDecl | TokenKind::StructDecl | TokenKind::EnumDecl)
-                }).map(|p| p + i + 1).unwrap_or(tokens.len());
+                let body_end = tokens
+                    .iter()
+                    .skip(i + 1)
+                    .position(|t| {
+                        matches!(
+                            t.kind,
+                            TokenKind::FnDecl | TokenKind::StructDecl | TokenKind::EnumDecl
+                        )
+                    })
+                    .map(|p| p + i + 1)
+                    .unwrap_or(tokens.len());
 
                 let fn_tokens = &tokens[i..body_end];
                 let (cyclomatic, max_depth, control_flow) = analyze_function_complexity(fn_tokens);
@@ -121,7 +141,10 @@ fn main() {
     all_functions.sort_by(|a, b| b.cyclomatic.cmp(&a.cyclomatic));
 
     println!("\n=== Top 30 Most Complex Functions ===");
-    println!("{:<50} {:<20} {:>10} {:>8} {:>12}", "File", "Function", "Cyclomatic", "Max Depth", "Control Flow");
+    println!(
+        "{:<50} {:<20} {:>10} {:>8} {:>12}",
+        "File", "Function", "Cyclomatic", "Max Depth", "Control Flow"
+    );
     println!("{}", "-".repeat(100));
 
     for f in all_functions.iter().take(30) {
@@ -131,15 +154,25 @@ fn main() {
             f.file.clone()
         };
 
-        println!("{:<50} {:<20} {:>10} {:>8} {:>12}", short_file, f.name, f.cyclomatic, f.max_depth, f.control_flow);
+        println!(
+            "{:<50} {:<20} {:>10} {:>8} {:>12}",
+            short_file, f.name, f.cyclomatic, f.max_depth, f.control_flow
+        );
     }
 
     // Summary statistics
-    let avg_cyclomatic: f64 = all_functions.iter().map(|f| f.cyclomatic as f64).sum::<f64>() / all_functions.len() as f64;
+    let avg_cyclomatic: f64 = all_functions
+        .iter()
+        .map(|f| f.cyclomatic as f64)
+        .sum::<f64>()
+        / all_functions.len() as f64;
     let high_complexity = all_functions.iter().filter(|f| f.cyclomatic > 10).count();
 
     println!("\n=== Summary ===");
     println!("Average cyclomatic complexity: {:.1}", avg_cyclomatic);
-    println!("Functions with cyclomatic complexity > 10: {} ({:.1}%)",
-             high_complexity, (high_complexity as f64 / all_functions.len() as f64) * 100.0);
+    println!(
+        "Functions with cyclomatic complexity > 10: {} ({:.1}%)",
+        high_complexity,
+        (high_complexity as f64 / all_functions.len() as f64) * 100.0
+    );
 }

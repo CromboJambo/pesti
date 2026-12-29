@@ -1,4 +1,4 @@
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
 use pesti_gguf::parse_gguf;
 use std::path::Path;
 
@@ -23,7 +23,7 @@ fn bench_full_parse_with_timing(c: &mut Criterion) {
 fn bench_parse_repeated(c: &mut Criterion) {
     // Parse once, then measure repeated parsing of the same in-memory data
     // This isolates parsing from file I/O
-    
+
     let mut group = c.benchmark_group("Repeated Parse (I/O isolated)");
 
     // First parse to warm up and get the header
@@ -44,7 +44,7 @@ fn bench_parse_repeated(c: &mut Criterion) {
 
 fn bench_memory_operations(c: &mut Criterion) {
     // Benchmark the memory operations after parsing (no disk I/O)
-    
+
     let header = parse_gguf(Path::new(LLAMA_VOCAB_PATH)).expect("Failed to parse");
 
     let mut group = c.benchmark_group("In-Memory Operations");
@@ -86,7 +86,7 @@ fn bench_memory_operations(c: &mut Criterion) {
 
 fn bench_metadata_queries(c: &mut Criterion) {
     // Benchmark common metadata queries
-    
+
     let header = parse_gguf(Path::new(LLAMA_VOCAB_PATH)).expect("Failed to parse");
 
     let mut group = c.benchmark_group("Metadata Queries");

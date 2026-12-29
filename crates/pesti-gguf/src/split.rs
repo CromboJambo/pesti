@@ -290,6 +290,9 @@ mod tests {
         // path to check the error path stays clean rather than panicking.
         let err = parse_gguf_split(Path::new("/nonexistent/model.gguf")).unwrap_err();
         let msg = format!("{err}");
-        assert!(msg.contains("IO error") || msg.contains("open"), "unexpected error: {msg}");
+        assert!(
+            msg.contains("IO error") || msg.contains("open"),
+            "unexpected error: {msg}"
+        );
     }
 }

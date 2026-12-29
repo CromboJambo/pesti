@@ -3,12 +3,12 @@
 //! Mirrors herdr's session snapshot architecture: capture state into serializable
 //! structs, save to disk, restore on startup. Versioned format with migration support.
 
-use std::path::Path;
 use std::io;
+use std::path::Path;
 
-use serde::{Serialize, de::DeserializeOwned};
-use tokio::fs;
+use serde::{de::DeserializeOwned, Serialize};
 use thiserror::Error;
+use tokio::fs;
 
 /// Current snapshot format version. Increment when serialization format changes.
 pub const SNAPSHOT_VERSION: u32 = 1;

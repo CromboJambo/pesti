@@ -12,7 +12,9 @@ async fn test_save_and_load_snapshot() {
         "data": {"foo": "bar"}
     });
 
-    pesti_durable_objects::save_snapshot(&path, &data).await.unwrap();
+    pesti_durable_objects::save_snapshot(&path, &data)
+        .await
+        .unwrap();
 
     // Load it back
     let loaded: serde_json::Value = pesti_durable_objects::load_snapshot(&path).await.unwrap();

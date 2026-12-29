@@ -231,7 +231,10 @@ mod tests {
         let inferred = infer_tensor_format(GgufDtype::Q4_K, 256, &raw_data).unwrap();
 
         assert!(!inferred.is_empty());
-        let q4k = inferred.iter().find(|f| f.dtype == GgufDtype::Q4_K).unwrap();
+        let q4k = inferred
+            .iter()
+            .find(|f| f.dtype == GgufDtype::Q4_K)
+            .unwrap();
         assert!(q4k.confidence > 0.95);
     }
 
@@ -311,7 +314,10 @@ mod tests {
         let inferred = infer_tensor_format(GgufDtype::Q5_K, 256, &raw_data).unwrap();
 
         assert!(!inferred.is_empty());
-        let q5k = inferred.iter().find(|f| f.dtype == GgufDtype::Q5_K).unwrap();
+        let q5k = inferred
+            .iter()
+            .find(|f| f.dtype == GgufDtype::Q5_K)
+            .unwrap();
         assert!(q5k.confidence > 0.95);
     }
 

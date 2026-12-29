@@ -10,8 +10,8 @@ pub use folder::{Span, SpanItem, SpanKind, fold};
 
 pub mod errors;
 pub use errors::{
-    legacy_to_structured, structured_to_legacy, AnalysisResult, ErrorContext, ErrorKind,
-    LegacyTokenizeError, RecoveryConfig, Severity, TokenizerError, TokenizerResult,
+    AnalysisResult, ErrorContext, ErrorKind, LegacyTokenizeError, RecoveryConfig, Severity,
+    TokenizerError, TokenizerResult, legacy_to_structured, structured_to_legacy,
 };
 
 pub mod semantic;
@@ -694,8 +694,14 @@ impl StructuralTokenizer {
     }
 
     /// Emit a token with precise location info computed from syn span.
-    fn emit_from_span<S>(&self, tokens: &mut Vec<StructuralToken>, kind: TokenKind, text: String, src: &str, node: &S)
-    where
+    fn emit_from_span<S>(
+        &self,
+        tokens: &mut Vec<StructuralToken>,
+        kind: TokenKind,
+        text: String,
+        src: &str,
+        node: &S,
+    ) where
         S: syn::spanned::Spanned,
     {
         let span = node.span();
@@ -750,7 +756,13 @@ impl StructuralTokenizer {
             match item {
                 Item::Fn(f) => {
                     let sig = format!("fn {}", f.sig.ident);
-                    self.emit_emission_from_span(emissions, TokenKind::FnDecl, sig, src, &f.sig.ident);
+                    self.emit_emission_from_span(
+                        emissions,
+                        TokenKind::FnDecl,
+                        sig,
+                        src,
+                        &f.sig.ident,
+                    );
                     budget.emitted += 1;
 
                     // Check if body is worth eliding (many statements)
@@ -779,17 +791,35 @@ impl StructuralTokenizer {
                 }
                 Item::Struct(s) => {
                     let name = s.ident.to_string();
-                    self.emit_emission_from_span(emissions, TokenKind::StructDecl, name, src, &s.ident);
+                    self.emit_emission_from_span(
+                        emissions,
+                        TokenKind::StructDecl,
+                        name,
+                        src,
+                        &s.ident,
+                    );
                     budget.emitted += 1;
                 }
                 Item::Enum(e) => {
                     let name = e.ident.to_string();
-                    self.emit_emission_from_span(emissions, TokenKind::EnumDecl, name, src, &e.ident);
+                    self.emit_emission_from_span(
+                        emissions,
+                        TokenKind::EnumDecl,
+                        name,
+                        src,
+                        &e.ident,
+                    );
                     budget.emitted += 1;
                 }
                 Item::Trait(t) => {
                     let name = t.ident.to_string();
-                    self.emit_emission_from_span(emissions, TokenKind::TraitDecl, name, src, &t.ident);
+                    self.emit_emission_from_span(
+                        emissions,
+                        TokenKind::TraitDecl,
+                        name,
+                        src,
+                        &t.ident,
+                    );
                     budget.emitted += 1;
                 }
                 Item::Impl(_i) => {
@@ -802,7 +832,13 @@ impl StructuralTokenizer {
                 }
                 Item::Mod(m) => {
                     let name = m.ident.to_string();
-                    self.emit_emission_from_span(emissions, TokenKind::ModDecl, name, src, &m.ident);
+                    self.emit_emission_from_span(
+                        emissions,
+                        TokenKind::ModDecl,
+                        name,
+                        src,
+                        &m.ident,
+                    );
                     budget.emitted += 1;
                     if let Some((_brace, items)) = &m.content {
                         self.walk_items_budgeted(items, emissions, budget, src);
@@ -1042,15 +1078,17 @@ struct BudgetState {
 /// Compute SpanInfo from byte offsets within source.
 fn compute_span_info(src: &str, start_byte: usize, end_byte: usize) -> SpanInfo {
     let bytes = src.as_bytes();
-    
+
     // Clamp to valid range
     let start = start_byte.min(bytes.len());
-    
+
     // Compute line and column from byte offset
     let mut line = 1;
     let mut col = 1;
     for (i, &b) in bytes.iter().enumerate() {
-        if i >= start { break; }
+        if i >= start {
+            break;
+        }
         if b == b'\n' {
             line += 1;
             col = 1;
@@ -1058,7 +1096,7 @@ fn compute_span_info(src: &str, start_byte: usize, end_byte: usize) -> SpanInfo 
             col += 1;
         }
     }
-    
+
     SpanInfo {
         line,
         column: col,

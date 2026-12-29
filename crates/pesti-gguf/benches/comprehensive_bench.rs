@@ -1,4 +1,4 @@
-use criterion::{black_box, criterion_group, criterion_main, Criterion, BenchmarkId};
+use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
 use pesti_gguf::parse_gguf;
 use std::path::Path;
 
@@ -12,17 +12,13 @@ fn bench_full_parse(c: &mut Criterion) {
     group.bench_with_input(
         BenchmarkId::from_parameter("llama_vocab_7.5m"),
         &Path::new(LLAMA_VOCAB_PATH),
-        |b, path| {
-            b.iter(|| parse_gguf(path).expect("Failed to parse"))
-        },
+        |b, path| b.iter(|| parse_gguf(path).expect("Failed to parse")),
     );
 
     group.bench_with_input(
         BenchmarkId::from_parameter("command_r_vocab_11m"),
         &Path::new(COMMAND_R_PATH),
-        |b, path| {
-            b.iter(|| parse_gguf(path).expect("Failed to parse"))
-        },
+        |b, path| b.iter(|| parse_gguf(path).expect("Failed to parse")),
     );
 
     group.finish();
@@ -32,8 +28,10 @@ fn bench_kv_extraction(c: &mut Criterion) {
     let mut group = c.benchmark_group("KV Pair Extraction");
 
     // Parse once, then benchmark extraction
-    let llama_header = parse_gguf(Path::new(LLAMA_VOCAB_PATH)).expect("Failed to parse llama vocab");
-    let command_r_header = parse_gguf(Path::new(COMMAND_R_PATH)).expect("Failed to parse command-r vocab");
+    let llama_header =
+        parse_gguf(Path::new(LLAMA_VOCAB_PATH)).expect("Failed to parse llama vocab");
+    let command_r_header =
+        parse_gguf(Path::new(COMMAND_R_PATH)).expect("Failed to parse command-r vocab");
 
     group.bench_with_input(
         BenchmarkId::from_parameter("llama_vocab_7.5m"),
@@ -63,15 +61,18 @@ fn bench_kv_extraction(c: &mut Criterion) {
 fn bench_tensor_extraction(c: &mut Criterion) {
     let mut group = c.benchmark_group("Tensor Extraction");
 
-    let llama_header = parse_gguf(Path::new(LLAMA_VOCAB_PATH)).expect("Failed to parse llama vocab");
-    let command_r_header = parse_gguf(Path::new(COMMAND_R_PATH)).expect("Failed to parse command-r vocab");
+    let llama_header =
+        parse_gguf(Path::new(LLAMA_VOCAB_PATH)).expect("Failed to parse llama vocab");
+    let command_r_header =
+        parse_gguf(Path::new(COMMAND_R_PATH)).expect("Failed to parse command-r vocab");
 
     group.bench_with_input(
         BenchmarkId::from_parameter("llama_vocab_7.5m"),
         &llama_header,
         |b, header| {
             b.iter(|| {
-                let shapes: Vec<Vec<u64>> = header.tensors.iter().map(|t| t.shape.clone()).collect();
+                let shapes: Vec<Vec<u64>> =
+                    header.tensors.iter().map(|t| t.shape.clone()).collect();
                 black_box(shapes);
             })
         },
@@ -82,7 +83,8 @@ fn bench_tensor_extraction(c: &mut Criterion) {
         &command_r_header,
         |b, header| {
             b.iter(|| {
-                let shapes: Vec<Vec<u64>> = header.tensors.iter().map(|t| t.shape.clone()).collect();
+                let shapes: Vec<Vec<u64>> =
+                    header.tensors.iter().map(|t| t.shape.clone()).collect();
                 black_box(shapes);
             })
         },
@@ -94,8 +96,10 @@ fn bench_tensor_extraction(c: &mut Criterion) {
 fn bench_dtype_detection(c: &mut Criterion) {
     let mut group = c.benchmark_group("Dtype Detection");
 
-    let llama_header = parse_gguf(Path::new(LLAMA_VOCAB_PATH)).expect("Failed to parse llama vocab");
-    let command_r_header = parse_gguf(Path::new(COMMAND_R_PATH)).expect("Failed to parse command-r vocab");
+    let llama_header =
+        parse_gguf(Path::new(LLAMA_VOCAB_PATH)).expect("Failed to parse llama vocab");
+    let command_r_header =
+        parse_gguf(Path::new(COMMAND_R_PATH)).expect("Failed to parse command-r vocab");
 
     group.bench_with_input(
         BenchmarkId::from_parameter("llama_vocab_7.5m"),

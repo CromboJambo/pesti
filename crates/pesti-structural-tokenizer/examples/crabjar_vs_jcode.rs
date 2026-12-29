@@ -77,7 +77,10 @@ fn main() {
 
     // Crabjar core implementation files
     analyze_file(
-        &format!("{}/orchestrator/src/lm_studio_client/client.rs", crabjar_base),
+        &format!(
+            "{}/orchestrator/src/lm_studio_client/client.rs",
+            crabjar_base
+        ),
         "crabjar/orchestrator client",
     );
     analyze_file(

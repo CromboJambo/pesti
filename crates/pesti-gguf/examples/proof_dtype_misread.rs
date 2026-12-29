@@ -19,8 +19,8 @@
 //!   -   1 tensor,  raw dtype ID 8  = GGML_TYPE_Q8_0   (33 B per 32 elems)
 //!
 //! Run: cargo run --example proof_dtype_misread
-use std::collections::BTreeMap;
 use pesti_gguf::{GgufDtype, parse_gguf};
+use std::collections::BTreeMap;
 
 fn align_up(v: u64, a: u64) -> u64 {
     if a == 0 {
@@ -31,12 +31,15 @@ fn align_up(v: u64, a: u64) -> u64 {
 
 fn main() {
     // Accept an explicit path, else default to the pesti conformance corpus.
-    let path = std::env::args().nth(1).map(std::path::PathBuf::from).unwrap_or_else(|| {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("pesti/conformance-corpus/qwen2.5-0.5b-instruct-q2_k.gguf")
-    });
+    let path = std::env::args()
+        .nth(1)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap()
+                .join("pesti/conformance-corpus/qwen2.5-0.5b-instruct-q2_k.gguf")
+        });
     println!("parsing: {}", path.display());
     let header = parse_gguf(&path).expect("parse failed");
     println!(
@@ -69,7 +72,10 @@ fn main() {
     let mut total_raw: u64 = 0;
     let mut total_padded: u64 = 0;
     for (name, (count, raw, _elems, padded)) in &by_dtype {
-        println!("{:<22} {:>7} {:>13} {:>13} {:>13}", name, count, raw, _elems, padded);
+        println!(
+            "{:<22} {:>7} {:>13} {:>13} {:>13}",
+            name, count, raw, _elems, padded
+        );
         total_raw += raw;
         total_padded += padded;
     }

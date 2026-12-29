@@ -1,4 +1,4 @@
-use pesti_structural_tokenizer::{fold, Span, SpanItem, StructuralToken, TokenKind};
+use pesti_structural_tokenizer::{Span, SpanItem, StructuralToken, TokenKind, fold};
 
 fn make_token(kind: TokenKind, text: &str) -> StructuralToken {
     StructuralToken {
@@ -11,13 +11,13 @@ fn make_token(kind: TokenKind, text: &str) -> StructuralToken {
 
 fn print_span_tree(span: &Span, indent: usize) {
     let prefix = "  ".repeat(indent);
-    
+
     if span.open_token.is_some() {
         println!("{}[BLOCK OPEN]", prefix);
     } else {
         println!("{}[ROOT]", prefix);
     }
-    
+
     for item in &span.body {
         match item {
             SpanItem::Token(tok) => {
@@ -30,7 +30,7 @@ fn print_span_tree(span: &Span, indent: usize) {
             }
         }
     }
-    
+
     if span.close_token.is_some() {
         println!("{}[BLOCK CLOSE]", prefix);
     }
@@ -39,7 +39,7 @@ fn print_span_tree(span: &Span, indent: usize) {
 fn main() {
     // Demo 1: Manual fold with raw tokens (shows the fold mechanics)
     println!("=== Demo 1: Raw Fold Mechanics ===\n");
-    
+
     let raw_tokens = vec![
         make_token(TokenKind::Keyword("if".into()), "if"),
         make_token(TokenKind::ParenOpen, "("),
@@ -60,11 +60,11 @@ fn main() {
         make_token(TokenKind::BraceClose, "}"),
         make_token(TokenKind::BraceClose, "}"),
     ];
-    
+
     println!("Input: {} raw tokens with nested braces", raw_tokens.len());
     if let Some(folded) = fold(raw_tokens) {
         print_span_tree(&folded, 0);
-        
+
         fn count_spans(span: &Span) -> usize {
             let mut count = 1;
             for item in &span.body {
@@ -74,17 +74,17 @@ fn main() {
             }
             count
         }
-        
+
         println!("\nFolded into {} nested span nodes", count_spans(&folded));
     }
-    
+
     // Demo 2: Real Rust through syn tokenizer (shows structural items)
     println!("\n=== Demo 2: Syn-Based Structural Items ===\n");
-    
+
     let tokenizer = pesti_structural_tokenizer::StructuralTokenizer::new();
     let code = "fn add(a: i32, b: i32) -> i32 { return a + b; }";
     let tokens = tokenizer.tokenize(code).unwrap();
-    
+
     println!("Input: {} bytes of Rust", code.len());
     println!("Structural items: {}", tokens.len());
     for tok in &tokens {

@@ -221,19 +221,27 @@ fn main() -> Result<()> {
 }
 
 /// Load a model and run spectral diagnostics, returning the report.
-fn load_and_diagnose(model_path: &str, prompt_text: &str) -> Result<Option<pesti_runner::diagnostics::spectral::SpectralProfileReport>> {
-    use pesti_runner::transformer::LlamaModel;
+fn load_and_diagnose(
+    model_path: &str,
+    prompt_text: &str,
+) -> Result<Option<pesti_runner::diagnostics::spectral::SpectralProfileReport>> {
     use pesti_runner::diagnostics::spectral::SpectralProfileReport;
+    use pesti_runner::transformer::LlamaModel;
 
     eprintln!("Loading model for diagnostics: {}", model_path);
     let t_load = Instant::now();
     let mut model = LlamaModel::load_gguf(std::path::Path::new(model_path))?;
     let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
 
-    eprintln!("  Loaded in {:.2}ms: {} layers, {} heads/layer", load_ms, model.config.num_layers, model.config.num_heads);
+    eprintln!(
+        "  Loaded in {:.2}ms: {} layers, {} heads/layer",
+        load_ms, model.config.num_layers, model.config.num_heads
+    );
 
     let tokens = match &model.tokenizer {
-        Some(tz) => tz.encode(prompt_text).map_err(|e| anyhow::anyhow!("Tokenization failed: {}", e))?,
+        Some(tz) => tz
+            .encode(prompt_text)
+            .map_err(|e| anyhow::anyhow!("Tokenization failed: {}", e))?,
         None => {
             eprintln!("  ERROR: No tokenizer available.");
             return Ok(None);
@@ -266,7 +274,7 @@ fn load_and_diagnose(model_path: &str, prompt_text: &str) -> Result<Option<pesti
 
 /// Compare spectral diagnostics between two models (e.g., full-precision vs quantized).
 fn run_diagnostics_compare(args: &Args, prompt_text: &str, compare_model_path: &str) -> Result<()> {
-    use pesti_runner::diagnostics::spectral::{SpectralProfileReport, ProfileSummary};
+    use pesti_runner::diagnostics::spectral::{ProfileSummary, SpectralProfileReport};
 
     eprintln!("=== Quantization Comparison Mode ===");
     eprintln!("Model A (primary):   {}", args.model);
@@ -295,39 +303,89 @@ fn run_diagnostics_compare(args: &Args, prompt_text: &str, compare_model_path: &
 }
 
 /// Print a side-by-side comparison of two spectral reports.
-fn print_comparison_report(a: &pesti_runner::diagnostics::spectral::SpectralProfileReport, b: &pesti_runner::diagnostics::spectral::SpectralProfileReport) {
+fn print_comparison_report(
+    a: &pesti_runner::diagnostics::spectral::SpectralProfileReport,
+    b: &pesti_runner::diagnostics::spectral::SpectralProfileReport,
+) {
     eprintln!("\n=== Spectral Comparison Report ===");
     eprintln!("Model A: {}", a.model);
     eprintln!("Model B: {}", b.model);
     eprintln!();
 
     // Summary comparison
-    eprintln!("{:<25} {:>12} {:>12} {:>12}", "Metric", "Model A", "Model B", "Δ (B-A)");
+    eprintln!(
+        "{:<25} {:>12} {:>12} {:>12}",
+        "Metric", "Model A", "Model B", "Δ (B-A)"
+    );
     eprintln!("{}", "-".repeat(65));
 
     let heads_a = a.summary.total_heads;
     let heads_b = b.summary.total_heads;
-    eprintln!("{:<25} {:>12} {:>12} {:>12}", "Heads profiled", heads_a, heads_b, heads_b as i64 - heads_a as i64);
+    eprintln!(
+        "{:<25} {:>12} {:>12} {:>12}",
+        "Heads profiled",
+        heads_a,
+        heads_b,
+        heads_b as i64 - heads_a as i64
+    );
 
     let deg_a = a.summary.degenerate_heads;
     let deg_b = b.summary.degenerate_heads;
-    eprintln!("{:<25} {:>12} {:>12} {:>12}", "Degenerate heads", deg_a, deg_b, deg_b as i64 - deg_a as i64);
+    eprintln!(
+        "{:<25} {:>12} {:>12} {:>12}",
+        "Degenerate heads",
+        deg_a,
+        deg_b,
+        deg_b as i64 - deg_a as i64
+    );
 
-    let deg_rate_a = if heads_a > 0 { a.summary.degenerate_heads as f64 / heads_a as f64 * 100.0 } else { 0.0 };
-    let deg_rate_b = if heads_b > 0 { b.summary.degenerate_heads as f64 / heads_b as f64 * 100.0 } else { 0.0 };
-    eprintln!("{:<25} {:>11.1}%  {:>11.1}%  {:>+11.1}%", "Degeneracy rate", deg_rate_a, deg_rate_b, deg_rate_b - deg_rate_a);
+    let deg_rate_a = if heads_a > 0 {
+        a.summary.degenerate_heads as f64 / heads_a as f64 * 100.0
+    } else {
+        0.0
+    };
+    let deg_rate_b = if heads_b > 0 {
+        b.summary.degenerate_heads as f64 / heads_b as f64 * 100.0
+    } else {
+        0.0
+    };
+    eprintln!(
+        "{:<25} {:>11.1}%  {:>11.1}%  {:>+11.1}%",
+        "Degeneracy rate",
+        deg_rate_a,
+        deg_rate_b,
+        deg_rate_b - deg_rate_a
+    );
 
     let avg_rank_a = a.summary.avg_effective_rank;
     let avg_rank_b = b.summary.avg_effective_rank;
-    eprintln!("{:<25} {:>12.2} {:>12.2} {:>+12.2}", "Avg effective rank", avg_rank_a, avg_rank_b, avg_rank_b - avg_rank_a);
+    eprintln!(
+        "{:<25} {:>12.2} {:>12.2} {:>+12.2}",
+        "Avg effective rank",
+        avg_rank_a,
+        avg_rank_b,
+        avg_rank_b - avg_rank_a
+    );
 
     let min_rank_a = a.summary.min_effective_rank;
     let min_rank_b = b.summary.min_effective_rank;
-    eprintln!("{:<25} {:>12.2} {:>12.2} {:>+12.2}", "Min effective rank", min_rank_a, min_rank_b, min_rank_b - min_rank_a);
+    eprintln!(
+        "{:<25} {:>12.2} {:>12.2} {:>+12.2}",
+        "Min effective rank",
+        min_rank_a,
+        min_rank_b,
+        min_rank_b - min_rank_a
+    );
 
     let max_deg_a = a.summary.max_degeneracy;
     let max_deg_b = b.summary.max_degeneracy;
-    eprintln!("{:<25} {:>12.3} {:>12.3} {:>+12.3}", "Max degeneracy", max_deg_a, max_deg_b, max_deg_b - max_deg_a);
+    eprintln!(
+        "{:<25} {:>12.3} {:>12.3} {:>+12.3}",
+        "Max degeneracy",
+        max_deg_a,
+        max_deg_b,
+        max_deg_b - max_deg_a
+    );
 
     // Verdict
     eprintln!();
@@ -335,19 +393,32 @@ fn print_comparison_report(a: &pesti_runner::diagnostics::spectral::SpectralProf
     let deg_delta = deg_rate_b - deg_rate_a;
 
     if deg_delta > 5.0 {
-        eprintln!("⚠️  WARNING: Model B shows {:.1}% more degenerate heads than Model A.", deg_delta);
+        eprintln!(
+            "⚠️  WARNING: Model B shows {:.1}% more degenerate heads than Model A.",
+            deg_delta
+        );
         eprintln!("   Quantization may be degrading attention quality significantly.");
     } else if deg_delta > 2.0 {
-        eprintln!("ℹ️  NOTICE: Model B shows {:.1}% more degenerate heads — minor degradation.", deg_delta);
+        eprintln!(
+            "ℹ️  NOTICE: Model B shows {:.1}% more degenerate heads — minor degradation.",
+            deg_delta
+        );
     } else if deg_delta < -2.0 {
-        eprintln!("✅ Model B shows fewer degenerate heads than Model A (improvement).", );
+        eprintln!("✅ Model B shows fewer degenerate heads than Model A (improvement).",);
     } else {
         eprintln!("✅ Spectral properties are comparable between models.");
     }
 
     if rank_delta.abs() > 1.0 {
-        eprintln!("   Effective rank delta: {:+.2} — {}", rank_delta,
-            if rank_delta < 0.0 { "Model B uses fewer attention dimensions" } else { "Model B uses more attention dimensions" });
+        eprintln!(
+            "   Effective rank delta: {:+.2} — {}",
+            rank_delta,
+            if rank_delta < 0.0 {
+                "Model B uses fewer attention dimensions"
+            } else {
+                "Model B uses more attention dimensions"
+            }
+        );
     }
 
     // Per-layer comparison for significantly different layers
@@ -359,8 +430,16 @@ fn print_comparison_report(a: &pesti_runner::diagnostics::spectral::SpectralProf
     for head in &a.heads {
         if Some(head.layer) != current_layer_a {
             current_layer_a = Some(head.layer);
-            let deg_in_layer_a = a.heads.iter().filter(|h| h.layer == head.layer && h.degeneracy_score >= 0.3).count();
-            let deg_in_layer_b = b.heads.iter().filter(|h| h.layer == head.layer && h.degeneracy_score >= 0.3).count();
+            let deg_in_layer_a = a
+                .heads
+                .iter()
+                .filter(|h| h.layer == head.layer && h.degeneracy_score >= 0.3)
+                .count();
+            let deg_in_layer_b = b
+                .heads
+                .iter()
+                .filter(|h| h.layer == head.layer && h.degeneracy_score >= 0.3)
+                .count();
             if (deg_in_layer_a as i64 - deg_in_layer_b as i64).abs() > 1 {
                 layer_diffs.push((head.layer, deg_in_layer_a, deg_in_layer_b));
             }
@@ -372,7 +451,10 @@ fn print_comparison_report(a: &pesti_runner::diagnostics::spectral::SpectralProf
     } else {
         for (layer, deg_a_count, deg_b_count) in &layer_diffs {
             let delta = *deg_b_count as i64 - *deg_a_count as i64;
-            eprintln!("  Layer {:>2}: {} → {} ({:+})", layer, deg_a_count, deg_b_count, delta);
+            eprintln!(
+                "  Layer {:>2}: {} → {} ({:+})",
+                layer, deg_a_count, deg_b_count, delta
+            );
         }
     }
 }
@@ -388,17 +470,18 @@ fn run_diagnostics(args: &Args, prompt_text: &str) -> Result<()> {
 
     eprintln!(
         "Model loaded in {:.2}ms: {} layers, {} heads/layer, embed_dim={}",
-        load_ms,
-        model.config.num_layers,
-        model.config.num_heads,
-        model.config.embed_dim,
+        load_ms, model.config.num_layers, model.config.num_heads, model.config.embed_dim,
     );
 
     // Tokenize the prompt
     let tokens = match &model.tokenizer {
-        Some(tz) => tz.encode(prompt_text).map_err(|e| anyhow::anyhow!("Tokenization failed: {}", e))?,
+        Some(tz) => tz
+            .encode(prompt_text)
+            .map_err(|e| anyhow::anyhow!("Tokenization failed: {}", e))?,
         None => {
-            eprintln!("ERROR: Model has no tokenizer. Cannot run diagnostics without tokenization.");
+            eprintln!(
+                "ERROR: Model has no tokenizer. Cannot run diagnostics without tokenization."
+            );
             std::process::exit(1);
         }
     };
@@ -432,15 +515,27 @@ fn run_diagnostics(args: &Args, prompt_text: &str) -> Result<()> {
             eprintln!("Run ID: {}", report.run_id);
             eprintln!("Layers profiled: {}", report.num_layers);
             let total_possible = model.config.num_layers * model.config.num_heads;
-            eprintln!("Heads profiled: {} / {}", report.summary.total_heads, total_possible);
+            eprintln!(
+                "Heads profiled: {} / {}",
+                report.summary.total_heads, total_possible
+            );
             let degeneracy_pct = if report.summary.total_heads > 0 {
                 report.summary.degenerate_heads as f64 / report.summary.total_heads as f64 * 100.0
             } else {
                 0.0
             };
-            eprintln!("Degenerate heads: {} ({:.1}%)", report.summary.degenerate_heads, degeneracy_pct);
-            eprintln!("Avg effective rank: {:.2}", report.summary.avg_effective_rank);
-            eprintln!("Min effective rank: {:.2}", report.summary.min_effective_rank);
+            eprintln!(
+                "Degenerate heads: {} ({:.1}%)",
+                report.summary.degenerate_heads, degeneracy_pct
+            );
+            eprintln!(
+                "Avg effective rank: {:.2}",
+                report.summary.avg_effective_rank
+            );
+            eprintln!(
+                "Min effective rank: {:.2}",
+                report.summary.min_effective_rank
+            );
             eprintln!("Max degeneracy score: {:.3}", report.summary.max_degeneracy);
             eprintln!("Analysis time: {:.2}ms", diag_ms);
             eprintln!();
@@ -451,22 +546,34 @@ fn run_diagnostics(args: &Args, prompt_text: &str) -> Result<()> {
                 if Some(head.layer) != current_layer {
                     current_layer = Some(head.layer);
                     // Count degenerate heads in this layer
-                    let layer_heads: Vec<&_> = report.heads.iter()
+                    let layer_heads: Vec<&_> = report
+                        .heads
+                        .iter()
                         .filter(|h| h.layer == head.layer && h.degeneracy_score >= 0.3)
                         .collect();
                     if !layer_heads.is_empty() {
-                        eprintln!("Layer {:>2}: {} suspect/degenerate head(s)", head.layer, layer_heads.len());
+                        eprintln!(
+                            "Layer {:>2}: {} suspect/degenerate head(s)",
+                            head.layer,
+                            layer_heads.len()
+                        );
                     }
                 }
                 if head.degeneracy_score >= 0.3 {
-                    let sev = if head.degeneracy_score >= 0.7 { "SEV" } else { "MOD" };
-                    eprintln!("  Head {:>2}: λ_max={:.3} eff_rank={:.1} MP_dist={:.4} deg={:.3} [{}]",
+                    let sev = if head.degeneracy_score >= 0.7 {
+                        "SEV"
+                    } else {
+                        "MOD"
+                    };
+                    eprintln!(
+                        "  Head {:>2}: λ_max={:.3} eff_rank={:.1} MP_dist={:.4} deg={:.3} [{}]",
                         head.head,
                         head.spectral_norm,
                         head.effective_rank,
                         head.mp_distance,
                         head.degeneracy_score,
-                        sev);
+                        sev
+                    );
                 }
             }
         }

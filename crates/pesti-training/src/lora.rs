@@ -78,18 +78,15 @@ pub fn build_adapter(
         .with_scaling(config.alpha);
 
     // For training, use zero initialization (B matrix) for stable starts
-    let adapter = builder.build_zeros(in_features, out_features).map_err(|e| {
-        TrainingError::Lora(format!("Failed to build LoRA adapter: {}", e))
-    })?;
+    let adapter = builder
+        .build_zeros(in_features, out_features)
+        .map_err(|e| TrainingError::Lora(format!("Failed to build LoRA adapter: {}", e)))?;
 
     Ok(adapter)
 }
 
 /// Save adapter weights to a checkpoint file.
-pub fn save_adapter<P: AsRef<std::path::Path>>(
-    adapter: &LoRAAdapter,
-    path: P,
-) -> Result<()> {
+pub fn save_adapter<P: AsRef<std::path::Path>>(adapter: &LoRAAdapter, path: P) -> Result<()> {
     adapter
         .save_to_checkpoint(path)
         .map_err(|e| TrainingError::Lora(format!("Failed to save adapter: {}", e)))
@@ -102,9 +99,9 @@ pub fn load_adapter<P: AsRef<std::path::Path>>(
     out_features: usize,
 ) -> Result<LoRAAdapter> {
     let builder = LoRABuilder::new();
-    let mut adapter = builder.build_zeros(in_features, out_features).map_err(|e| {
-        TrainingError::Lora(format!("Failed to build adapter for loading: {}", e))
-    })?;
+    let mut adapter = builder
+        .build_zeros(in_features, out_features)
+        .map_err(|e| TrainingError::Lora(format!("Failed to build adapter for loading: {}", e)))?;
 
     adapter
         .load_from_checkpoint(path, in_features, out_features)

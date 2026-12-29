@@ -129,12 +129,42 @@ pub fn extract_model_config(header: &GgufHeader) -> HashMap<String, String> {
     insert_if_some(&mut config, "block_count", header.block_count());
 
     // Direct KV access for other fields
-    insert_u32_kv(&mut config, "attention_head_count", header, "llama.attention.head_count");
-    insert_u32_kv(&mut config, "attention_head_count_kv", header, "llama.attention.head_count_kv");
-    insert_u32_kv(&mut config, "rope_dimension_count", header, "llama.rope.dimension_count");
-    insert_str_kv(&mut config, "rope_scaling_type", header, "rope.scaling.type");
-    insert_u32_kv(&mut config, "feed_forward_length", header, "llama.feed_forward_length");
-    insert_str_kv(&mut config, "normalization_epsilon", header, "llama.attention.layer_norm_rms_epsilon");
+    insert_u32_kv(
+        &mut config,
+        "attention_head_count",
+        header,
+        "llama.attention.head_count",
+    );
+    insert_u32_kv(
+        &mut config,
+        "attention_head_count_kv",
+        header,
+        "llama.attention.head_count_kv",
+    );
+    insert_u32_kv(
+        &mut config,
+        "rope_dimension_count",
+        header,
+        "llama.rope.dimension_count",
+    );
+    insert_str_kv(
+        &mut config,
+        "rope_scaling_type",
+        header,
+        "rope.scaling.type",
+    );
+    insert_u32_kv(
+        &mut config,
+        "feed_forward_length",
+        header,
+        "llama.feed_forward_length",
+    );
+    insert_str_kv(
+        &mut config,
+        "normalization_epsilon",
+        header,
+        "llama.attention.layer_norm_rms_epsilon",
+    );
     insert_u32_kv(&mut config, "file_type", header, "general.file_type");
     insert_u32_kv(&mut config, "vocab_size", header, "llama.vocab_size");
 
@@ -147,13 +177,23 @@ fn insert_if_some<T: ToString>(config: &mut HashMap<String, String>, key: &str, 
     }
 }
 
-fn insert_u32_kv(config: &mut HashMap<String, String>, key: &str, header: &GgufHeader, kv_key: &str) {
+fn insert_u32_kv(
+    config: &mut HashMap<String, String>,
+    key: &str,
+    header: &GgufHeader,
+    kv_key: &str,
+) {
     if let Some(v) = header.get_kv_u32(kv_key) {
         config.insert(key.to_string(), v.to_string());
     }
 }
 
-fn insert_str_kv(config: &mut HashMap<String, String>, key: &str, header: &GgufHeader, kv_key: &str) {
+fn insert_str_kv(
+    config: &mut HashMap<String, String>,
+    key: &str,
+    header: &GgufHeader,
+    kv_key: &str,
+) {
     if let Some(v) = header.get_kv_str(kv_key) {
         config.insert(key.to_string(), v.to_string());
     }

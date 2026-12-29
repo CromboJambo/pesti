@@ -7,8 +7,8 @@
 //! `unsafe_code = "forbid"` lint is declared but not inherited by this crate.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use thiserror::Error;
 use tracing::debug;
@@ -170,7 +170,11 @@ impl PinnedArena {
     }
 
     /// Allocate a new pinned buffer in this arena.
-    pub fn allocate(&mut self, name: String, size_bytes: usize) -> Result<Arc<PinnedBuffer>, PinnedError> {
+    pub fn allocate(
+        &mut self,
+        name: String,
+        size_bytes: usize,
+    ) -> Result<Arc<PinnedBuffer>, PinnedError> {
         // Check for existing buffer with same name.
         if let Some(existing) = self.buffers.get(&name) {
             if existing.len() != size_bytes {

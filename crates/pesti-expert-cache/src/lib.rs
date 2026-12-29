@@ -33,6 +33,6 @@ pub mod source;
 // Re-export key types at crate root for convenience.
 pub use cache::{ExpertCache, ExpertCacheConfig};
 pub use doorbell::{DoorbellProtocol, DoorbellState};
-pub use heat_map::{RoutingHeatMap, HeatUpdateStrategy};
+pub use heat_map::{HeatUpdateStrategy, RoutingHeatMap};
 pub use pinned::{PinnedArena, PinnedBuffer};
 pub use source::{ExpertResult, ExpertSource, PrefetchHandle};

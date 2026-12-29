@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use pesti_gguf::parser::{extract_tensor_bytes_from_path, parse_gguf};
-use pesti_gguf::split::{parse_gguf_split, SplitGguf};
+use pesti_gguf::split::{SplitGguf, parse_gguf_split};
 use pesti_gguf::types::{GgufDtype, GgufHeader, GgufTensorInfo};
 
 use crate::dequantize::{
@@ -91,9 +91,7 @@ impl GgufWeights {
 /// `(f32_bytes, stored_bytes)`. `f32_bytes` = Σ element_count × 4 (what
 /// [`dequantize_tensor`] produces); `stored_bytes` = Σ on-disk payload size
 /// (retained by [`load_gguf_weights`] alongside the f32 map).
-pub fn estimate_eager_footprint_tensors(
-    tensors: &[GgufTensorInfo],
-) -> Result<(u64, u64)> {
+pub fn estimate_eager_footprint_tensors(tensors: &[GgufTensorInfo]) -> Result<(u64, u64)> {
     let mut f32_total: u64 = 0;
     let mut stored_total: u64 = 0;
     for t in tensors {
@@ -192,21 +190,17 @@ pub fn load_gguf_weights(gguf_path: &Path) -> Result<GgufWeights> {
 
     let tensor_infos = std::mem::take(&mut header.tensors);
     for (i, tensor) in tensor_infos.iter().enumerate() {
-        let seg_idx = *tensor_segments
-            .get(i)
-            .ok_or_else(|| {
-                RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
-                    "missing segment for tensor {}",
-                    tensor.name
-                )))
-            })? as usize;
-        let segment = segments
-            .get(seg_idx)
-            .ok_or_else(|| {
-                RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
-                    "segment {seg_idx} out of range"
-                )))
-            })?;
+        let seg_idx = *tensor_segments.get(i).ok_or_else(|| {
+            RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+                "missing segment for tensor {}",
+                tensor.name
+            )))
+        })? as usize;
+        let segment = segments.get(seg_idx).ok_or_else(|| {
+            RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+                "segment {seg_idx} out of range"
+            )))
+        })?;
         let stored_size = tensor.stored_size()? as usize;
         let file_offset = segment.data_section_start.saturating_add(tensor.offset);
         let raw_data = extract_tensor_bytes_from_path(&segment.path, file_offset, stored_size)?;
@@ -242,21 +236,17 @@ pub fn load_gguf_weights_f32_only(gguf_path: &Path) -> Result<GgufWeights> {
 
     let tensor_infos = std::mem::take(&mut header.tensors);
     for (i, tensor) in tensor_infos.iter().enumerate() {
-        let seg_idx = *tensor_segments
-            .get(i)
-            .ok_or_else(|| {
-                RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
-                    "missing segment for tensor {}",
-                    tensor.name
-                )))
-            })? as usize;
-        let segment = segments
-            .get(seg_idx)
-            .ok_or_else(|| {
-                RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
-                    "segment {seg_idx} out of range"
-                )))
-            })?;
+        let seg_idx = *tensor_segments.get(i).ok_or_else(|| {
+            RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+                "missing segment for tensor {}",
+                tensor.name
+            )))
+        })? as usize;
+        let segment = segments.get(seg_idx).ok_or_else(|| {
+            RunnerError::Gguf(pesti_gguf::GgufError::InvalidTensor(format!(
+                "segment {seg_idx} out of range"
+            )))
+        })?;
         let stored_size = tensor.stored_size()? as usize;
         let file_offset = segment.data_section_start.saturating_add(tensor.offset);
         let raw_data = extract_tensor_bytes_from_path(&segment.path, file_offset, stored_size)?;
@@ -1205,9 +1195,8 @@ mod gemv_i8_avx2 {
                 let a_s = d * sc as f32;
                 let b_s = dmin * m as f32;
 
-                let wbytes = _mm256_loadu_si256(
-                    raw.as_ptr().add(hdr + 16 + chunk * 32) as *const __m256i,
-                );
+                let wbytes =
+                    _mm256_loadu_si256(raw.as_ptr().add(hdr + 16 + chunk * 32) as *const __m256i);
                 // High half: shift within 16-bit lanes then mask, killing
                 // cross-byte bleed (same extraction the dequant decoder uses).
                 let w = if half == 0 {
@@ -1327,9 +1316,7 @@ mod gemv_i8_tests {
         gemv_q4k_row_scalar, gemv_q6k_row_scalar, quantize_activations_i8,
         quantize_activations_i8_q6k,
     };
-    use super::{
-        gemv_q4k_row, gemv_q6k_row, gemv_i8_avx2, q4_k_dequant_block, q6_k_dequant_block,
-    };
+    use super::{gemv_i8_avx2, gemv_q4k_row, gemv_q6k_row, q4_k_dequant_block, q6_k_dequant_block};
 
     /// Deterministic xorshift64* — same family as the dot/k-quant tests.
     struct Rng(u64);
@@ -1347,7 +1334,13 @@ mod gemv_i8_tests {
 
     /// Synthetic q4_K tensor: `n_sb` superblocks with the given f16 d/dmin byte
     /// pairs and 12 scale bytes, random 128-byte nibble payloads.
-    fn make_q4k_raw(n_sb: usize, d: [u8; 2], dmin: [u8; 2], scales: [u8; 12], rng: &mut Rng) -> Vec<u8> {
+    fn make_q4k_raw(
+        n_sb: usize,
+        d: [u8; 2],
+        dmin: [u8; 2],
+        scales: [u8; 12],
+        rng: &mut Rng,
+    ) -> Vec<u8> {
         let mut raw = Vec::with_capacity(n_sb * 144);
         for _ in 0..n_sb {
             raw.extend_from_slice(&d);
@@ -1439,7 +1432,9 @@ mod gemv_i8_tests {
             n_sb,
             [0x00, 0x3C], // d = 1.0
             [0x00, 0x38], // dmin = 0.5
-            [0x21, 0x22, 0x23, 0x24, 0x11, 0x12, 0x13, 0x14, 0x05, 0x06, 0x07, 0x08],
+            [
+                0x21, 0x22, 0x23, 0x24, 0x11, 0x12, 0x13, 0x14, 0x05, 0x06, 0x07, 0x08,
+            ],
             &mut rng,
         );
         let w_stream = dequant_stream(&raw, total);
@@ -2359,7 +2354,10 @@ mod eager_guard_tests {
         // /proc/meminfo exists on the fleet; parse must yield a plausible value.
         if std::path::Path::new("/proc/meminfo").exists() {
             let avail = available_ram_bytes().expect("meminfo readable");
-            assert!(avail > 100 * 1024 * 1024, "implausible MemAvailable: {avail}");
+            assert!(
+                avail > 100 * 1024 * 1024,
+                "implausible MemAvailable: {avail}"
+            );
         }
     }
 

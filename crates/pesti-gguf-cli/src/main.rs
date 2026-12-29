@@ -85,7 +85,10 @@ fn dump_json(header: &pesti_gguf::GgufHeader) {
             })
         })
         .collect();
-    out.insert("tensors_stored_size".to_string(), serde_json::Value::Array(stored));
+    out.insert(
+        "tensors_stored_size".to_string(),
+        serde_json::Value::Array(stored),
+    );
 
     match serde_json::to_string_pretty(&out) {
         Ok(json) => println!("{json}"),
@@ -184,7 +187,9 @@ fn print_tensors(header: &pesti_gguf::GgufHeader) {
 }
 
 fn handle_extract(args: &Args, header: &pesti_gguf::GgufHeader) {
-    let Some(tensor_name) = &args.extract else { return };
+    let Some(tensor_name) = &args.extract else {
+        return;
+    };
 
     let Some(tensor) = header.tensors.iter().find(|t| t.name == *tensor_name) else {
         eprintln!("  error: tensor '{}' not found", tensor_name);

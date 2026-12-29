@@ -103,14 +103,19 @@ fn analyze_file(embedder: &mut StructuralEmbedder, path: &Path) -> FileStats {
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: {} <path> [--recursive] [--language rust|python|typescript]", args[0]);
+        eprintln!(
+            "Usage: {} <path> [--recursive] [--language rust|python|typescript]",
+            args[0]
+        );
         std::process::exit(1);
     }
 
     let target_path = PathBuf::from(&args[1]);
     let recursive = args.iter().any(|a| a == "--recursive");
     let language = if let Some(pos) = args.iter().position(|a| a == "--language") {
-        args.get(pos + 1).cloned().unwrap_or_else(|| "rust".to_string())
+        args.get(pos + 1)
+            .cloned()
+            .unwrap_or_else(|| "rust".to_string())
     } else {
         "rust".to_string()
     };

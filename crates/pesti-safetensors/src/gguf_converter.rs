@@ -568,9 +568,7 @@ fn dequantize_tensor(
             Ok(dequantized.iter().flat_map(|v| v.to_le_bytes()).collect())
         }
         // Unsupported variants
-        GgufDtype::Q8_1 => {
-            Err(GgufConvertError::UnsupportedDtype(tensor.dtype))
-        }
+        GgufDtype::Q8_1 => Err(GgufConvertError::UnsupportedDtype(tensor.dtype)),
         // Catch-all for new IQ* quantization types and Unknown variants
         GgufDtype::Unknown(_)
         | GgufDtype::IQ2_XXS

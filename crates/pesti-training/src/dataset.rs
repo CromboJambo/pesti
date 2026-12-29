@@ -64,13 +64,12 @@ impl DatasetLoader {
                 continue;
             }
 
-            let example: DecisionExample = serde_json::from_str(line).map_err(|e| {
-                DatasetError::Json {
+            let example: DecisionExample =
+                serde_json::from_str(line).map_err(|e| DatasetError::Json {
                     path: path.to_path_buf(),
                     line: line_num + 1,
                     source: e,
-                }
-            })?;
+                })?;
 
             let sample = self.format_decision_sample(example);
             samples.push(sample);

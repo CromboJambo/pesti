@@ -106,7 +106,12 @@ fn delta_w(t: &Target, alpha: f32) -> Vec<f32> {
     let ad = adapter_for(t, alpha);
     let scale = ad.effective_scaling();
     let ba = ad.matrix_b.matmul(&ad.matrix_a);
-    assert_eq!(ba.len(), t.rows * t.cols, "BA shape mismatch for {}", t.base);
+    assert_eq!(
+        ba.len(),
+        t.rows * t.cols,
+        "BA shape mismatch for {}",
+        t.base
+    );
     ba.into_iter().map(|v| v * scale).collect()
 }
 
@@ -167,7 +172,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(shape.len(), 2, "expected 2-D target {base}");
         let (rows, cols) = (shape[0], shape[1]);
         let proj = proj_of(&base);
-        targets.push(Target { base, proj, a, b, rows, cols });
+        targets.push(Target {
+            base,
+            proj,
+            a,
+            b,
+            rows,
+            cols,
+        });
     }
 
     // Shape validation (explicit, after collection so failures print together).
@@ -209,9 +221,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         e.1 += ratio;
         e.2 = e.2.max(ratio);
     }
-    println!("      {:<10} {:>5} {:>10} {:>10}", "proj", "n", "mean", "max");
+    println!(
+        "      {:<10} {:>5} {:>10} {:>10}",
+        "proj", "n", "mean", "max"
+    );
     for (proj, (n, sum, max)) in &by_proj {
-        println!("      {proj:<10} {n:>5} {:>10.4} {:>10.4}", sum / *n as f64, max);
+        println!(
+            "      {proj:<10} {n:>5} {:>10.4} {:>10.4}",
+            sum / *n as f64,
+            max
+        );
     }
 
     // ── [3] merge: W' = W + (α/r)·B@A on all targets ──────────────────────
@@ -228,11 +247,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let merged: Vec<f32> = w.iter().zip(&dw).map(|(x, d)| x + d).collect();
         session.write_tensor(&t.base, &merged)?;
     }
-    println!("      {} writes in {:.1}s", targets.len(), t0.elapsed().as_secs_f64());
+    println!(
+        "      {} writes in {:.1}s",
+        targets.len(),
+        t0.elapsed().as_secs_f64()
+    );
 
     // ── [4] control: unmerge layer 0 → fidelity → re-merge ────────────────
     let t0 = Instant::now();
-    println!("\n[4] control round-trip (layer 0, {} tensors)", layer0_base.len());
+    println!(
+        "\n[4] control round-trip (layer 0, {} tensors)",
+        layer0_base.len()
+    );
     let mut max_ctrl = 0.0f64;
     for (name, orig) in &layer0_base {
         let t = targets.iter().find(|t| &t.base == name).unwrap();
@@ -240,16 +266,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let scale = ad.effective_scaling();
         let ba = ad.matrix_b.matmul(&ad.matrix_a);
         let w = session.read_tensor(name)?;
-        let unmerged: Vec<f32> = w
-            .iter()
-            .zip(&ba)
-            .map(|(x, d)| x - scale * d)
-            .collect();
+        let unmerged: Vec<f32> = w.iter().zip(&ba).map(|(x, d)| x - scale * d).collect();
         max_ctrl = max_ctrl.max(rel_l2(&unmerged, orig));
         session.write_tensor(name, &unmerged)?; // actually roll the merge back
     }
     // re-merge layer 0 (surgery needs the merged state)
-    for t in targets.iter().filter(|t| t.base.starts_with("model.layers.0.")) {
+    for t in targets
+        .iter()
+        .filter(|t| t.base.starts_with("model.layers.0."))
+    {
         let w = session.read_tensor(&t.base)?.to_vec();
         let dw = delta_w(t, ALPHA);
         let merged: Vec<f32> = w.iter().zip(&dw).map(|(x, d)| x + d).collect();
@@ -273,15 +298,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let target_norm: f64;
     {
         let w = session.read_tensor(surgery_target)?;
-        let norms: Vec<f64> = w
-            .chunks(cols)
-            .map(|r| l2(r))
-            .collect();
+        let norms: Vec<f64> = w.chunks(cols).map(|r| l2(r)).collect();
         target_norm = norms.iter().sum::<f64>() / rows as f64;
-        scales = norms
-            .iter()
-            .map(|n| (target_norm / n) as f32)
-            .collect();
+        scales = norms.iter().map(|n| (target_norm / n) as f32).collect();
         let spread_before: f64 = {
             let mean = target_norm;
             (norms.iter().map(|n| (n - mean).powi(2)).sum::<f64>() / rows as f64).sqrt()
@@ -330,13 +349,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     println!(
         "      fault: zeroed rows 100-101 → retention guard {}",
-        if guard_ok { "PASSED (unexpected!)" } else { "rejected ✓" }
+        if guard_ok {
+            "PASSED (unexpected!)"
+        } else {
+            "rejected ✓"
+        }
     );
     session.rollback()?;
     let restored = session.read_tensor(surgery_target)?;
     println!(
         "      rollback bit-exact: {} ({:.1}s)",
-        if restored == clean.as_slice() { "✓" } else { "FAIL" },
+        if restored == clean.as_slice() {
+            "✓"
+        } else {
+            "FAIL"
+        },
         t0.elapsed().as_secs_f64()
     );
     assert!(!guard_ok, "retention guard should have rejected the fault");
@@ -370,7 +397,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             residual
         );
         // Sanity floor only — the magnitude is the finding, not a pass/fail.
-        assert!(residual > 1e-6, "naive inversion should leave a visible residual");
+        assert!(
+            residual > 1e-6,
+            "naive inversion should leave a visible residual"
+        );
     }
     session.rollback()?; // back to the cleanly equalized state
 
@@ -388,7 +418,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "      (b1) unscale rows → recovers merged state: rel-L2 = {:.3e}",
             unscale_err
         );
-        let lifo: Vec<f32> = unscaled.iter().zip(&ba).map(|(x, d)| x - scale * d).collect();
+        let lifo: Vec<f32> = unscaled
+            .iter()
+            .zip(&ba)
+            .map(|(x, d)| x - scale * d)
+            .collect();
         let residual = rel_l2(&lifo, qproj_base);
         println!(
             "      (b2) LIFO inverse (unscale → unmerge):  residual vs base = {:.3e} rel-L2",
@@ -417,7 +451,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let unmerged: Vec<f32> = w.iter().zip(&ba).map(|(x, d)| x - scale * d).collect();
         session.write_tensor(&t.base, &unmerged)?;
     }
-    println!("      {} targets unmerged — {:.1}s", targets.len() - 1, t0.elapsed().as_secs_f64());
+    println!(
+        "      {} targets unmerged — {:.1}s",
+        targets.len() - 1,
+        t0.elapsed().as_secs_f64()
+    );
 
     std::fs::create_dir_all(&out_dir)?;
     let out_path = out_dir.join("qwen2.5-0.5b-kev-roundtrip-restored.safetensors");
@@ -456,7 +494,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let saved = to_f32(st.tensor(name)?.data());
         let orig = to_f32(original.tensors.get(name).unwrap());
         if saved.len() != orig.len() {
-            eprintln!("      LENGTH MISMATCH {name}: {} vs {}", saved.len(), orig.len());
+            eprintln!(
+                "      LENGTH MISMATCH {name}: {} vs {}",
+                saved.len(),
+                orig.len()
+            );
             continue;
         }
         n_cmp += 1;
@@ -478,13 +520,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "      max rel-L2 = {:.3e} ({max_name}), mean over drifted = {:.3e}",
         max_rel,
-        if n_cmp > bit_exact { sum_rel / (n_cmp - bit_exact) as f64 } else { 0.0 }
+        if n_cmp > bit_exact {
+            sum_rel / (n_cmp - bit_exact) as f64
+        } else {
+            0.0
+        }
     );
 
     let ok = n_cmp == original.metadata.len() && max_rel < 1e-5;
     println!(
         "\n=== {} — full adapter round-tripped through surgery and back{}",
-        if ok { "ROUND-TRIP VERIFIED" } else { "ROUND-TRIP FAILED" },
+        if ok {
+            "ROUND-TRIP VERIFIED"
+        } else {
+            "ROUND-TRIP FAILED"
+        },
         if ok {
             format!(" (max residual {:.2e}, f32 epsilon territory)", max_rel)
         } else {

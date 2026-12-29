@@ -17,8 +17,8 @@ fn reference_split_path() -> Option<PathBuf> {
         return path.exists().then_some(path);
     }
     let home = std::env::var("HOME").ok()?;
-    let path = PathBuf::from(home)
-        .join("models/hf/hub/qwen4-35b-a3b-ud-q2-k-xl-00001-of-00002.gguf");
+    let path =
+        PathBuf::from(home).join("models/hf/hub/qwen4-35b-a3b-ud-q2-k-xl-00001-of-00002.gguf");
     path.exists().then_some(path)
 }
 
@@ -43,7 +43,10 @@ fn real_split_set_parses_and_resolves() {
         .iter()
         .position(|t| t.name == "per_layer_token_embd.weight")
         .expect("PLE tensor should be in merged list");
-    assert_eq!(split.tensor_segments[ple_idx], 1, "PLE table lives in part 2");
+    assert_eq!(
+        split.tensor_segments[ple_idx], 1,
+        "PLE table lives in part 2"
+    );
     let ple = &split.header.tensors[ple_idx];
     assert_eq!(ple.stored_size().unwrap(), 11_520_258_048);
 
@@ -70,12 +73,9 @@ fn real_split_set_parses_and_resolves() {
     assert_eq!(split.tensor_segments[qkv_idx], 0);
     let qkv_seg = split.tensor_segment(qkv_idx).unwrap();
     let qkv_offset = split.tensor_file_offset(qkv_idx).unwrap();
-    let raw_qkv = pesti_gguf::parser::extract_tensor_bytes_from_path(
-        &qkv_seg.path,
-        qkv_offset,
-        1024,
-    )
-    .expect("qkv head extract");
+    let raw_qkv =
+        pesti_gguf::parser::extract_tensor_bytes_from_path(&qkv_seg.path, qkv_offset, 1024)
+            .expect("qkv head extract");
     assert_eq!(raw_qkv.len(), 1024);
 
     eprintln!(

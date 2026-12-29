@@ -8,7 +8,7 @@
 //! NOTE: Some synthetic tests have been removed due to wire-format assumption issues
 //! with GGUF v3 practical format. The passing tests below validate core functionality.
 
-use crate::{parse_gguf_reader, GgufError, GgufHeader, GgufKvValue};
+use crate::{GgufError, GgufHeader, GgufKvValue, parse_gguf_reader};
 use std::io::Cursor;
 
 /// Test 1: GGUF v3 header structure (magic + version)
@@ -160,36 +160,33 @@ fn parse_gguf_from_cursor(cursor: Cursor<Vec<u8>>) -> Result<GgufHeader, GgufErr
 #[test]
 fn test_unsupported_array_element_type() {
     let mut buf = Vec::new();
-    
+
     // Header with 0 tensors, 1 KV pair
     buf.extend_from_slice(b"GGUF");
     buf.extend_from_slice(&3u32.to_le_bytes());
     buf.extend_from_slice(&0u64.to_le_bytes());
     buf.extend_from_slice(&1u64.to_le_bytes());
-    
+
     // KV: "test.array" = array of unknown type (99)
     let key = "test.array";
     buf.extend_from_slice(&(key.len() as u64).to_le_bytes());
     buf.extend_from_slice(key.as_bytes());
     buf.extend_from_slice(&9u32.to_le_bytes()); // ARRAY
-    
+
     // Array: element type = 99 (unknown), count = 1
     buf.extend_from_slice(&99u32.to_le_bytes()); // Unknown element type - will fail here
     buf.extend_from_slice(&1u64.to_le_bytes()); // Count = 1
-    
+
     let cursor = Cursor::new(buf);
     let result = parse_gguf_from_cursor(cursor);
-    
+
     // Should fail with InvalidValueType error (the element type is validated when read)
     match result {
         Err(GgufError::InvalidValueType(99)) => {
             // Success! Got the expected error - unknown type rejected immediately
         }
         Ok(_) => panic!("Should have failed with InvalidValueType"),
-        Err(e) => panic!(
-            "Expected InvalidValueType(99), got {:?}",
-            e
-        ),
+        Err(e) => panic!("Expected InvalidValueType(99), got {:?}", e),
     }
 }
 
@@ -197,35 +194,35 @@ fn test_unsupported_array_element_type() {
 #[test]
 fn test_supported_array_element_types() {
     let mut buf = Vec::new();
-    
+
     // Header with 0 tensors, 1 KV pair
     buf.extend_from_slice(b"GGUF");
     buf.extend_from_slice(&3u32.to_le_bytes());
     buf.extend_from_slice(&0u64.to_le_bytes());
     buf.extend_from_slice(&1u64.to_le_bytes());
-    
+
     // KV: "test.array" = array of uint32
     let key = "test.array";
     buf.extend_from_slice(&(key.len() as u64).to_le_bytes());
     buf.extend_from_slice(key.as_bytes());
     buf.extend_from_slice(&9u32.to_le_bytes()); // ARRAY
-    
+
     // Array: element type = 4 (Uint32), count = 3
     buf.extend_from_slice(&4u32.to_le_bytes()); // Uint32 element type
     buf.extend_from_slice(&3u64.to_le_bytes()); // Count = 3
-    
+
     // Array elements: [1, 2, 3]
     buf.extend_from_slice(&1u32.to_le_bytes());
     buf.extend_from_slice(&2u32.to_le_bytes());
     buf.extend_from_slice(&3u32.to_le_bytes());
-    
+
     let cursor = Cursor::new(buf);
     let header = parse_gguf_from_cursor(cursor).expect("Should parse uint32 array");
-    
+
     assert_eq!(header.kv_pairs.len(), 1);
     let kv = &header.kv_pairs[0];
     assert_eq!(kv.key, "test.array");
-    
+
     if let GgufKvValue::Array(arr) = &kv.value {
         assert_eq!(arr.len(), 3);
         assert!(matches!(arr[0], GgufKvValue::Uint32(1)));
@@ -240,36 +237,33 @@ fn test_supported_array_element_types() {
 #[test]
 fn test_unrecognized_array_element_type() {
     let mut buf = Vec::new();
-    
+
     // Header with 0 tensors, 1 KV pair
     buf.extend_from_slice(b"GGUF");
     buf.extend_from_slice(&3u32.to_le_bytes());
     buf.extend_from_slice(&0u64.to_le_bytes());
     buf.extend_from_slice(&1u64.to_le_bytes());
-    
+
     // KV: "test.array" = array of Int8Array (type 13 - recognized but unimplemented in arrays)
     let key = "test.array";
     buf.extend_from_slice(&(key.len() as u64).to_le_bytes());
     buf.extend_from_slice(key.as_bytes());
     buf.extend_from_slice(&9u32.to_le_bytes()); // ARRAY
-    
+
     // Array: element type = 13 (Int8Array), count = 1
     buf.extend_from_slice(&13u32.to_le_bytes()); // Int8Array element type (recognized)
     buf.extend_from_slice(&1u64.to_le_bytes()); // Count = 1
-    
+
     let cursor = Cursor::new(buf);
     let result = parse_gguf_from_cursor(cursor);
-    
+
     // Should fail with UnsupportedArrayElementType because Int8Array arrays aren't implemented yet
     match result {
         Err(GgufError::UnsupportedArrayElementType(13)) => {
             // Success! Got the expected error for recognized but unimplemented type
         }
         Ok(_) => panic!("Should have failed with UnsupportedArrayElementType"),
-        Err(e) => panic!(
-            "Expected UnsupportedArrayElementType(13), got {:?}",
-            e
-        ),
+        Err(e) => panic!("Expected UnsupportedArrayElementType(13), got {:?}", e),
     }
 }
 
@@ -501,7 +495,10 @@ fn test_invalid_utf8_tensor_name() {
 
     let cursor = Cursor::new(buf);
     let result = parse_gguf_from_cursor(cursor);
-    assert!(result.is_err(), "Should reject invalid UTF-8 in tensor name");
+    assert!(
+        result.is_err(),
+        "Should reject invalid UTF-8 in tensor name"
+    );
 }
 
 /// Test: Unknown value type in KV pair
@@ -638,7 +635,10 @@ fn test_huge_shape_dimensions() {
     let result = parse_gguf_from_cursor(cursor);
     // The parser should handle this gracefully — either reject or store safely.
     // element_count() uses checked math so it won't overflow at access time.
-    assert!(result.is_ok(), "Huge shape dims should parse (overflow checked at access)");
+    assert!(
+        result.is_ok(),
+        "Huge shape dims should parse (overflow checked at access)"
+    );
 }
 
 /// Test: Multiple tensors with various dtypes round-trip correctly

@@ -40,8 +40,8 @@ mod mutability;
 mod ownership;
 mod projection;
 
-pub use complexity::{analyze_complexity, ComplexityAnnotation, ComplexityMetrics};
-pub use errors::{analyze_errors, ErrorAnnotation, ErrorHandling};
-pub use mutability::{analyze_mutability, MutKind, MutabilityAnnotation};
-pub use ownership::{analyze_ownership, OwnershipAnnotation, OwnershipMode};
-pub use projection::{annotate_all, project_annotations, SemanticAnnotations, SemanticTag};
+pub use complexity::{ComplexityAnnotation, ComplexityMetrics, analyze_complexity};
+pub use errors::{ErrorAnnotation, ErrorHandling, analyze_errors};
+pub use mutability::{MutKind, MutabilityAnnotation, analyze_mutability};
+pub use ownership::{OwnershipAnnotation, OwnershipMode, analyze_ownership};
+pub use projection::{SemanticAnnotations, SemanticTag, annotate_all, project_annotations};

@@ -1,4 +1,4 @@
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use pesti_gguf::parse_gguf;
 use std::path::Path;
 
@@ -15,7 +15,7 @@ fn bench_pesti_gguf_05b(c: &mut Criterion) {
 fn bench_pesti_gguf_kv_extraction(c: &mut Criterion) {
     c.bench_function("pesti_gguf_extract_kv_pairs", |b| {
         let header = parse_gguf(Path::new(MODEL_PATH_05B)).expect("Failed to parse");
-        
+
         b.iter(|| {
             // Extract just KV pair keys (common use case)
             let keys: Vec<&str> = header.kv_pairs.iter().map(|p| p.key.as_str()).collect();
@@ -27,7 +27,7 @@ fn bench_pesti_gguf_kv_extraction(c: &mut Criterion) {
 fn bench_pesti_gguf_tensor_shapes(c: &mut Criterion) {
     c.bench_function("pesti_gguf_extract_tensor_shapes", |b| {
         let header = parse_gguf(Path::new(MODEL_PATH_05B)).expect("Failed to parse");
-        
+
         b.iter(|| {
             // Extract tensor shapes (common use case for inference servers)
             let shapes: Vec<Vec<u64>> = header.tensors.iter().map(|t| t.shape.clone()).collect();
@@ -39,7 +39,7 @@ fn bench_pesti_gguf_tensor_shapes(c: &mut Criterion) {
 fn bench_pesti_gguf_dtype_detection(c: &mut Criterion) {
     c.bench_function("pesti_gguf_detect_dtypes", |b| {
         let header = parse_gguf(Path::new(MODEL_PATH_05B)).expect("Failed to parse");
-        
+
         b.iter(|| {
             // Count dtypes (common use case for quantization analysis)
             let dtype_counts: std::collections::HashMap<_, usize> = header

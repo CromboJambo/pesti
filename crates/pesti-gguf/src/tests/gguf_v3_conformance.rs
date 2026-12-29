@@ -3,7 +3,7 @@
 //! These tests validate the parser against the actual wire format of real GGUF files,
 //! based on analysis of llama.cpp's implementation and hex dump inspection.
 
-use crate::{parse_gguf, GgufKvValue};
+use crate::{GgufKvValue, parse_gguf};
 
 /// Test parsing a known GGUF v3 file and validates specific KV pairs
 #[test]
@@ -49,7 +49,9 @@ fn test_qwen2_5_0_5b_conformance() {
             GgufKvValue::String(_s) => {
                 // Validate key format (should be printable ASCII with dots)
                 assert!(
-                    kv.key.chars().all(|c| c.is_ascii() && (c.is_alphanumeric() || c == '.' || c == '_')),
+                    kv.key
+                        .chars()
+                        .all(|c| c.is_ascii() && (c.is_alphanumeric() || c == '.' || c == '_')),
                     "Invalid characters in key: {}",
                     kv.key
                 );

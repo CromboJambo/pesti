@@ -22,7 +22,8 @@ fn collect_functions(span: &pesti_structural_tokenizer::Span, docs: &mut Vec<Str
         match item {
             pesti_structural_tokenizer::SpanItem::Token(tok) => {
                 // Look for function declarations
-                if matches!(&tok.kind, pesti_structural_tokenizer::TokenKind::Keyword(k) if k == "fn") {
+                if matches!(&tok.kind, pesti_structural_tokenizer::TokenKind::Keyword(k) if k == "fn")
+                {
                     // Collect until we hit the opening brace
                     let mut sig = String::new();
                     collect_signature(span, &mut sig);

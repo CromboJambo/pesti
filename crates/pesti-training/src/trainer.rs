@@ -92,18 +92,12 @@ pub fn validate_dataset(dataset_path: &Path) -> Result<usize> {
     let loader = DatasetLoader::new(tokenizer, 512);
     let samples = loader.load_jsonl(dataset_path)?;
 
-    info!(
-        "Dataset validation complete: {} samples",
-        samples.len()
-    );
+    info!("Dataset validation complete: {} samples", samples.len());
 
     // Report average sequence length
     if !samples.is_empty() {
-        let avg_len: usize = samples
-            .iter()
-            .map(|s| s.input_ids.len())
-            .sum::<usize>()
-            / samples.len();
+        let avg_len: usize =
+            samples.iter().map(|s| s.input_ids.len()).sum::<usize>() / samples.len();
         info!("Average sequence length: {} tokens", avg_len);
     }
 

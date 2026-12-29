@@ -339,11 +339,21 @@ impl Linear {
                     for (r, acc) in acc_rows.iter_mut().enumerate() {
                         *acc = if is_q6k {
                             crate::gguf_weight_loader::gemv_q6k_row(
-                                raw_bytes, k, o0 + r, &nx, &act_scales, &aux,
+                                raw_bytes,
+                                k,
+                                o0 + r,
+                                &nx,
+                                &act_scales,
+                                &aux,
                             )
                         } else {
                             crate::gguf_weight_loader::gemv_q4k_row(
-                                raw_bytes, k, o0 + r, &nx, &act_scales, &aux,
+                                raw_bytes,
+                                k,
+                                o0 + r,
+                                &nx,
+                                &act_scales,
+                                &aux,
                             )
                         };
                     }

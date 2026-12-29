@@ -11,10 +11,13 @@ fn test_config() {
     assert!(config.verbose);
 }
 "#;
-    
+
     let (tokens, errors) = tokenize_rust(source);
     println!("Tokens: {}, Errors: {}", tokens.len(), errors.len());
     for (i, t) in tokens.iter().enumerate() {
-        println!("{:3}: {:?} '{}' [{}..{}]", i, t.kind, t.text, t.span.start, t.span.end);
+        println!(
+            "{:3}: {:?} '{}' [{}..{}]",
+            i, t.kind, t.text, t.span.start, t.span.end
+        );
     }
 }

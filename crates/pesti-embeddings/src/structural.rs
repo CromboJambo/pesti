@@ -421,7 +421,10 @@ mod tests {
     fn test_extract_features_python_simple() {
         let grammar_path = workspace_grammar_path("python.peg");
         if !Path::new(&grammar_path).exists() {
-            eprintln!("Python grammar file not found at {}, skipping", grammar_path);
+            eprintln!(
+                "Python grammar file not found at {}, skipping",
+                grammar_path
+            );
             return;
         }
 
@@ -463,7 +466,10 @@ class Point:
     fn test_extract_features_python_real_file() {
         let grammar_path = workspace_grammar_path("python.peg");
         if !Path::new(&grammar_path).exists() {
-            eprintln!("Python grammar file not found at {}, skipping", grammar_path);
+            eprintln!(
+                "Python grammar file not found at {}, skipping",
+                grammar_path
+            );
             return;
         }
 
@@ -532,7 +538,10 @@ class Point:
     fn test_structural_similarity_validation() {
         let grammar_path = workspace_grammar_path("python.peg");
         if !Path::new(&grammar_path).exists() {
-            eprintln!("Python grammar file not found at {}, skipping", grammar_path);
+            eprintln!(
+                "Python grammar file not found at {}, skipping",
+                grammar_path
+            );
             return;
         }
 
@@ -575,8 +584,14 @@ class Point:
         let roles_a: Vec<&str> = features_a.iter().map(|f| f.role.as_str()).collect();
         let roles_b: Vec<&str> = features_b.iter().map(|f| f.role.as_str()).collect();
 
-        assert!(roles_a.contains(&"definition"), "func_a missing 'definition' role");
-        assert!(roles_b.contains(&"definition"), "func_b missing 'definition' role");
+        assert!(
+            roles_a.contains(&"definition"),
+            "func_a missing 'definition' role"
+        );
+        assert!(
+            roles_b.contains(&"definition"),
+            "func_b missing 'definition' role"
+        );
 
         // Feature counts should be in the same ballpark for similar structures
         let count_ratio = features_a.len() as f32 / features_b.len().max(1) as f32;

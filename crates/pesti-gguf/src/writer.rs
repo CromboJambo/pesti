@@ -51,13 +51,18 @@ mod le_bytes {
     }
 }
 
-use le_bytes::{write_f32_le, write_f64_le, write_i16_le, write_i32_le, write_i64_le, write_i8, write_u16_le, write_u32_le, write_u64_le, write_u8};
+use le_bytes::{
+    write_f32_le, write_f64_le, write_i8, write_i16_le, write_i32_le, write_i64_le, write_u8,
+    write_u16_le, write_u32_le, write_u64_le,
+};
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, Write};
 use std::path::Path;
 
 use crate::error::GgufError;
-use crate::types::{GgufKvPair, GgufKvValue, GgufTensorInfo, GgufValueType, GgufWireFormat, IntWidth};
+use crate::types::{
+    GgufKvPair, GgufKvValue, GgufTensorInfo, GgufValueType, GgufWireFormat, IntWidth,
+};
 
 /// GGUF file writer for serializing parsed models back to disk.
 ///
@@ -152,8 +157,16 @@ impl GgufWriter {
         write_u32_le(&mut writer, self.version)?;
 
         // 3. Write tensor count and KV count (format-dependent widths)
-        Self::write_int(&mut writer, self.tensors.len() as u64, format.header_count_width)?;
-        Self::write_int(&mut writer, self.kv_pairs.len() as u64, format.header_count_width)?;
+        Self::write_int(
+            &mut writer,
+            self.tensors.len() as u64,
+            format.header_count_width,
+        )?;
+        Self::write_int(
+            &mut writer,
+            self.kv_pairs.len() as u64,
+            format.header_count_width,
+        )?;
 
         // Calculate header sizes
         let kv_section_size = self.calculate_kv_section_size();
@@ -240,7 +253,10 @@ impl GgufWriter {
     /// Calculate the byte size of the tensor metadata section.
     fn calculate_tensor_section_size(&self) -> u64 {
         let format = self.wire_format();
-        self.tensors.iter().map(|t| t.raw_byte_size_for_format(&format) as u64).sum()
+        self.tensors
+            .iter()
+            .map(|t| t.raw_byte_size_for_format(&format) as u64)
+            .sum()
     }
 
     /// Align a position up to the next alignment boundary.
@@ -771,7 +787,7 @@ mod tests {
         // Add tensor data (simulated quantized data - just zeros for round-trip test)
         // Use the actual stored_size() method to get correct sizes
         let tensor_names: Vec<String> = writer.tensors.iter().map(|t| t.name.clone()).collect();
-        
+
         for name in &tensor_names {
             if let Some(tensor) = writer.tensors.iter().find(|t| t.name == *name) {
                 let data_size = tensor.stored_size()? as usize;
@@ -784,7 +800,9 @@ mod tests {
         let temp_dir = std::env::temp_dir();
         let output_path = temp_dir.join("test_round_trip_full.gguf");
 
-        writer.write(&output_path).expect("Failed to write full model GGUF");
+        writer
+            .write(&output_path)
+            .expect("Failed to write full model GGUF");
 
         // Read back and verify
         let header = parse_gguf(&output_path).expect("Failed to parse written GGUF");

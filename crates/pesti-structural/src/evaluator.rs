@@ -231,7 +231,10 @@ impl<'a> PegEvaluator<'a> {
     /// Find the item rule name from a Module-like start rule.
     /// Looks for a repeat of a nonterminal in the start rule's production.
     fn find_item_rule(&self, start_name: &str) -> Option<String> {
-        let start_expr = self.grammar.productions.get(&Nonterminal(start_name.to_string()))?;
+        let start_expr = self
+            .grammar
+            .productions
+            .get(&Nonterminal(start_name.to_string()))?;
         // Module = { item: Item* } — look for a Capture containing a Repeat of a Nonterminal
         if let Expr::Capture(_, inner) = start_expr {
             if let Expr::Repeat(nt_ref) = inner.as_ref() {
@@ -251,7 +254,16 @@ impl<'a> PegEvaluator<'a> {
         let text = &self.tokens[pos].text;
         matches!(
             text.as_str(),
-            "fn" | "struct" | "enum" | "impl" | "use" | "mod" | "type" | "const" | "static" | "trait" | "pub"
+            "fn" | "struct"
+                | "enum"
+                | "impl"
+                | "use"
+                | "mod"
+                | "type"
+                | "const"
+                | "static"
+                | "trait"
+                | "pub"
         )
     }
 

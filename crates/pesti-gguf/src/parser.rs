@@ -80,14 +80,17 @@ mod le_bytes {
 }
 
 use le_bytes::{
-    read_f32_le, read_f64_le, read_i16_le, read_i32_le, read_i64_le, read_i8, read_u16_le,
-    read_u32_le, read_u64_le, read_u8,
+    read_f32_le, read_f64_le, read_i8, read_i16_le, read_i32_le, read_i64_le, read_u8, read_u16_le,
+    read_u32_le, read_u64_le,
 };
 use std::io::{Read, Seek};
 use std::path::Path;
 
 use crate::error::GgufError;
-use crate::types::{GgufHeader, GgufKvPair, GgufKvValue, GgufTensorInfo, GgufValueType, GgufVersion, GgufWireFormat, IntWidth};
+use crate::types::{
+    GgufHeader, GgufKvPair, GgufKvValue, GgufTensorInfo, GgufValueType, GgufVersion,
+    GgufWireFormat, IntWidth,
+};
 
 const GGUF_MAGIC: &[u8; 4] = b"GGUF";
 // const GGUF_VERSION_1/2/3 removed - use GgufVersion enum instead
@@ -110,14 +113,15 @@ fn read_length<R: Read>(reader: &mut R, width: IntWidth) -> Result<usize, GgufEr
     val.try_into().map_err(|_| {
         GgufError::InvalidMetadata(format!(
             "length {} exceeds maximum usize ({})",
-            val, usize::MAX
+            val,
+            usize::MAX
         ))
     })
 }
 
 pub fn parse_gguf(path: &Path) -> Result<GgufHeader, GgufError> {
     use std::io::BufReader;
-    
+
     let file = std::fs::File::open(path)
         .map_err(|e| GgufError::Io(format!("open {}: {}", path.display(), e)))?;
     let mut reader = BufReader::new(file);
@@ -128,7 +132,7 @@ pub fn parse_gguf_reader<R: Read + Seek>(reader: &mut R) -> Result<GgufHeader, G
     // Check magic number - GGUF files are always little-endian
     let mut magic_bytes = [0u8; 4];
     reader.read_exact(&mut magic_bytes)?;
-    
+
     if &magic_bytes != GGUF_MAGIC {
         return Err(GgufError::InvalidMagic(
             String::from_utf8_lossy(&magic_bytes).to_string(),
@@ -150,7 +154,10 @@ pub fn parse_gguf_reader<R: Read + Seek>(reader: &mut R) -> Result<GgufHeader, G
     parse_gguf_v2_v3(reader, version, &format)
 }
 
-fn parse_gguf_v1<R: Read + Seek>(reader: &mut R, format: &GgufWireFormat) -> Result<GgufHeader, GgufError> {
+fn parse_gguf_v1<R: Read + Seek>(
+    reader: &mut R,
+    format: &GgufWireFormat,
+) -> Result<GgufHeader, GgufError> {
     let _tensor_count = read_u32_le(reader)?;
     let kv_count = read_int(reader, format.header_count_width)? as usize;
     validate_count(kv_count, "KV pair")?;
@@ -163,7 +170,11 @@ fn parse_gguf_v1<R: Read + Seek>(reader: &mut R, format: &GgufWireFormat) -> Res
     build_header(1, kv_pairs, vec![], reader, format)
 }
 
-fn parse_gguf_v2_v3<R: Read + Seek>(reader: &mut R, version: u32, format: &GgufWireFormat) -> Result<GgufHeader, GgufError> {
+fn parse_gguf_v2_v3<R: Read + Seek>(
+    reader: &mut R,
+    version: u32,
+    format: &GgufWireFormat,
+) -> Result<GgufHeader, GgufError> {
     let tensor_count = read_int(reader, format.header_count_width)? as usize;
     let kv_count = read_int(reader, format.header_count_width)? as usize;
     validate_count(kv_count, "KV pair")?;
@@ -185,7 +196,8 @@ fn parse_gguf_v2_v3<R: Read + Seek>(reader: &mut R, version: u32, format: &GgufW
 fn validate_count(count: usize, name: &str) -> Result<(), GgufError> {
     if count > GGUF_MAX_COUNT {
         return Err(GgufError::InvalidMetadata(format!(
-            "{} count {} exceeds maximum {}", name, count, GGUF_MAX_COUNT
+            "{} count {} exceeds maximum {}",
+            name, count, GGUF_MAX_COUNT
         )));
     }
     Ok(())
@@ -199,12 +211,8 @@ fn build_header<R: Read + Seek>(
     format: &GgufWireFormat,
 ) -> Result<GgufHeader, GgufError> {
     let alignment = read_alignment_from_kv(&kv_pairs)?;
-    let data_section_start = compute_data_section_start(
-        format,
-        &kv_pairs,
-        &tensors,
-        Some(alignment),
-    );
+    let data_section_start =
+        compute_data_section_start(format, &kv_pairs, &tensors, Some(alignment));
 
     Ok(GgufHeader {
         version,
@@ -268,7 +276,7 @@ fn read_tensor_info<R: Read + Seek>(
     // Clamp to 8 dimensions (llama.cpp limit) to prevent DoS via massive allocations
     if n_dims > 8 {
         return Err(GgufError::InvalidTensor(
-            "Too many tensor dimensions (max 8)".into()
+            "Too many tensor dimensions (max 8)".into(),
         ));
     }
     let shape = (0..n_dims)
@@ -277,10 +285,18 @@ fn read_tensor_info<R: Read + Seek>(
     let dtype = read_u32_le(reader)?;
     let offset = read_u64_le(reader)?;
 
-    Ok(GgufTensorInfo { name, shape, offset, dtype })
+    Ok(GgufTensorInfo {
+        name,
+        shape,
+        offset,
+        dtype,
+    })
 }
 /// Read a single scalar KV value (shared across all GGUF versions).
-fn read_kv_scalar<R: Read>(reader: &mut R, value_type: GgufValueType) -> Result<GgufKvValue, GgufError> {
+fn read_kv_scalar<R: Read>(
+    reader: &mut R,
+    value_type: GgufValueType,
+) -> Result<GgufKvValue, GgufError> {
     match value_type {
         GgufValueType::Int8 => Ok(GgufKvValue::Int8(read_i8(reader)?)),
         GgufValueType::Uint16 => Ok(GgufKvValue::Uint16(read_u16_le(reader)?)),
@@ -362,7 +378,12 @@ fn read_kv_value_generic<R: Read + Seek>(
             validate_count(elem_count, "array element")?;
             let mut elements = Vec::with_capacity(elem_count);
             for _ in 0..elem_count {
-                elements.push(read_kv_array_element(reader, elem_type, elem_type_raw, string_width)?);
+                elements.push(read_kv_array_element(
+                    reader,
+                    elem_type,
+                    elem_type_raw,
+                    string_width,
+                )?);
             }
             Ok(GgufKvValue::Array(elements))
         }
@@ -380,7 +401,7 @@ fn read_alignment_from_kv(kv_pairs: &[GgufKvPair]) -> Result<u64, GgufError> {
     if alignment == 0 {
         return Err(GgufError::AlignmentOutOfRange(0));
     }
-    
+
     // Check power of two: (n & (n-1)) == 0 for powers of two
     if (alignment & (alignment - 1)) != 0 {
         return Err(GgufError::AlignmentOutOfRange(alignment as u32));
@@ -423,17 +444,23 @@ pub fn compute_data_section_start(
 ) -> u64 {
     // Header base: magic (4) + version (4) + tensor_count + kv_count (format-dependent widths)
     let mut header_base: u64 = 4 + 4;
-    
+
     // Add count fields based on format
     match format.header_count_width {
-        IntWidth::U32 => header_base += 8, // 2 x u32 counts
+        IntWidth::U32 => header_base += 8,  // 2 x u32 counts
         IntWidth::U64 => header_base += 16, // 2 x u64 counts
     }
 
     // Use format-aware byte size calculation for KV pairs and tensors
-    let kv_size: u64 = kv_pairs.iter().map(|p| p.raw_byte_size_for_format(format) as u64).sum();
-    let tensor_size: u64 = tensors.iter().map(|t| t.raw_byte_size_for_format(format) as u64).sum();
-    
+    let kv_size: u64 = kv_pairs
+        .iter()
+        .map(|p| p.raw_byte_size_for_format(format) as u64)
+        .sum();
+    let tensor_size: u64 = tensors
+        .iter()
+        .map(|t| t.raw_byte_size_for_format(format) as u64)
+        .sum();
+
     let mut data_section = header_base
         .checked_add(kv_size)
         .and_then(|v| v.checked_add(tensor_size))
@@ -533,10 +560,7 @@ mod tests_real_file {
         assert_eq!(header.version, 3);
 
         // Should have KV pairs
-        assert!(
-            header.kv_pairs.len() > 0,
-            "Should have KV pairs"
-        );
+        assert!(header.kv_pairs.len() > 0, "Should have KV pairs");
         eprintln!("KV pair count: {}", header.kv_pairs.len());
 
         // Check a specific key exists
@@ -566,20 +590,23 @@ mod tests_real_file {
     fn test_bfloat16_bit_reinterpretation() {
         // Test that BF16 values are correctly reinterpreted as bit patterns, not numeric conversions
         // 0x3F80 in BF16 represents 1.0 (not 16256.0 which would be from numeric conversion)
-        
+
         let bf16_bits: u16 = 0x3F80;
         // The correct interpretation: shift bits to high position and reinterpret as f32
         let expected_value = f32::from_bits((bf16_bits as u32) << 16);
-        
+
         assert_eq!(expected_value, 1.0, "BF16 0x3F80 should represent 1.0");
-        
+
         // Test zero value: 0x0000 represents 0.0 in BF16
         let bf16_zero: u16 = 0x0000;
         let zero_value = f32::from_bits((bf16_zero as u32) << 16);
         assert_eq!(zero_value, 0.0, "BF16 0x0000 should represent 0.0");
-        
+
         // Test that numeric conversion would give wrong result for 0x3F80
         let wrong_conversion = bf16_bits as f32;
-        assert_eq!(wrong_conversion, 16256.0, "Numeric conversion of 0x3F80 gives 16256.0 (WRONG)");
+        assert_eq!(
+            wrong_conversion, 16256.0,
+            "Numeric conversion of 0x3F80 gives 16256.0 (WRONG)"
+        );
     }
 }

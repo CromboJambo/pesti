@@ -1,5 +1,5 @@
 //! Mutability annotation layer.
-//! 
+//!
 //! Tracks mutability state through the AST: let vs let mut, &self vs &mut self,
 //! and mutation sites.
 
@@ -8,10 +8,10 @@ use std::collections::HashMap;
 /// Kind of mutability annotation
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MutKind {
-    Binding,      // let/let mut variable declaration
-    Reference,    // & or &mut reference
-    MethodSelf,   // &self vs &mut self receiver
-    FieldAccess,  // mutation through field access
+    Binding,     // let/let mut variable declaration
+    Reference,   // & or &mut reference
+    MethodSelf,  // &self vs &mut self receiver
+    FieldAccess, // mutation through field access
 }
 
 /// Annotation for mutability at a node
@@ -27,7 +27,7 @@ pub struct MutabilityAnnotation {
 pub struct MutabilityAnalyzer {
     /// Current scope's mutable bindings: name -> is_mutable
     scopes: Vec<HashMap<String, bool>>,
-    
+
     pub annotations: HashMap<usize, MutabilityAnnotation>,
 }
 
@@ -54,21 +54,27 @@ impl MutabilityAnalyzer {
     fn bind(&mut self, name: &str, mutable: bool, node_id: usize, kind: MutKind) {
         let scope = self.scopes.last_mut().unwrap();
         scope.insert(name.to_string(), mutable);
-        
-        self.annotations.insert(node_id, MutabilityAnnotation {
-            mutable,
-            kind,
-            confidence: 2,  // proven from syntax
-        });
+
+        self.annotations.insert(
+            node_id,
+            MutabilityAnnotation {
+                mutable,
+                kind,
+                confidence: 2, // proven from syntax
+            },
+        );
     }
 
     /// Analyze function parameters for mutability
     fn analyze_params(&mut self, params: &[&str]) {
         for (i, param) in params.iter().enumerate() {
             let mutable = param.starts_with("&mut ");
-            
+
             // Bind with reference mutability kind
-            let name = param.trim_start_matches('&').trim_start_matches(' ').trim_end();
+            let name = param
+                .trim_start_matches('&')
+                .trim_start_matches(' ')
+                .trim_end();
             self.bind(name, mutable, i, MutKind::Reference);
         }
     }
@@ -76,30 +82,36 @@ impl MutabilityAnalyzer {
     /// Analyze method receiver (&self vs &mut self)
     fn analyze_method(&mut self, func: &str, node_id: usize) {
         if func.contains("&mut self") {
-            self.annotations.insert(node_id, MutabilityAnnotation {
-                mutable: true,
-                kind: MutKind::MethodSelf,
-                confidence: 2,
-            });
+            self.annotations.insert(
+                node_id,
+                MutabilityAnnotation {
+                    mutable: true,
+                    kind: MutKind::MethodSelf,
+                    confidence: 2,
+                },
+            );
         } else if func.contains("&self") {
-            self.annotations.insert(node_id, MutabilityAnnotation {
-                mutable: false,
-                kind: MutKind::MethodSelf,
-                confidence: 2,
-            });
+            self.annotations.insert(
+                node_id,
+                MutabilityAnnotation {
+                    mutable: false,
+                    kind: MutKind::MethodSelf,
+                    confidence: 2,
+                },
+            );
         }
     }
 
     /// Main analysis entry for a function
     pub fn analyze_function(&mut self, func_sig: &str, body: &str) {
         // Extract params from signature (simplified)
-        let params: Vec<&str> = vec![];  // Would parse real params here
-        
+        let params: Vec<&str> = vec![]; // Would parse real params here
+
         self.analyze_params(&params);
         self.analyze_method(func_sig, 0);
-        
+
         self.enter_scope();
-        
+
         // Analyze body for let bindings and mutations
         for (i, line) in body.lines().enumerate() {
             if line.trim_start().starts_with("let mut ") {
@@ -117,7 +129,7 @@ impl MutabilityAnalyzer {
                 }
             }
         }
-        
+
         self.exit_scope();
     }
 }
@@ -125,9 +137,9 @@ impl MutabilityAnalyzer {
 /// Analyze mutability across an entire program
 pub fn analyze_mutability(source: &str) -> HashMap<usize, MutabilityAnnotation> {
     let mut analyzer = MutabilityAnalyzer::new();
-    
+
     // Simplified: analyze whole source as one function
     analyzer.analyze_function("", source);
-    
+
     analyzer.annotations
 }

@@ -157,7 +157,9 @@ impl ExpertCache {
         ));
 
         let doorbell = if config.enable_doorbell {
-            Some(Arc::new(DoorbellProtocol::new(config.doorbell_config.clone())))
+            Some(Arc::new(DoorbellProtocol::new(
+                config.doorbell_config.clone(),
+            )))
         } else {
             None
         };
@@ -226,8 +228,7 @@ impl ExpertCache {
             )))
         })?;
 
-        arena.allocate(name, size)
-            .map_err(ExpertCacheError::Pinned)
+        arena.allocate(name, size).map_err(ExpertCacheError::Pinned)
     }
 
     /// Compute an expert's output using the appropriate tier.
@@ -307,12 +308,12 @@ impl ExpertCache {
         activations: &PinnedBuffer,
         output: &mut [u8],
     ) -> Result<ExpertResult, ExpertCacheError> {
-        let source = self
-            .sources
-            .get(source_name)
-            .ok_or_else(|| ExpertCacheError::NoSourceForTier {
-                tier: source_name.to_string(),
-            })?;
+        let source =
+            self.sources
+                .get(source_name)
+                .ok_or_else(|| ExpertCacheError::NoSourceForTier {
+                    tier: source_name.to_string(),
+                })?;
 
         Ok(source.compute_expert(layer, expert_id, activations, output)?)
     }
@@ -336,12 +337,12 @@ impl ExpertCache {
         layer: usize,
         expert_id: usize,
     ) -> Result<PrefetchHandle, ExpertCacheError> {
-        let source = self
-            .sources
-            .get(source_name)
-            .ok_or_else(|| ExpertCacheError::NoSourceForTier {
-                tier: source_name.to_string(),
-            })?;
+        let source =
+            self.sources
+                .get(source_name)
+                .ok_or_else(|| ExpertCacheError::NoSourceForTier {
+                    tier: source_name.to_string(),
+                })?;
 
         let handle = source.prefetch(layer, expert_id)?;
 
@@ -458,7 +459,9 @@ mod tests {
         let mut output = vec![0u8; 128];
 
         // Compute expert 0 in layer 0.
-        let result = cache.compute_expert(0, 0, &activations, &mut output).unwrap();
+        let result = cache
+            .compute_expert(0, 0, &activations, &mut output)
+            .unwrap();
         assert_eq!(result.token_count, 1);
         assert_eq!(result.hidden_dim, 64);
     }
@@ -487,7 +490,9 @@ mod tests {
         let mut output = vec![0u8; 128];
 
         for _ in 0..5 {
-            cache.compute_expert(0, 0, &activations, &mut output).unwrap();
+            cache
+                .compute_expert(0, 0, &activations, &mut output)
+                .unwrap();
         }
 
         let stats = cache.stats();
@@ -500,7 +505,10 @@ mod tests {
         let cache = ExpertCache::new(config.clone()).unwrap();
 
         let result = cache.allocate_activation_buffer(99, 1);
-        assert!(matches!(result, Err(ExpertCacheError::LayerOutOfRange { .. })));
+        assert!(matches!(
+            result,
+            Err(ExpertCacheError::LayerOutOfRange { .. })
+        ));
     }
 
     #[test]
@@ -513,6 +521,9 @@ mod tests {
 
         // No sources registered → should fail.
         let result = cache.compute_expert(0, 0, &activations, &mut output);
-        assert!(matches!(result, Err(ExpertCacheError::NoSourceForTier { .. })));
+        assert!(matches!(
+            result,
+            Err(ExpertCacheError::NoSourceForTier { .. })
+        ));
     }
 }

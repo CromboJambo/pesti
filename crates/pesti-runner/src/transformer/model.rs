@@ -948,7 +948,10 @@ impl LlamaModel {
                     let embed_dim = config.embed_dim;
                     let vocab = tensor_data.len() / 4 / embed_dim.max(1);
                     Some(Linear::from_f32_weight_with_shape(
-                        tensor_data, None, embed_dim, vocab,
+                        tensor_data,
+                        None,
+                        embed_dim,
+                        vocab,
                     ))
                 } else {
                     Some(Linear::from_f32_weight(tensor_data, None))
@@ -2454,27 +2457,29 @@ impl LlamaModel {
 
         // Use explicit Qwen2/Qwen3/Qwen35 dimensions from config to avoid
         // shape-metadata inconsistencies in GGUF K-family quantizations.
-        let (w1_in, w1_out, w2_in, w2_out, w3_in, w3_out) =
-            if matches!(config.arch, ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35) {
-                let hidden = config.embed_dim;
-                let intermediate = config.intermediate_dim;
-                (
-                    hidden,
-                    intermediate,
-                    intermediate,
-                    hidden,
-                    hidden,
-                    intermediate,
-                )
-            } else {
-                let w1_name = format!("{prefix}feed_forward.w1.weight");
-                let w2_name = format!("{prefix}feed_forward.w2.weight");
-                let w3_name = format!("{prefix}feed_forward.w3.weight");
-                let (w1_in, w1_out) = weights.tensor_shape(&w1_name);
-                let (w2_in, w2_out) = weights.tensor_shape(&w2_name);
-                let (w3_in, w3_out) = weights.tensor_shape(&w3_name);
-                (w1_in, w1_out, w2_in, w2_out, w3_in, w3_out)
-            };
+        let (w1_in, w1_out, w2_in, w2_out, w3_in, w3_out) = if matches!(
+            config.arch,
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35
+        ) {
+            let hidden = config.embed_dim;
+            let intermediate = config.intermediate_dim;
+            (
+                hidden,
+                intermediate,
+                intermediate,
+                hidden,
+                hidden,
+                intermediate,
+            )
+        } else {
+            let w1_name = format!("{prefix}feed_forward.w1.weight");
+            let w2_name = format!("{prefix}feed_forward.w2.weight");
+            let w3_name = format!("{prefix}feed_forward.w3.weight");
+            let (w1_in, w1_out) = weights.tensor_shape(&w1_name);
+            let (w2_in, w2_out) = weights.tensor_shape(&w2_name);
+            let (w3_in, w3_out) = weights.tensor_shape(&w3_name);
+            (w1_in, w1_out, w2_in, w2_out, w3_in, w3_out)
+        };
         eprintln!("DEBUG Llama: ffn_gate - in={}, out={}", w1_in, w1_out);
         let w1 = Linear::from_f32_weight_with_dims(w1_data, None, w1_in, w1_out);
 
@@ -2842,27 +2847,29 @@ impl LlamaModel {
 
         // Use explicit Qwen2/Qwen3/Qwen35 dimensions from config to avoid
         // shape-metadata inconsistencies in GGUF K-family quantizations.
-        let (w1_in, w1_out, w2_in, w2_out, w3_in, w3_out) =
-            if matches!(config.arch, ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35) {
-                let hidden = config.embed_dim;
-                let intermediate = config.intermediate_dim;
-                (
-                    hidden,
-                    intermediate,
-                    intermediate,
-                    hidden,
-                    hidden,
-                    intermediate,
-                )
-            } else {
-                let w1_name = format!("{prefix}feed_forward.w1.weight");
-                let w2_name = format!("{prefix}feed_forward.w2.weight");
-                let w3_name = format!("{prefix}feed_forward.w3.weight");
-                let (w1_in, w1_out) = weights.tensor_shape(&w1_name);
-                let (w2_in, w2_out) = weights.tensor_shape(&w2_name);
-                let (w3_in, w3_out) = weights.tensor_shape(&w3_name);
-                (w1_in, w1_out, w2_in, w2_out, w3_in, w3_out)
-            };
+        let (w1_in, w1_out, w2_in, w2_out, w3_in, w3_out) = if matches!(
+            config.arch,
+            ModelArch::Qwen2 | ModelArch::Qwen3 | ModelArch::Qwen35
+        ) {
+            let hidden = config.embed_dim;
+            let intermediate = config.intermediate_dim;
+            (
+                hidden,
+                intermediate,
+                intermediate,
+                hidden,
+                hidden,
+                intermediate,
+            )
+        } else {
+            let w1_name = format!("{prefix}feed_forward.w1.weight");
+            let w2_name = format!("{prefix}feed_forward.w2.weight");
+            let w3_name = format!("{prefix}feed_forward.w3.weight");
+            let (w1_in, w1_out) = weights.tensor_shape(&w1_name);
+            let (w2_in, w2_out) = weights.tensor_shape(&w2_name);
+            let (w3_in, w3_out) = weights.tensor_shape(&w3_name);
+            (w1_in, w1_out, w2_in, w2_out, w3_in, w3_out)
+        };
 
         if layer_idx == 0 {
             eprintln!("DEBUG Llama: ffn_gate - in={}, out={}", w1_in, w1_out);

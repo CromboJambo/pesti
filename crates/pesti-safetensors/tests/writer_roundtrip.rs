@@ -76,5 +76,9 @@ fn writer_output_roundtrips_through_pesti_loader() {
     assert_eq!(t.data().len(), 16);
     // File size must equal 8 + N + data (no phantom padding bytes)
     let n = u64::from_le_bytes(bytes[0..8].try_into().unwrap()) as usize;
-    assert_eq!(bytes.len(), 8 + n + 16, "file layout: 8-byte len + header + data");
+    assert_eq!(
+        bytes.len(),
+        8 + n + 16,
+        "file layout: 8-byte len + header + data"
+    );
 }

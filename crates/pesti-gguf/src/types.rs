@@ -1,5 +1,5 @@
-use serde::{Deserialize, Serialize};
 use crate::error::GgufError;
+use serde::{Deserialize, Serialize};
 
 /// GGUF file format version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,18 +173,30 @@ impl GgufKvValue {
             Self::Uint8Array(arr) => 8 + arr.len(),
             Self::Array(arr) => {
                 let elem_size = match arr.first().map(|v| v.value_type()) {
-                    Some(GgufValueType::Uint8 | GgufValueType::Int8 | GgufValueType::Bool
-                    | GgufValueType::Int8Array | GgufValueType::Uint8Array) => 1,
-                    Some(GgufValueType::Uint16 | GgufValueType::Int16
-                    | GgufValueType::Float16) => 2,
-                    Some(GgufValueType::Uint32 | GgufValueType::Int32
-                    | GgufValueType::Float32) => 4,
+                    Some(
+                        GgufValueType::Uint8
+                        | GgufValueType::Int8
+                        | GgufValueType::Bool
+                        | GgufValueType::Int8Array
+                        | GgufValueType::Uint8Array,
+                    ) => 1,
+                    Some(GgufValueType::Uint16 | GgufValueType::Int16 | GgufValueType::Float16) => {
+                        2
+                    }
+                    Some(GgufValueType::Uint32 | GgufValueType::Int32 | GgufValueType::Float32) => {
+                        4
+                    }
                     Some(GgufValueType::Uint64 | GgufValueType::Int64) => 8,
                     Some(GgufValueType::String) => {
-                        return arr.iter().map(|v| match v {
-                            Self::String(s) => str_len_bytes + s.len(),
-                            _ => 0,
-                        }).sum::<usize>() + 4 + 8;
+                        return arr
+                            .iter()
+                            .map(|v| match v {
+                                Self::String(s) => str_len_bytes + s.len(),
+                                _ => 0,
+                            })
+                            .sum::<usize>()
+                            + 4
+                            + 8;
                     }
                     _ => 4,
                 };
@@ -359,15 +371,47 @@ impl GgufKvPair {
 }
 
 /// GGUF tensor data type.
-/// 
+///
 /// Note: Uses snake_case to match llama.cpp's ggml.h naming convention,
 /// even though Rust typically uses PascalCase for enum variants.
 #[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GgufDtype {
-    F32, F16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q8_1, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q8_K,
-    IQ2_XXS, IQ2_XS, IQ3_XXS, IQ1_S, IQ4_NL, IQ3_S, IQ2_S, IQ4_XS,
-    I8, I16, I32, I64, F64, IQ1_M, BF16, TQ1_0, TQ2_0, MXFP4, NVFP4, Q1_0, Q2_0,
+    F32,
+    F16,
+    Q4_0,
+    Q4_1,
+    Q5_0,
+    Q5_1,
+    Q8_0,
+    Q8_1,
+    Q2_K,
+    Q3_K,
+    Q4_K,
+    Q5_K,
+    Q6_K,
+    Q8_K,
+    IQ2_XXS,
+    IQ2_XS,
+    IQ3_XXS,
+    IQ1_S,
+    IQ4_NL,
+    IQ3_S,
+    IQ2_S,
+    IQ4_XS,
+    I8,
+    I16,
+    I32,
+    I64,
+    F64,
+    IQ1_M,
+    BF16,
+    TQ1_0,
+    TQ2_0,
+    MXFP4,
+    NVFP4,
+    Q1_0,
+    Q2_0,
     Unknown(u32),
 }
 
@@ -464,11 +508,33 @@ impl GgufDtype {
     pub const fn is_quantized(self) -> bool {
         matches!(
             self,
-            Self::Q4_0 | Self::Q4_1 | Self::Q5_0 | Self::Q5_1 | Self::Q8_0 | Self::Q8_1
-                | Self::Q2_K | Self::Q3_K | Self::Q4_K | Self::Q5_K | Self::Q6_K | Self::Q8_K
-                | Self::IQ2_XXS | Self::IQ2_XS | Self::IQ3_XXS | Self::IQ1_S | Self::IQ4_NL
-                | Self::IQ3_S | Self::IQ2_S | Self::IQ4_XS | Self::IQ1_M | Self::TQ1_0
-                | Self::TQ2_0 | Self::MXFP4 | Self::NVFP4 | Self::Q1_0 | Self::Q2_0
+            Self::Q4_0
+                | Self::Q4_1
+                | Self::Q5_0
+                | Self::Q5_1
+                | Self::Q8_0
+                | Self::Q8_1
+                | Self::Q2_K
+                | Self::Q3_K
+                | Self::Q4_K
+                | Self::Q5_K
+                | Self::Q6_K
+                | Self::Q8_K
+                | Self::IQ2_XXS
+                | Self::IQ2_XS
+                | Self::IQ3_XXS
+                | Self::IQ1_S
+                | Self::IQ4_NL
+                | Self::IQ3_S
+                | Self::IQ2_S
+                | Self::IQ4_XS
+                | Self::IQ1_M
+                | Self::TQ1_0
+                | Self::TQ2_0
+                | Self::MXFP4
+                | Self::NVFP4
+                | Self::Q1_0
+                | Self::Q2_0
         )
     }
 
@@ -480,15 +546,41 @@ impl GgufDtype {
     /// size and return `None`.
     pub const fn block_size(self) -> Option<usize> {
         match self {
-            Self::F32 | Self::F16 | Self::BF16 | Self::I8 | Self::I16 | Self::I32
-            | Self::I64 | Self::F64 => Some(1),
-            Self::Q4_0 | Self::Q4_1 | Self::Q5_0 | Self::Q5_1 | Self::Q8_0 | Self::Q8_1
-            | Self::IQ4_NL | Self::MXFP4 | Self::Q1_0 => Some(32),
+            Self::F32
+            | Self::F16
+            | Self::BF16
+            | Self::I8
+            | Self::I16
+            | Self::I32
+            | Self::I64
+            | Self::F64 => Some(1),
+            Self::Q4_0
+            | Self::Q4_1
+            | Self::Q5_0
+            | Self::Q5_1
+            | Self::Q8_0
+            | Self::Q8_1
+            | Self::IQ4_NL
+            | Self::MXFP4
+            | Self::Q1_0 => Some(32),
             Self::NVFP4 => Some(64),
             Self::Q2_0 => Some(64),
-            Self::Q2_K | Self::Q3_K | Self::Q4_K | Self::Q5_K | Self::Q6_K | Self::Q8_K
-            | Self::IQ2_XXS | Self::IQ2_XS | Self::IQ3_XXS | Self::IQ1_S | Self::IQ3_S
-            | Self::IQ2_S | Self::IQ4_XS | Self::IQ1_M | Self::TQ1_0 | Self::TQ2_0 => Some(256),
+            Self::Q2_K
+            | Self::Q3_K
+            | Self::Q4_K
+            | Self::Q5_K
+            | Self::Q6_K
+            | Self::Q8_K
+            | Self::IQ2_XXS
+            | Self::IQ2_XS
+            | Self::IQ3_XXS
+            | Self::IQ1_S
+            | Self::IQ3_S
+            | Self::IQ2_S
+            | Self::IQ4_XS
+            | Self::IQ1_M
+            | Self::TQ1_0
+            | Self::TQ2_0 => Some(256),
             Self::Unknown(_) => None,
         }
     }
@@ -611,7 +703,10 @@ impl GgufTensorInfo {
 
     /// Safe element count that returns None on overflow.
     pub fn element_count_checked(&self) -> Option<u64> {
-        self.shape.iter().copied().try_fold(1u64, |acc, d| acc.checked_mul(d))
+        self.shape
+            .iter()
+            .copied()
+            .try_fold(1u64, |acc, d| acc.checked_mul(d))
     }
 
     pub fn ndims(&self) -> u32 {
@@ -634,19 +729,23 @@ impl GgufTensorInfo {
                     "dtype {} ({}) has no known block size",
                     self.dtype,
                     dtype.name()
-                )))
+                )));
             }
         };
         if n % block_elems as u64 != 0 {
             return Err(GgufError::InvalidTensor(format!(
                 "tensor '{}' has {} elements, not a multiple of the {}-element block for dtype {} ({})",
-                self.name, n, block_elems, self.dtype, dtype.name()
+                self.name,
+                n,
+                block_elems,
+                self.dtype,
+                dtype.name()
             )));
         }
         let blocks = n / block_elems as u64;
-        blocks
-            .checked_mul(block_bytes as u64)
-            .ok_or_else(|| GgufError::InvalidTensor(format!("tensor '{}' stored size overflow", self.name)))
+        blocks.checked_mul(block_bytes as u64).ok_or_else(|| {
+            GgufError::InvalidTensor(format!("tensor '{}' stored size overflow", self.name))
+        })
     }
 
     /// Compute serialized byte size using the wire format to determine name length width.
@@ -671,23 +770,35 @@ pub struct GgufHeader {
     pub data_section_start: u64,
 }
 
-fn default_data_alignment() -> Option<u64> { Some(32) }
+fn default_data_alignment() -> Option<u64> {
+    Some(32)
+}
 
 impl GgufHeader {
     pub fn get_kv<T: From<GgufKvValue>>(&self, key: &str) -> Option<T> {
-        self.kv_pairs.iter().find(|p| p.key == key).map(|p| T::from(p.value.clone()))
+        self.kv_pairs
+            .iter()
+            .find(|p| p.key == key)
+            .map(|p| T::from(p.value.clone()))
     }
 
     pub fn get_kv_str(&self, key: &str) -> Option<&str> {
-        self.kv_pairs.iter().find(|p| p.key == key).and_then(|p| p.value.as_str())
+        self.kv_pairs
+            .iter()
+            .find(|p| p.key == key)
+            .and_then(|p| p.value.as_str())
     }
 
     pub fn get_kv_u32(&self, key: &str) -> Option<u32> {
-        self.kv_pairs.iter().find(|p| p.key == key).and_then(|p| p.value.as_u32())
+        self.kv_pairs
+            .iter()
+            .find(|p| p.key == key)
+            .and_then(|p| p.value.as_u32())
     }
 
     pub fn architecture(&self) -> Option<&str> {
-        self.get_kv_str("general.architecture").or_else(|| self.get_kv_str("arch"))
+        self.get_kv_str("general.architecture")
+            .or_else(|| self.get_kv_str("arch"))
     }
 
     pub fn context_length(&self) -> Option<u32> {
@@ -747,15 +858,18 @@ mod tests {
         // Removed ids (4, 5, 31, 32, 33, 36, 37, 38) resolve to Unknown and are
         // not expected to round-trip to a named variant.
         for v in [
-            0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-            24, 25, 26, 27, 28, 29, 30, 34, 35, 39, 40, 41, 42,
+            0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+            26, 27, 28, 29, 30, 34, 35, 39, 40, 41, 42,
         ] {
             let dt = GgufDtype::from_u32(v);
             assert_eq!(dt.to_u32(), v, "roundtrip failed for {v}");
         }
         // Removed ids must resolve to Unknown.
         for v in [4, 5, 31, 32, 33, 36, 37, 38] {
-            assert!(matches!(GgufDtype::from_u32(v), GgufDtype::Unknown(_)), "id {v} should be Unknown");
+            assert!(
+                matches!(GgufDtype::from_u32(v), GgufDtype::Unknown(_)),
+                "id {v} should be Unknown"
+            );
         }
     }
 
@@ -771,37 +885,67 @@ mod tests {
 
     #[test]
     fn test_stored_size_i8() {
-        let info = GgufTensorInfo { name: "t".to_string(), shape: vec![100], offset: 0, dtype: 24 };
+        let info = GgufTensorInfo {
+            name: "t".to_string(),
+            shape: vec![100],
+            offset: 0,
+            dtype: 24,
+        };
         assert_eq!(info.stored_size().unwrap(), 100);
     }
 
     #[test]
     fn test_stored_size_i16() {
-        let info = GgufTensorInfo { name: "t".to_string(), shape: vec![100], offset: 0, dtype: 25 };
+        let info = GgufTensorInfo {
+            name: "t".to_string(),
+            shape: vec![100],
+            offset: 0,
+            dtype: 25,
+        };
         assert_eq!(info.stored_size().unwrap(), 200);
     }
 
     #[test]
     fn test_stored_size_i32() {
-        let info = GgufTensorInfo { name: "t".to_string(), shape: vec![100], offset: 0, dtype: 26 };
+        let info = GgufTensorInfo {
+            name: "t".to_string(),
+            shape: vec![100],
+            offset: 0,
+            dtype: 26,
+        };
         assert_eq!(info.stored_size().unwrap(), 400);
     }
 
     #[test]
     fn test_stored_size_i64() {
-        let info = GgufTensorInfo { name: "t".to_string(), shape: vec![100], offset: 0, dtype: 27 };
+        let info = GgufTensorInfo {
+            name: "t".to_string(),
+            shape: vec![100],
+            offset: 0,
+            dtype: 27,
+        };
         assert_eq!(info.stored_size().unwrap(), 800);
     }
 
     #[test]
     fn test_stored_size_f64() {
-        let info = GgufTensorInfo { name: "t".to_string(), shape: vec![100], offset: 0, dtype: 28 };
+        let info = GgufTensorInfo {
+            name: "t".to_string(),
+            shape: vec![100],
+            offset: 0,
+            dtype: 28,
+        };
         assert_eq!(info.stored_size().unwrap(), 800);
     }
 
     #[test]
     fn test_stored_size_overflow() {
-        let info = GgufTensorInfo { name: "t".to_string(), shape: vec![u64::MAX / 4 + 1], offset: 0, dtype: 0 };
+        let info = GgufTensorInfo {
+            name: "t".to_string(),
+            shape: vec![u64::MAX / 4 + 1],
+            offset: 0,
+            dtype: 0,
+        };
         assert!(info.stored_size().is_err());
     }
 
@@ -811,8 +955,18 @@ mod tests {
             version: 3,
             kv_pairs: vec![],
             tensors: vec![
-                GgufTensorInfo { name: "a".into(), shape: vec![100], offset: 0, dtype: 0 }, // F32
-                GgufTensorInfo { name: "b".into(), shape: vec![50], offset: 0, dtype: 0 },   // F32
+                GgufTensorInfo {
+                    name: "a".into(),
+                    shape: vec![100],
+                    offset: 0,
+                    dtype: 0,
+                }, // F32
+                GgufTensorInfo {
+                    name: "b".into(),
+                    shape: vec![50],
+                    offset: 0,
+                    dtype: 0,
+                }, // F32
             ],
             data_alignment: Some(32),
             data_section_start: 0,
@@ -824,11 +978,11 @@ mod tests {
     #[test]
     fn test_v2_alignment_computation() {
         use crate::parser::compute_data_section_start;
-        
+
         // Test that alignment is applied for v2 files with custom alignment
         let kv_pairs: Vec<GgufKvPair> = vec![];
         let tensors: Vec<GgufTensorInfo> = vec![];
-        
+
         // Compute with 256-byte alignment - should align header size to 256
         let data_start =
             compute_data_section_start(&GgufWireFormat::V2, &kv_pairs, &tensors, Some(256));
@@ -852,21 +1006,21 @@ mod tests {
     fn test_embedding_length_architecture_specific() {
         // Test that embedding_length looks for architecture-specific keys
         let mut kv_pairs: Vec<GgufKvPair> = vec![];
-        
+
         // Add architecture key
         kv_pairs.push(GgufKvPair {
             key: "general.architecture".to_string(),
             value_type: GgufValueType::String,
             value: GgufKvValue::String("qwen2".to_string()),
         });
-        
+
         // Add architecture-specific embedding_length (should be found)
         kv_pairs.push(GgufKvPair {
             key: "qwen2.embedding_length".to_string(),
             value_type: GgufValueType::Uint32,
             value: GgufKvValue::Uint32(4096),
         });
-        
+
         let header = GgufHeader {
             version: 3,
             kv_pairs,
@@ -874,7 +1028,7 @@ mod tests {
             data_alignment: Some(32),
             data_section_start: 0,
         };
-        
+
         // Should find qwen2.embedding_length
         assert_eq!(header.embedding_length(), Some(4096));
     }
@@ -882,9 +1036,9 @@ mod tests {
     #[test]
     fn test_embedding_length_fallback_order() {
         // Test fallback order: llama.embedding_length > n_embd > {arch}.embedding_length
-        
+
         let mut kv_pairs: Vec<GgufKvPair> = vec![];
-        
+
         // Add all three keys - should prefer llama.embedding_length
         kv_pairs.push(GgufKvPair {
             key: "general.architecture".to_string(),
@@ -906,7 +1060,7 @@ mod tests {
             value_type: GgufValueType::Uint32,
             value: GgufKvValue::Uint32(3072),
         });
-        
+
         let header = GgufHeader {
             version: 3,
             kv_pairs,
@@ -914,7 +1068,7 @@ mod tests {
             data_alignment: Some(32),
             data_section_start: 0,
         };
-        
+
         // Should prefer llama.embedding_length (5120) over all others
         assert_eq!(header.embedding_length(), Some(5120));
 
@@ -935,7 +1089,7 @@ mod tests {
             value_type: GgufValueType::Uint32,
             value: GgufKvValue::Uint32(3072),
         });
-        
+
         let header2 = GgufHeader {
             version: 3,
             kv_pairs: kv_pairs2,
@@ -943,7 +1097,7 @@ mod tests {
             data_alignment: Some(32),
             data_section_start: 0,
         };
-        
+
         // Should prefer n_embd (4096) over mistral.embedding_length (3072)
         assert_eq!(header2.embedding_length(), Some(4096));
 
@@ -959,7 +1113,7 @@ mod tests {
             value_type: GgufValueType::Uint32,
             value: GgufKvValue::Uint32(3072),
         });
-        
+
         let header3 = GgufHeader {
             version: 3,
             kv_pairs: kv_pairs3,
@@ -967,7 +1121,7 @@ mod tests {
             data_alignment: Some(32),
             data_section_start: 0,
         };
-        
+
         // Should fall back to architecture-specific key (3072)
         assert_eq!(header3.embedding_length(), Some(3072));
 
@@ -978,7 +1132,7 @@ mod tests {
             value_type: GgufValueType::String,
             value: GgufKvValue::String("mistral".to_string()),
         });
-        
+
         let header4 = GgufHeader {
             version: 3,
             kv_pairs: kv_pairs4,
@@ -986,7 +1140,7 @@ mod tests {
             data_alignment: Some(32),
             data_section_start: 0,
         };
-        
+
         // Should return None when no embedding_length key exists
         assert_eq!(header4.embedding_length(), None);
 
@@ -997,7 +1151,7 @@ mod tests {
             value_type: GgufValueType::Uint32,
             value: GgufKvValue::Uint32(4096),
         });
-        
+
         let header5 = GgufHeader {
             version: 3,
             kv_pairs: kv_pairs5,
@@ -1005,7 +1159,7 @@ mod tests {
             data_alignment: Some(32),
             data_section_start: 0,
         };
-        
+
         // Should still find n_embd even without architecture key
         assert_eq!(header5.embedding_length(), Some(4096));
     }
