@@ -37,7 +37,7 @@ burn rather than just call them:
 - **A CUDA dispatch path** (`cudarc`-based) for GPU kernels, feature-gated so
   the crate compiles and the parser/dequant layer runs without a GPU.
 - **pesti-runner**: inference engine with F16 compute via cuBLAS Hgemm — ~73 tok/s measured on Qwen2.5-0.5B-Instruct (RTX 3070 Ti) after architecture simplification and persistent weight caching (point-in-time Week 29 measurement; no benchmark artifact committed — re-run before relying on it). Experimental hybrid Gated DeltaNet + MoE FFN support (Qwen3.5); see the correction note in [ROADMAP.md](ROADMAP.md).
-- **pesti-structural-tokenizer** — AST-based Rust code tokenizer for LLM code understanding, published to crates.io (v0.1.2).
+- **pesti-structural-tokenizer** — AST-based Rust code tokenizer for LLM code understanding. Published to crates.io as `pesti-structural-tokenizer` (v0.1.2); in-tree version is 0.1.5.
 
 The headline capability is **conformance**: forward-pass fixes are checked
 against `conformance-corpus/ref_forward.py` (an independent numpy oracle), not
@@ -89,13 +89,21 @@ ls crates/pesti-runner/examples/
 | **24-layer CPU forward pass** | **Conformant vs numpy oracle** — max per-layer Δ 7.6e-5, correlation 1.000000 (see [Conformance](#conformance)) |
 | Coherent CPU text generation | `"The capital of France is"` → `"Paris. It is the largest city in Europe..."` |
 | Self-contained GGUF tokenizer | Fox-sentence encodes to `[785, 3974, 13876, 38835, 34208, 916, 279, 15678, 5562, 13]`, matches HF reference |
-| Library test suite | **231 passed / 0 failed / 1 ignored** (`cargo test -p pesti-runner --features cuda --lib`, verified 2026-12-14 at current HEAD) |
+| Library test suite | **296 passed / 0 failed / 1 ignored** (`cargo test -p pesti-runner --features cuda --lib`, verified 2026-12-29 at current HEAD) |
 | pesti-runner F16 GPU inference | **~73 tok/s** on Qwen2.5-0.5B-Instruct-Q4_K_M (RTX 3070 Ti) — after persistent weight caching + GQA optimization (4.5x speedup from post-refactor baseline of ~16 tok/s); point-in-time measurement, no benchmark artifact committed |
 | Hybrid DeltaNet/MoE inference | **~12.5 tok/s** on Qwen3.5-4B — this is the llama.cpp-FFI baseline (CPU path), not a native-path measurement; see correction note in [ROADMAP.md](ROADMAP.md) |
 | llama.cpp FFI runner | ~218 tok/s on TinyLlama-1.1B, consistent across Q3_K_M–Q8_0 (historical, no committed artifact — recorded in `test_models/README.md`; removed from the runner README in the 2026-12-14 audit) |
-| pesti-structural-tokenizer | Published to crates.io (v0.1.2); syn-based AST parsing; folded-map span folding; budget-aware collapsing |
+| pesti-structural-tokenizer | Published to crates.io as `pesti-structural-tokenizer` (v0.1.2; in-tree 0.1.5); syn-based AST parsing; folded-map span folding; budget-aware collapsing |
 
-### 🔄 Recent Work (Weeks 30-49)
+## Recent Work
+
+### Weeks 50-52 — December 2026
+
+- **Qwen4exp native inference** (through stage 6b): decode-phase timing instrumentation and rayon output GEMV, shipped bit-identical (trace md5 verified through every change); expert-slab LRU cache measured a net loss and stays dormant; MoE floor cost model documented in spec §16.8.
+- **Repository hygiene**: fossil examples/tests referencing removed APIs deleted; dead state trimmed; unsafe operations wrapped in contained `unsafe {}` blocks; lint inheritance restructured (`[workspace.lints]`) and unused dependencies pruned.
+- **CI green after weeks of red**: Kernel Conformance restored by gating candle-core's `cuda` feature behind pesti-runner's `cuda` feature (dummy-backend CPU fallback by design — no nvcc needed on runners). Release & Version Bump repaired end-to-end: hermetic `.deps/llama-cpp-sys-2` reconstruction (crates.io upstream + committed qwen4 pre-tokenizer delta), mirror-lab sibling clone, gcc-13 nvcc host pinning, ubuntu-22.04 runner image. First automated release cut: v0.1.5.
+
+### Weeks 30-49
 
 **Hybrid Architecture Support (Gated DeltaNet + MoE FFN):**
 - **Gated DeltaNet layers** — linear attention with gated recurrent state. **Correction (2026-09-12):** the earlier "conformant vs llama.cpp reference (max Δ ~1e-4)" claim was wrong — pesti's native reference is missing conv1d+SiLU, L2 q/k norms, the delta correction term, per-head gated RMSNorm, and the output gate (see [ROADMAP.md](ROADMAP.md))
@@ -212,7 +220,7 @@ Rust source → syn::parse_file() → AST walk → structural tokens
 
 **Feature flags** (`pesti-runner/Cargo.toml`):
 - `default` — empty (CPU parser + dequant + primitives)
-- `cuda` — enables `cudarc` + the `transformer` forward-pass module
+- `cuda` — enables `cudarc` + candle-core's CUDA backend (real device/runtime modules; CPU stubs and candle_bridge fallback otherwise)
 - `rust-tokenizer` — optional pure-Rust Qwen2 BPE tokenizer (`qwen2-bpe` crate)
 
 > The **MistralRs** backend is a *tokenizer* source (it builds the real
@@ -289,36 +297,50 @@ deltas stay within f32 accumulation order before committing.
 
 ```
 pesti/
-├── crates/
-│   ├── pesti-runner/      # Main inference engine: parser, dequant, transformer, CUDA dispatch
-│   │   ├── src/
-│   │   │   ├── transformer/   #   forward pass (model, layer, hybrid_block, rms_norm, linear, kv_cache, tokenizer)
-│   │   │   ├── kernel/        #   CUDA kernels (PTX via include_str!) + dispatch
-│   │   │   ├── dequantize.rs  #   pure-Rust K-family dequantization
-│   │   │   └── gguf_weight_loader.rs
-│   │   └── examples/          #   dev harnesses (several hardcode dev-machine model paths)
-│   ├── pesti-cli/         # CLI binary for inference (enables pesti-runner/cuda)
-│   ├── pesti-gguf/        # GGUF parser crate (workspace member, v0.2.5)
-│   ├── pesti-gguf-cli/    # GGUF CLI binary crate (workspace member, `cli` feature)
-│   ├── pesti-safetensors/ # Safetensors crate (workspace member)
-│   ├── llm-plug-in/       # llama.cpp FFI runner (workspace member)
-│   ├── qwen2-bpe/         # Optional pure-Rust Qwen2 BPE tokenizer
-│   └── pesti-structural-tokenizer/  # AST-based Rust code tokenizer (published to crates.io)
-├── conformance-corpus/    # numpy oracle + diff tools + canonical Q4_K_M model
-│   ├── ref_forward.py     #   24-layer numpy reference
+├── Cargo.toml                    # Workspace: [workspace.package] v0.1.5; candle-core 0.10.2, cudarc 0.19
+├── rust-toolchain.toml           # Pinned toolchain channel (ADR-019)
+├── ROADMAP.md                    # Upcoming work, known issues, failure modes
+├── conformance-corpus/           # numpy oracle + diff tools + canonical Q4_K_M model
+│   ├── ref_forward.py            #   24-layer numpy reference
 │   ├── probe_all_layers.py
 │   ├── compare_all_layers.py
 │   ├── compare_full_vectors.py
 │   └── CONFORMANCE.md
-├── docs/                  # Design docs, benchmarks, roadmap
-│   ├── ROADMAP.md         #   Upcoming work, known issues, failure modes
-│   ├── REFACTOR_SPEC.md   #   5-phase GPU inference stack refactor plan
-│   ├── benchmarks/        #   Weekly benchmark reports
-│   └── history/           #   Archived week results
-├── specs/                 # Design specifications
-├── scripts/               # Benchmark and setup scripts
-├── tests/                 # Standalone test files
-└── examples-disabled/     # quarantined broken examples (git-tracked, not deleted)
+├── docs/                         # Design docs, benchmarks, history (docs/ROADMAP.md mirrors root)
+├── specs/                        # Design specifications
+├── scripts/                      # Benchmark and setup scripts
+├── tests/                        # Standalone test files (workspace root)
+├── cuda-oxide/                   # GPU kernel experiments (excluded from workspace; nightly toolchain)
+│
+├── crates/
+│   ├── pesti-runner/             # Core inference engine: GGUF load, KV cache, sampling,
+│   │   ├── src/                  #   CUDA dispatch (--features cuda), candle_bridge GEMM path
+│   │   │   ├── transformer/      #   forward pass (model, layer, hybrid_block, rms_norm, linear, kv_cache, tokenizer)
+│   │   │   ├── kernel/           #   CUDA kernels (PTX via include_str!) + dispatch + candle_bridge
+│   │   │   ├── dequantize.rs     #   pure-Rust K-family dequantization
+│   │   │   └── gguf_weight_loader.rs
+│   │   ├── examples/             #   dev harnesses (several hardcode dev-machine model paths)
+│   │   └── examples-disabled/    #   quarantined fossil examples (git-tracked, not deleted)
+│   ├── pesti-cli/                # CLI — drop-in llama-cli replacement (enables pesti-runner/cuda)
+│   ├── pesti-server/             # OpenAI-compatible HTTP server wrapper (enables pesti-runner/cuda)
+│   ├── pesti-mcp-server/         # MCP server: structural tokenizer tools + crabjar-sandbox proxy
+│   ├── pesti-studio/             # Hardware-aware model management & auto-tuning CLI
+│   ├── pesti-gguf/               # Memory-safe GGUF parser (independent versioning, v0.2.5; has benches/)
+│   ├── pesti-gguf-cli/           # GGUF inspection CLI: header, metadata, tensor list, quant info
+│   ├── pesti-safetensors/        # Safe weight serialization: candle safetensors → SQLite-backed storage
+│   ├── pesti-weightspace/        # Weight-space programming API: read, analyze, surgically edit weights
+│   ├── pesti-state/              # Persistence & provenance layer for weight-space operations
+│   ├── pesti-expert-cache/       # Three-tier MoE expert memory (VRAM → RAM → SSD; independent versioning)
+│   ├── pesti-embeddings/         # Embedding model inference — text-to-vector conversion
+│   ├── pesti-structural/         # PEG-based structural grammar engine + embedding features
+│   ├── pesti-structural-tokenizer/ # syn-based AST code tokenizer (published: pesti-structural-tokenizer 0.1.2)
+│   ├── pesti-durable-objects/    # Durable objects layer: snapshot persistence, versioning, migrations
+│   ├── pesti-training/           # QLoRA fine-tuning pipeline for crabjar decision-engine data
+│   ├── pesti-jev-training/       # JEV training-data selection via constraint propagation
+│   ├── qwen2-bpe/                # Pure-Rust Qwen2 byte-level BPE (runner's rust-tokenizer feature)
+│   ├── llm-plug-in/              # LLM runner plug-in protocol (crate name: pesti-plug-in)
+│   └── pesti-conformance/        # Differential conformance suite — EXCLUDED from workspace
+                                 #   (own lockfile; the Kernel Conformance CI gate)
 ```
 
 > `pesti-conformance` is a **standalone** crate excluded from the workspace
@@ -377,7 +399,7 @@ known gaps), see [`docs/ROADMAP.md`](docs/ROADMAP.md). For the current 5-phase G
 
 ---
 
-*Last updated: December 14, 2026 (claims audit — stale benchmarks relabeled historical, dead example commands fixed, Qwen3.5 DeltaNet correction propagated)*
+*Last updated: December 29, 2026 — refreshed test counts (296), `cuda` feature semantics (candle-core gating), crate structure, and version references. Prior audit: December 14, 2026 (stale benchmarks relabeled historical, dead example commands fixed, Qwen3.5 DeltaNet correction propagated)*
 *This README will change as I learn more. If it looks perfect, it's lying.*
 ---
 
