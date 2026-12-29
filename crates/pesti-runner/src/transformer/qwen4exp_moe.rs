@@ -56,6 +56,8 @@
 //! - f32 accumulation everywhere matches master's CPU semantics; GPU/f16 paths
 //!   are stage-6 concerns.
 
+use rayon::prelude::*;
+
 use pesti_gguf::types::GgufDtype;
 
 use crate::dequantize::{dequantize_bf16_ggml, dequantize_f16_ggml, dequantize_q8_0_ggml};
@@ -400,16 +402,26 @@ pub fn moe_ffn_forward(
     normalize_topk_weights(&mut weights);
 
     // 6-7. Selected experts: SwiGLU per expert, weighted sum over slots.
+    // Stage 6a: per-expert dequant+GEMV is independent work — run the top-k
+    // experts in parallel (rayon); the weighted accumulation stays sequential
+    // in slot order so fp add order (and therefore results) are bit-identical
+    // to the serial loop. Baseline on jambo i7-12700K: this loop single-
+    // threaded left decode at ~0.9 of 20 cores (~960M dequant elements/token).
     let n_ff = cfg.n_ff_exp;
+    let expert_outs: Result<Vec<Vec<f32>>> = ids
+        .par_iter()
+        .map(|&e| {
+            let gate = dequant_expert_slab(w.gate_exps, w.gate_dtype, e, n_embd, n_ff)?;
+            let up = dequant_expert_slab(w.up_exps, w.up_dtype, e, n_embd, n_ff)?;
+            let g = gemv_colmajor(&gate, x, n_embd, n_ff);
+            let u = gemv_colmajor(&up, x, n_embd, n_ff);
+            let act: Vec<f32> = g.iter().zip(u).map(|(g, u)| silu(*g) * u).collect();
+            let down = dequant_expert_slab(w.down_exps, w.down_dtype, e, n_ff, n_embd)?;
+            Ok(gemv_colmajor(&down, &act, n_ff, n_embd))
+        })
+        .collect();
     let mut acc = vec![0.0f32; n_embd];
-    for (s, &e) in ids.iter().enumerate() {
-        let gate = dequant_expert_slab(w.gate_exps, w.gate_dtype, e, n_embd, n_ff)?;
-        let up = dequant_expert_slab(w.up_exps, w.up_dtype, e, n_embd, n_ff)?;
-        let g = gemv_colmajor(&gate, x, n_embd, n_ff);
-        let u = gemv_colmajor(&up, x, n_embd, n_ff);
-        let act: Vec<f32> = g.iter().zip(u).map(|(g, u)| silu(*g) * u).collect();
-        let down = dequant_expert_slab(w.down_exps, w.down_dtype, e, n_ff, n_embd)?;
-        let d = gemv_colmajor(&down, &act, n_ff, n_embd);
+    for (s, d) in expert_outs?.into_iter().enumerate() {
         let ws = weights[s];
         for (a, dv) in acc.iter_mut().zip(d) {
             *a += ws * dv;

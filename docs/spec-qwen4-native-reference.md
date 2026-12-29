@@ -1017,3 +1017,58 @@ noise floor, chaotically amplified through recurrent state at sensitive
 positions; pesti shows no module-level pathology (no jumps, QSA/PLE clean, L0
 at the independent-recompute floor). The §14.4 gate PASS stands as the
 conformance verdict for Qwen4-35B-A3B native.
+
+## 16. Stage 6a — baseline profile + rayon expert parallelization (2026-12-28)
+
+### 16.1 Baseline profile (release, jambo i7-12700K, Qwen4Exp 35B-A3B q2-k-xl tiered)
+
+- **Debug → release**: 6-position artifact native phase 41s/step (debug) →
+  4.1–5.5s/step (release; 24.5–32.7s for 6 positions depending on page-cache
+  state). Logits identical across build profiles (report values + trace md5
+  stable) → no UB/fast-math divergence between debug and release.
+- **`time` breakdown**: user+sys ≈ 0.9 cores of 20 → the decode path is
+  effectively single-threaded. Grep-verified: zero rayon in
+  `qwen4exp_{moe,model,hc,gdn,attn}` (the +3.7% int8-GEMV commit 9a05d57
+  touched a different kernel path).
+- **Cost model per token**: 40 layers × top-8 experts × 3 slabs (gate/up/down)
+  × ~1M elements ≈ **960M dequantized elements + 960M MACs**, each slab a fresh
+  `Vec<f32>` (4MB) allocation, all in one sequential loop (`qwen4exp_moe.rs`
+  expert loop). At scalar IQ3_XXS/IQ3_S/IQ4_XS dequant rates this alone
+  accounts for most of the step time.
+- **Tooling notes**: `perf` unavailable on jambo (PMU blocked; even software
+  events fail to open), gdb attach blocked (yama `ptrace_scope=1`, debugger
+  must be parent). Attribution done via timing model + ablation, not sampling.
+
+### 16.2 Stage 6a — rayon expert parallelization (landed)
+
+- `moe_ffn_forward`: `par_iter` over the top-k experts; each task does
+  gate/up/down dequant + both GEMVs + SwiGLU independently. The weighted
+  accumulation stays **sequential in slot order**, so fp add order — and
+  therefore results — are bit-identical to the serial loop by construction.
+- **Verification**: lib tests 7/7 green (`to_bits` vs independent reference
+  implementations); trace md5 exact match vs pre-change baseline (`def30f07…`);
+  report values identical (top-1 6/6, r=0.988150).
+- **Result**: native 24.5s → 11.7s on the 6-position replay = **2.1×**;
+  average cores 0.9 → 2.3. Speedup algebra puts MoE at ≈60% of serial decode
+  time (estimate; non-MoE ≈40%).
+- Pre-existing unrelated flake: `softmask::tests::bench_segmented_vs_masked_causal`
+  (timing-sensitive bench; passes in isolation, fails under full-suite parallel
+  CPU contention; source unmodified at HEAD). Regression scope otherwise
+  284/285.
+
+### 16.3 Next — stage 6b candidates (priority order)
+
+1. **Phase timers in `decode_step`** (env-gated): attribute the remaining
+   ~1.95s/step across GDN vs QSA vs hc_mix vs router/shared-expert. Measure
+   before optimizing.
+2. **Parallelize what attribution implicates**: hc `gemv_colmajor`, shared
+   expert, QSA decode attention are all serial today; GDN state recurrence is
+   inherently sequential per position but its projections are not.
+3. **Dequantized expert cache** (strata technique #4 lite, §7): LRU keyed
+   `(layer, expert, matrix)` with a memory budget; composes with 6a (cache
+   miss → parallel dequant). Strata evidence: hot-expert reuse is high, so
+   this removes repeated dequant work across tokens rather than just spreading
+   it.
+4. **Finer rayon splitting** if MoE still dominates after non-MoE work: 8
+   tasks cap parallelism at 8-way; per-slab tasks or shared-expert overlap
+   would use more of the 20 threads.
