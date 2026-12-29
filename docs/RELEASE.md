@@ -43,8 +43,10 @@ sed -i 's/^version = "[0-9]\+\.[0-9]\+\.[0-9]+"/version = "0.1.6"/' crates/pesti
 cargo metadata --format-version 1 > /dev/null
 (cd crates/pesti-conformance && cargo metadata --format-version 1 > /dev/null)
 
-# 4. Generate changelog
-conventional-changelog -p angular -r 0 > CHANGELOG.md
+# 4. Regenerate the generated log, preserving hand-written history below the marker
+{ echo "# Changelog"; echo ""; conventional-changelog -p angular -r 0; } > /tmp/cl.md
+grep -q '^<!-- preserved-history -->' CHANGELOG.md && sed -n '/^<!-- preserved-history -->/,$p' CHANGELOG.md >> /tmp/cl.md
+mv /tmp/cl.md CHANGELOG.md
 
 # 5. Commit and tag
 git add Cargo.toml Cargo.lock CHANGELOG.md crates/pesti-conformance/Cargo.toml crates/pesti-conformance/Cargo.lock

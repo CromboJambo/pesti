@@ -147,14 +147,26 @@ jobs:
       - name: Generate Changelog
         run: |
           NEW_VERSION="${{ steps.new_version.outputs.new }}"
-          conventional-changelog -p angular -r 0 > CHANGELOG.md
-          echo "## [${NEW_VERSION}] - $(date +%Y-%m-%d)" >> CHANGELOG.md
-          echo "" >> CHANGELOG.md
-          echo "### Changed" >> CHANGELOG.md
-          echo "- Bump version to ${NEW_VERSION}" >> CHANGELOG.md
-          echo "" >> CHANGELOG.md
-          echo "### Added" >> CHANGELOG.md
-          git log --pretty=format:"- %s" $(git describe --tags --abbrev=0 HEAD^)..HEAD >> CHANGELOG.md 2>/dev/null || true
+          {
+            echo "# Changelog"
+            echo ""
+            conventional-changelog -p angular -r 0
+            echo ""
+            echo "## [${NEW_VERSION}] - $(date +%Y-%m-%d)"
+            echo ""
+            echo "### Changed"
+            echo "- Bump version to ${NEW_VERSION}"
+            echo ""
+            echo "### Added"
+            git log --pretty=format:"- %s" $(git describe --tags --abbrev=0 HEAD^)..HEAD 2>/dev/null || true
+            echo ""
+          } > /tmp/cl_head.md
+          # Preserve hand-written history (README narrative) below the marker —
+          # conventional-changelog rewrites everything above it on every release.
+          if grep -q '^<!-- preserved-history -->' CHANGELOG.md 2>/dev/null; then
+            sed -n '/^<!-- preserved-history -->/,$p' CHANGELOG.md >> /tmp/cl_head.md
+          fi
+          mv /tmp/cl_head.md CHANGELOG.md
       
       - name: Commit version bump
         run: |
