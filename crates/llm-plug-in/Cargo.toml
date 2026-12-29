@@ -1,6 +1,5 @@
 [package]
 name = "pesti-plug-in"
-publish = false
 version.workspace = true
 edition.workspace = true
 license.workspace = true
