@@ -46,7 +46,7 @@ jobs:
           mkdir -p .deps
           curl -fsSL https://static.crates.io/crates/llama-cpp-sys-2/llama-cpp-sys-2-0.1.161.crate | tar xz
           mv llama-cpp-sys-2-0.1.161 .deps/llama-cpp-sys-2
-          patch -p1 -d .deps/llama-cpp-sys-2 -i patches/llama-cpp-sys-2-qwen4-pretokenize.patch
+          patch -p1 -d .deps/llama-cpp-sys-2 -i "$GITHUB_WORKSPACE/patches/llama-cpp-sys-2-qwen4-pretokenize.patch"
       
       - name: Install Rust toolchain (nightly for cuda-oxide)
         uses: dtolnay/rust-toolchain@nightly
