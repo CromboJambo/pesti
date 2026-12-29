@@ -47,13 +47,111 @@ use crate::transformer::qwen4exp_attn::{
 use crate::transformer::qwen4exp_gdn::{GdnLayerWeights, gdn_layer_forward};
 use crate::transformer::qwen4exp_hc::{HcMixWeights, hc_combine, hc_init, hc_mix};
 use crate::transformer::qwen4exp_moe::{
-    DequantizedSharedExpert, MoeFfnWeights, gemv_colmajor, moe_ffn_forward,
+    DequantizedSharedExpert, MoeFfnWeights, gemv_colmajor, gemv_colmajor_par, moe_ffn_forward,
 };
 use crate::transformer::qwen4exp_native::Qwen4ExpConfig;
 use crate::transformer::qwen4exp_ple::{
     PleConfig, PleHasher, PleLayerWeights, PleState, gather_ple_rows, ple_forward,
 };
 use crate::transformer::qwen35_gdn::{Qwen35GdnDims, Qwen35GdnState};
+
+// ---------------------------------------------------------------------------
+// Phase timing (stage 6b tooling — spec §16.3 item 1)
+// ---------------------------------------------------------------------------
+
+/// Decode-phase attribution accumulators, gated by `PESTI_Q4_PHASE_TIMING=1`.
+///
+/// Wall-nanoseconds per phase, cumulative across all decode steps in the
+/// process. Disabled overhead: one relaxed atomic load per phase site. Trace
+/// collection is deliberately NOT timed (production serves without traces);
+/// unattributed wall time beyond `report()` sums includes it.
+pub mod phase_timing {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::Instant;
+
+    pub const EMB: usize = 0;
+    pub const PLE_GATHER: usize = 1;
+    pub const HC_INIT: usize = 2;
+    pub const PLE_FWD: usize = 3;
+    pub const HC_MIX_ATTN: usize = 4;
+    pub const GDN: usize = 5;
+    pub const QSA: usize = 6;
+    pub const HC_COMB_ATTN: usize = 7;
+    pub const HC_MIX_FFN: usize = 8;
+    pub const MOE: usize = 9;
+    pub const HC_COMB_FFN: usize = 10;
+    pub const HEAD_MIX: usize = 11;
+    pub const OUT_GEMV: usize = 12;
+
+    const NAMES: [&str; 13] = [
+        "emb",
+        "ple_gather",
+        "hc_init",
+        "ple_fwd",
+        "hc_mix_attn",
+        "gdn",
+        "qsa",
+        "hc_comb_attn",
+        "hc_mix_ffn",
+        "moe",
+        "hc_comb_ffn",
+        "head_mix",
+        "out_gemv",
+    ];
+
+    static ON: AtomicBool = AtomicBool::new(false);
+    static INIT: OnceLock<()> = OnceLock::new();
+    static NS: [AtomicU64; 13] = [const { AtomicU64::new(0) }; 13];
+
+    #[inline]
+    fn enabled() -> bool {
+        INIT.get_or_init(|| {
+            ON.store(
+                std::env::var_os("PESTI_Q4_PHASE_TIMING").is_some(),
+                Ordering::Relaxed,
+            );
+        });
+        ON.load(Ordering::Relaxed)
+    }
+
+    /// Scope timer: accumulates into slot `idx` when dropped (no-op when
+    /// disabled). Bind as `let _t = tick(SLOT);` inside the phase's block.
+    #[inline]
+    pub fn tick(idx: usize) -> Option<Tick> {
+        enabled().then(|| Tick {
+            idx,
+            t: Instant::now(),
+        })
+    }
+
+    pub struct Tick {
+        idx: usize,
+        t: Instant,
+    }
+
+    impl Drop for Tick {
+        fn drop(&mut self) {
+            NS[self.idx].fetch_add(self.t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// Cumulative seconds per phase, in `NAMES` order.
+    pub fn report() -> Vec<(&'static str, f64)> {
+        NAMES
+            .iter()
+            .zip(NS.iter())
+            .map(|(n, a)| (*n, a.load(Ordering::Relaxed) as f64 / 1e9))
+            .collect()
+    }
+
+    /// Zero all accumulators (between runs in one process).
+    pub fn reset() {
+        for a in NS.iter() {
+            a.store(0, Ordering::Relaxed);
+        }
+    }
+}
 
 /// IQ4_NL row geometry: 32 elements per 18-byte block.
 const IQ4_NL_BLOCK_ELEMS: usize = 32;
@@ -255,7 +353,10 @@ impl Qwen4ExpModel<'_> {
         token: i64,
         traces: Option<&mut Vec<LayerTrace>>,
     ) -> Result<DecodeOut> {
-        let emb = self.embed_token(token)?;
+        let emb = {
+            let _t = phase_timing::tick(phase_timing::EMB);
+            self.embed_token(token)?
+        };
         self.decode_step_emb(state, token, &emb, traces)
     }
 
@@ -289,26 +390,32 @@ impl Qwen4ExpModel<'_> {
         // PLE embedding computed ONCE per step (master builds `ple_emb` before
         // the layer loop, :587) — the hasher window must advance exactly once
         // per token even if several layers used PLE.
-        let ple_emb = if self.layers.iter().any(|l| l.is_ple) {
-            let table = self.ple_table_raw.as_ref().ok_or_else(|| {
-                RunnerError::ModelLoad("qwen4exp: PLE layer without table".into())
-            })?;
-            let hasher = state
-                .ple_hasher
-                .as_mut()
-                .ok_or_else(|| RunnerError::ModelLoad("qwen4exp: PLE hasher missing".into()))?;
-            let rows = hasher.rows_for_token(token);
-            Some(gather_ple_rows(
-                table,
-                &rows,
-                cfg.embed_dim_per_layer_input,
-            )?)
-        } else {
-            None
+        let ple_emb = {
+            let _t = phase_timing::tick(phase_timing::PLE_GATHER);
+            if self.layers.iter().any(|l| l.is_ple) {
+                let table = self.ple_table_raw.as_ref().ok_or_else(|| {
+                    RunnerError::ModelLoad("qwen4exp: PLE layer without table".into())
+                })?;
+                let hasher = state
+                    .ple_hasher
+                    .as_mut()
+                    .ok_or_else(|| RunnerError::ModelLoad("qwen4exp: PLE hasher missing".into()))?;
+                let rows = hasher.rows_for_token(token);
+                Some(gather_ple_rows(
+                    table,
+                    &rows,
+                    cfg.embed_dim_per_layer_input,
+                )?)
+            } else {
+                None
+            }
         };
 
         // hc_init (:570-575): fresh per-token wide residual.
-        let mut trunk = hc_init(emb, hc);
+        let mut trunk = {
+            let _t = phase_timing::tick(phase_timing::HC_INIT);
+            hc_init(emb, hc)
+        };
 
         for (il, layer) in self.layers.iter().enumerate() {
             if layer.is_ple {
@@ -322,46 +429,65 @@ impl Qwen4ExpModel<'_> {
                     .ple_state
                     .as_mut()
                     .ok_or_else(|| RunnerError::ModelLoad("qwen4exp: PLE state missing".into()))?;
-                trunk = ple_forward(
-                    ple_cfg,
-                    pw,
-                    ps,
-                    ple_emb.as_ref().expect("checked above"),
-                    &trunk,
-                    eps,
-                )?;
+                trunk = {
+                    let _t = phase_timing::tick(phase_timing::PLE_FWD);
+                    ple_forward(
+                        ple_cfg,
+                        pw,
+                        ps,
+                        ple_emb.as_ref().expect("checked above"),
+                        &trunk,
+                        eps,
+                    )?
+                };
             }
 
-            let attn_mix = hc_mix(&trunk, &layer.hc_attn, n_embd, eps)?;
-            let block_out = if layer.is_recr {
-                let gw = layer.gdn.as_ref().ok_or_else(|| {
-                    RunnerError::ModelLoad("qwen4exp: GDN weights missing".into())
-                })?;
-                let gs = state.gdn_states[il]
-                    .as_mut()
-                    .ok_or_else(|| RunnerError::ModelLoad("qwen4exp: GDN state missing".into()))?;
-                gdn_layer_forward(gw, &self.gdn_dims, gs, &attn_mix.mixed)?
-            } else {
-                let qw = layer.qsa.as_ref().ok_or_else(|| {
-                    RunnerError::ModelLoad("qwen4exp: QSA weights missing".into())
-                })?;
-                let qs = state.qsa_states[il]
-                    .as_mut()
-                    .ok_or_else(|| RunnerError::ModelLoad("qwen4exp: QSA state missing".into()))?;
-                qwen4exp_attn_decode_step(
-                    &qsa_dims_from_cfg(cfg, il),
-                    qw,
-                    qs,
-                    &attn_mix.mixed,
-                    state.pos,
-                )?
+            let attn_mix = {
+                let _t = phase_timing::tick(phase_timing::HC_MIX_ATTN);
+                hc_mix(&trunk, &layer.hc_attn, n_embd, eps)?
+            };
+            let block_out = {
+                let _t = phase_timing::tick(if layer.is_recr {
+                    phase_timing::GDN
+                } else {
+                    phase_timing::QSA
+                });
+                if layer.is_recr {
+                    let gw = layer.gdn.as_ref().ok_or_else(|| {
+                        RunnerError::ModelLoad("qwen4exp: GDN weights missing".into())
+                    })?;
+                    let gs = state.gdn_states[il].as_mut().ok_or_else(|| {
+                        RunnerError::ModelLoad("qwen4exp: GDN state missing".into())
+                    })?;
+                    gdn_layer_forward(gw, &self.gdn_dims, gs, &attn_mix.mixed)?
+                } else {
+                    let qw = layer.qsa.as_ref().ok_or_else(|| {
+                        RunnerError::ModelLoad("qwen4exp: QSA weights missing".into())
+                    })?;
+                    let qs = state.qsa_states[il].as_mut().ok_or_else(|| {
+                        RunnerError::ModelLoad("qwen4exp: QSA state missing".into())
+                    })?;
+                    qwen4exp_attn_decode_step(
+                        &qsa_dims_from_cfg(cfg, il),
+                        qw,
+                        qs,
+                        &attn_mix.mixed,
+                        state.pos,
+                    )?
+                }
             };
             let inject = attn_mix.inject.as_ref().ok_or_else(|| {
                 RunnerError::ModelLoad("qwen4exp: layer mixer yielded no inject".into())
             })?;
-            trunk = hc_combine(&trunk, &block_out, inject, n_embd)?;
+            trunk = {
+                let _t = phase_timing::tick(phase_timing::HC_COMB_ATTN);
+                hc_combine(&trunk, &block_out, inject, n_embd)?
+            };
 
-            let ffn_mix = hc_mix(&trunk, &layer.hc_ffn, n_embd, eps)?;
+            let ffn_mix = {
+                let _t = phase_timing::tick(phase_timing::HC_MIX_FFN);
+                hc_mix(&trunk, &layer.hc_ffn, n_embd, eps)?
+            };
             let mw = MoeFfnWeights {
                 router: &layer.moe_router,
                 gate_exps: &layer.gate_exps,
@@ -372,13 +498,19 @@ impl Qwen4ExpModel<'_> {
                 down_dtype: layer.down_dtype,
                 gate_inp_shexp: &layer.gate_inp_shexp,
             };
-            let ffn_out = moe_ffn_forward(&ffn_mix.mixed, &mw, &layer.shared, cfg)?;
-            trunk = hc_combine(
-                &trunk,
-                &ffn_out,
-                ffn_mix.inject.as_ref().expect("layer mixer"),
-                n_embd,
-            )?;
+            let ffn_out = {
+                let _t = phase_timing::tick(phase_timing::MOE);
+                moe_ffn_forward(&ffn_mix.mixed, &mw, &layer.shared, cfg)?
+            };
+            trunk = {
+                let _t = phase_timing::tick(phase_timing::HC_COMB_FFN);
+                hc_combine(
+                    &trunk,
+                    &ffn_out,
+                    ffn_mix.inject.as_ref().expect("layer mixer"),
+                    n_embd,
+                )?
+            };
 
             if let Some(t) = traces.as_deref_mut() {
                 t.push(LayerTrace {
@@ -391,11 +523,23 @@ impl Qwen4ExpModel<'_> {
         }
 
         // Final mixer = output norm (:650-663): down-only, no inject.
-        let head_mix = hc_mix(&trunk, &self.head, n_embd, eps)?;
-        let logits = match &self.output_w {
-            // gemv_colmajor is infallible (length-checked by construction).
-            Some(w) => Some(gemv_colmajor(w, &head_mix.mixed, n_embd, cfg.vocab_size)),
-            None => None,
+        let head_mix = {
+            let _t = phase_timing::tick(phase_timing::HEAD_MIX);
+            hc_mix(&trunk, &self.head, n_embd, eps)?
+        };
+        let logits = {
+            let _t = phase_timing::tick(phase_timing::OUT_GEMV);
+            match &self.output_w {
+                // gemv_colmajor_par is infallible (length-checked by construction);
+                // row-parallel, bit-identical to the serial GEMV (stage 6b).
+                Some(w) => Some(gemv_colmajor_par(
+                    w,
+                    &head_mix.mixed,
+                    n_embd,
+                    cfg.vocab_size,
+                )),
+                None => None,
+            }
         };
 
         state.pos += 1;

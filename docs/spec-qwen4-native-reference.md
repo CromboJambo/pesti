@@ -1072,3 +1072,52 @@ conformance verdict for Qwen4-35B-A3B native.
 4. **Finer rayon splitting** if MoE still dominates after non-MoE work: 8
    tasks cap parallelism at 8-way; per-slab tasks or shared-expert overlap
    would use more of the 20 threads.
+
+### 16.4 Phase attribution — first measurement (stage 6b tooling)
+
+`PESTI_Q4_PHASE_TIMING=1` gates per-phase wall accumulators in
+`decode_step_emb` (13 slots; `phase_timing::report()`); the conformance
+example prints them after the native phase. Disabled overhead: one relaxed
+atomic load per site. Trace collection is not timed (production serves
+without traces).
+
+6-position replay, release, jambo (run-to-run wall variance ±15% — page
+cache/thermal; phase shares stable within a run):
+
+| Phase | s/step | Share |
+|---|---|---|
+| moe | 0.95–1.19 | ~54% |
+| gdn | 0.46 | ~22–26% |
+| out_gemv | 0.218 → 0.028 (post-16.5) | 10% → 1.6% |
+| qsa | 0.124 | ~6% |
+| hc_mix attn+ffn | 0.142 | ~7% |
+| ple gather+fwd | 0.045 | ~2% |
+| emb / hc_init / combs / head | <0.005 | ~0% |
+
+Phase sums ≈ wall (trace push negligible). Findings:
+
+- **MoE remains #1 after 6a rayon**: only ~2× of the possible 8× (8 expert
+  tasks; ~3.8 GB/token of f32 dequant writes + per-slab 4MB Vec allocs) →
+  memory/allocation-bound, not task-count-bound. Finer rayon splitting will
+  not help much; the levers are a dequant cache (removes repeated work) and/or
+  scratch-buffer reuse. **Caveat**: cache benefit scales with sequence length
+  — the 6-position artifact understates hot-expert reuse; evaluate on longer
+  runs (48-position gate artifact or synthetic generation).
+- **GDN is #2 (~26%)**: ~93ms/layer/step across recurrent layers for small
+  projections + recurrence — needs sub-phase attribution inside
+  `gdn_layer_forward` before optimizing.
+- **out_gemv matched the cost model** (311M MAC serial ≈ 0.22s/step) and was
+  the easiest win → 16.5.
+
+### 16.5 Stage 6b-i — rayon output GEMV (landed)
+
+- `gemv_colmajor_par` (qwen4exp_moe.rs): vocab-sized output GEMV rows spread
+  across the rayon pool; each row's dot keeps the serial order (stable
+  `Iterator::sum` does not reassociate fp reductions) → bit-identical by
+  construction. Unit test asserts `to_bits` equality vs serial on deterministic
+  input.
+- `decode_step_emb` logits use the par variant; expert GEMVs stay serial
+  inside their (already parallel) expert tasks — no nested oversubscription.
+- **Result**: out_gemv 0.218 → 0.028 s/step (**7.8×**); trace md5 exact match
+  vs pre-change baseline (`def30f07…`); report values identical; qwen4exp lib
+  tests 40/40 green.

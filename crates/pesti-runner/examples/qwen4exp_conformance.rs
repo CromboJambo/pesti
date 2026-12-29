@@ -28,7 +28,7 @@ use std::path::Path;
 
 use pesti_runner::llama::LlamaRunner;
 use pesti_runner::transformer::qwen4exp_gguf::load_qwen4exp_model;
-use pesti_runner::transformer::qwen4exp_model::{LayerTrace, Qwen4ExpState};
+use pesti_runner::transformer::qwen4exp_model::{LayerTrace, Qwen4ExpState, phase_timing};
 
 const MAGIC: &[u8; 8] = b"P4XCONF1";
 /// Fixed teacher-forced sequence (arbitrary valid ids < vocab; includes no
@@ -157,6 +157,20 @@ fn phase_native(gguf: &str, artifact: &str) {
     }
 
     let elapsed = t0.elapsed();
+    if std::env::var_os("PESTI_Q4_PHASE_TIMING").is_some() {
+        eprintln!("phase timing (cumulative over {n_pos} steps):");
+        for (name, secs) in phase_timing::report() {
+            eprintln!(
+                "  {name:<12} {secs:>8.3}s total  {:>7.3}s/step",
+                secs / n_pos as f64
+            );
+        }
+        eprintln!(
+            "  {:<12} {:>8.3}s wall (phase sums exclude trace collection)",
+            "wall",
+            elapsed.as_secs_f64()
+        );
+    }
     write_trace(&format!("{artifact}.trace"), &all_traces);
     let mean_r = pearson_sum / n_pos as f64;
     println!(

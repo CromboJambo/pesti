@@ -357,6 +357,57 @@ pub fn gemv_colmajor(w: &[f32], x: &[f32], in_dim: usize, out_dim: usize) -> Vec
         .collect()
 }
 
+/// Row-parallel [`gemv_colmajor`]: each output row is an independent dot
+/// product computed in the same sequential order as the serial version
+/// (stable `Iterator::sum` does not reassociate fp reductions), so results
+/// are bit-identical; rows spread across the rayon pool. Stage 6b: the
+/// vocab-sized output GEMV (~311M MACs/step) was 10% of decode wall on
+/// jambo while everything else around it parallelized.
+pub fn gemv_colmajor_par(w: &[f32], x: &[f32], in_dim: usize, out_dim: usize) -> Vec<f32> {
+    debug_assert_eq!(w.len(), in_dim * out_dim);
+    (0..out_dim)
+        .into_par_iter()
+        .map(|o| {
+            let col = &w[o * in_dim..(o + 1) * in_dim];
+            col.iter().zip(x).map(|(wi, xi)| wi * xi).sum()
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests_par_gemv {
+    use super::{gemv_colmajor, gemv_colmajor_par};
+
+    /// Deterministic xorshift64 → f32 in [-1, 1).
+    fn rnd_vec(n: usize, seed: &mut u64) -> Vec<f32> {
+        (0..n)
+            .map(|_| {
+                *seed ^= *seed << 13;
+                *seed ^= *seed >> 7;
+                *seed ^= *seed << 17;
+                (*seed >> 11) as f32 / (1u64 << 53) as f32 - 1.0
+            })
+            .collect()
+    }
+
+    #[test]
+    fn gemv_colmajor_par_is_bit_identical_to_serial() {
+        let (k, n) = (2048usize, 4096usize);
+        let mut seed = 0x5EED_1234_ABCD_u64;
+        let w = rnd_vec(k * n, &mut seed);
+        let x = rnd_vec(k, &mut seed);
+        let serial: Vec<u32> = gemv_colmajor(&w, &x, k, n)
+            .into_iter()
+            .map(|v| v.to_bits())
+            .collect();
+        let par: Vec<u32> = gemv_colmajor_par(&w, &x, k, n)
+            .into_iter()
+            .map(|v| v.to_bits())
+            .collect();
+        assert_eq!(serial, par, "par GEMV must be bit-identical to serial");
+    }
+}
+
 #[inline]
 fn silu(x: f32) -> f32 {
     x / (1.0 + (-x).exp())
