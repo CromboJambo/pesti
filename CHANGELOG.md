@@ -1,12 +1,14 @@
 # Changelog
 
-## [0.1.13] - 2026-12-29
+## [0.1.14] - 2026-12-29
 
 ### Changed
-- Bump version to 0.1.13
+- Bump version to 0.1.14
 
 ### Added
-- build(deps): switch to published llama-cpp forks; drop .deps patch machinery
+- build(release): ungate pesti-safetensors + pesti-plug-in for crates.io publishing
+
+## [0.1.13](https://github.com/CromboJambo/pesti/compare/v0.1.12...v0.1.13) (2026-12-29)
 
 ## [0.1.12](https://github.com/CromboJambo/pesti/compare/v0.1.11...v0.1.12) (2026-12-29)
 
