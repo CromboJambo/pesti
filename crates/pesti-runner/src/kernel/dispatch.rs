@@ -274,6 +274,7 @@ impl DispatchContext {
         }
         #[cfg(not(feature = "cuda"))]
         {
+            let _ = engine;
             None
         }
     }
@@ -301,6 +302,7 @@ impl DispatchContext {
 
     /// Build a memory manager that matches the engine's backend.
     fn build_memory(engine: &InferenceEngine) -> MemoryManager {
+        let _ = engine;
         #[cfg(feature = "cuda")]
         {
             if let (Some(stream), Some(info)) = (engine.cuda_stream(), engine.cuda_device_info())
@@ -422,6 +424,7 @@ impl DispatchContext {
 
     /// Build memory manager from an existing engine (mirrors build_memory logic).
     fn build_memory_from_engine(engine: &InferenceEngine) -> MemoryManager {
+        let _ = engine;
         #[cfg(feature = "cuda")]
         {
             if let (Some(stream), Some(info)) = (engine.cuda_stream(), engine.cuda_device_info())
@@ -792,7 +795,9 @@ impl DispatchContext {
         Ok(self.add_bias(result, bias, batch_size, out_features))
     }
 
-    /// CPU fallback path for linear (shared between CUDA and non-CUDA builds).
+    /// CPU fallback path for linear — used by `dispatch_linear` when the CUDA
+    /// bridge is unavailable at runtime.
+    #[cfg(feature = "cuda")]
     fn dispatch_linear_cpu_path(
         &self,
         x_f16: &[f16],
@@ -837,6 +842,7 @@ impl DispatchContext {
     }
 
     /// Add bias to result in-place. Returns the modified vector.
+    #[cfg(feature = "cuda")]
     fn add_bias(
         &self,
         mut result: Vec<f32>,
@@ -855,6 +861,7 @@ impl DispatchContext {
     }
 
     /// Transpose weights from [out, in] layout to [in, out] for GEMM.
+    #[cfg(feature = "cuda")]
     fn transpose_weights(weights: &[f16], k: usize, n: usize) -> Vec<f16> {
         let mut out = Vec::with_capacity(k * n);
         for i in 0..k {
@@ -1223,11 +1230,6 @@ impl AttentionDispatch {
         self.fused_decode_kernel.is_some()
     }
 
-    /// Check if fused attention kernel is available (CPU builds always false).
-    #[cfg(not(feature = "cuda"))]
-    fn has_fused_kernel(&self) -> bool {
-        false
-    }
     /// Compute scaled dot-product attention with dispatch.
     ///
     /// 1. Q/K/V projections (GPU or CPU via dispatch context)
@@ -1740,6 +1742,7 @@ impl AttentionDispatch {
 
     /// CPU RoPE fallback using candle tensor operations.
     /// Computes on CPU to minimize GPU memory pressure, then moves results back.
+    #[cfg(feature = "cuda")]
     fn rope_tensors_cpu(
         &self,
         q: &Tensor,
@@ -1923,6 +1926,8 @@ impl AttentionDispatch {
         delta_cache: &mut Option<DeltaKvCache>,
         scale: f32,
     ) -> Result<Vec<f32>, DispatchError> {
+        // Consumed only on CUDA paths (delta-cache push + delta decode kernel).
+        let _ = delta_cache;
         #[allow(unused_variables)]
         let embed_dim = self.num_heads * self.head_dim;
         #[allow(unused_variables)]

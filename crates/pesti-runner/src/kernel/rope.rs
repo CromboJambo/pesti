@@ -9,6 +9,7 @@ use crate::cuda_shim::{CudaFunction, CudaModule};
 use crate::kernel::device_buf::DeviceBuffer;
 #[cfg(feature = "cuda")]
 use cudarc::driver::safe::{CudaContext, CudaStream};
+#[cfg(feature = "cuda")]
 use std::sync::Arc;
 
 /// Trait for RoPE kernels (GPU or CPU implementations).

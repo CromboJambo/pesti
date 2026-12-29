@@ -46,13 +46,13 @@ impl MemoryManager {
 
 /// CPU memory backend (stub)
 #[derive(Clone)]
-pub struct CpuMemoryBackend {
-    capacity: usize,
-}
+pub struct CpuMemoryBackend {}
 
 impl CpuMemoryBackend {
-    pub fn new(capacity: usize) -> Self {
-        Self { capacity }
+    /// `capacity` is accepted for API parity with the real backend; the stub
+    /// performs no allocation, so nothing is stored.
+    pub fn new(_capacity: usize) -> Self {
+        Self {}
     }
 }
 

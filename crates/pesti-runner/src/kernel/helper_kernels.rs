@@ -4,6 +4,7 @@
 //! - Vector addition (residual connections)
 //! - SwiGLU activation (FFN gating)
 
+#[cfg(feature = "cuda")]
 use std::sync::Arc;
 
 #[cfg(feature = "cuda")]

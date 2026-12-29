@@ -202,9 +202,8 @@ impl Linear {
 
     /// Forward pass: y = x @ W^T + bias.
     pub fn forward(&self, x: &[f32], batch_size: usize) -> Vec<f32> {
-        let m = batch_size;
-        let k = self.in_features;
-        let n = self.out_features;
+        #[cfg(feature = "cuda")]
+        let (m, k, n) = (batch_size, self.in_features, self.out_features);
 
         // Try GPU GEMM path if kernel is available and weights are on device.
         #[cfg(feature = "cuda")]

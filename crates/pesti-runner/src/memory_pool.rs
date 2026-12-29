@@ -3,7 +3,9 @@
 //! Pre-allocates device memory in configurable chunks to amortize allocation overhead.
 //! Provides reusable buffers for benchmark runs and inference.
 
+#[cfg(feature = "cuda")]
 use std::collections::VecDeque;
+#[cfg(feature = "cuda")]
 use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "cuda")]
@@ -66,12 +68,16 @@ pub struct PoolStats {
 /// Device memory pool that pre-allocates buffers for reuse.
 pub struct MemoryPool {
     /// Pre-allocated buffers organized by size class.
+    #[cfg(feature = "cuda")]
     pools: Vec<Mutex<VecDeque<PooledBuffer>>>,
     /// Size classes corresponding to each pool.
+    #[cfg(feature = "cuda")]
     size_classes: Vec<usize>,
     /// Configuration.
+    #[cfg(feature = "cuda")]
     config: MemoryPoolConfig,
     /// Statistics.
+    #[cfg(feature = "cuda")]
     stats: Arc<Mutex<PoolStats>>,
 }
 

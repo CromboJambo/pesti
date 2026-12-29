@@ -245,13 +245,18 @@ impl Runtime {
                         ))
                     })?;
 
-            let mut llama_model =
+            let llama_model =
                 crate::transformer::LlamaModel::from_safetensors_weights(weights, llama_config)
                     .map_err(|e| {
                         crate::error::RunnerError::ModelLoad(format!(
                             "Failed to load model from safetensors: {e}"
                         ))
                     })?;
+
+            // Model mutation (GEMM / fused-kernel attach) is CUDA-only —
+            // shadow as mut so CPU builds don't carry an unneeded binding mode.
+            #[cfg(feature = "cuda")]
+            let mut llama_model = llama_model;
 
             // Phase 2a: Wire up GEMM kernel if CUDA is available
             #[cfg(feature = "cuda")]

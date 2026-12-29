@@ -3,9 +3,11 @@
 //! Supports the llama architecture family (llama, mistral, phi3, etc.)
 //! with standard tensor naming conventions.
 
+#[cfg(feature = "cuda")]
 use std::borrow::Cow;
 use std::path::Path;
 
+#[cfg(feature = "cuda")]
 use candle_core::Tensor;
 use pesti_gguf::types::GgufHeader;
 use std::sync::{Arc, Mutex};
@@ -17,7 +19,9 @@ use crate::kernel::dispatch::DispatchContext;
 use crate::kernel::q4k_kvcache::Q4KVCache;
 #[cfg(feature = "cuda")]
 use crate::kernel::rope::CudaRopeKernel;
-use crate::kernel::{GemmKernel, Kvcache, delta_kvcache::DeltaKvCache};
+#[cfg(feature = "cuda")]
+use crate::kernel::GemmKernel;
+use crate::kernel::{Kvcache, delta_kvcache::DeltaKvCache};
 use crate::model_loader::GgufHeaderExt;
 use crate::safetensors_weight_loader::SafetensorsWeights;
 use crate::transformer::gated_deltanet::GatedDeltaNetConfig;
@@ -1284,6 +1288,7 @@ impl LlamaModel {
     /// bridge GPU device (see `LinearDispatch::new`), so `forward_with_dispatch`
     /// no longer rebuilds the 24 `LayerDispatch`es (f32→f16 + clone) or
     /// re-uploads the full weight matrices on every forward call.
+    #[cfg(feature = "cuda")]
     fn build_dispatch_layers(
         layers: &[HybridBlock],
     ) -> Vec<Option<crate::kernel::dispatch::LayerDispatch>> {
@@ -1404,6 +1409,7 @@ impl LlamaModel {
     /// on the bridge GPU device, once. Returns `None` when the bridge is not
     /// CUDA-backed or the output layer is missing (CPU path transposes per
     /// call, as before).
+    #[cfg(feature = "cuda")]
     fn build_output_weight_t_gpu(
         output: &Option<Linear>,
         config: &LlamaConfig,
