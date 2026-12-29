@@ -1,14 +1,18 @@
 # Changelog
 
-## [0.1.9] - 2026-12-29
+## [0.1.10] - 2026-12-29
 
 ### Changed
-- Bump version to 0.1.9
+- Bump version to 0.1.10
 
 ### Added
-- docs(roadmap): full refresh from verified state — retire week-itemization, sync README/CHANGELOG
-- chore(plug-in): prune unused uuid + safetensors deps (manifest lint)
-- chore(publish): Phase A surgery — version fields on path deps + publish metadata
+- chore(deps): bump rusqlite to 0.42, clear RUSTSEC-2026-0459
+- docs: sync test-suite numbers + security-audit narrative
+- test(softmask): #[ignore] load-sensitive bench assertion
+- chore(deps): security bump — candle 0.11.1 (zip 9.10.1) + serde_json 1.0.157
+- ci(release): changelog layout — new-release block on top, filter empty unreleased stub
+
+## [0.1.9](https://github.com/CromboJambo/pesti/compare/v0.1.8...v0.1.9) (2026-12-29)
 
 ## [0.1.8](https://github.com/CromboJambo/pesti/compare/v0.1.7...v0.1.8) (2026-12-29)
 
