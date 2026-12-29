@@ -1,16 +1,19 @@
 # Changelog
 
-## [0.1.10] - 2026-12-29
+## [0.1.11] - 2026-12-29
 
 ### Changed
-- Bump version to 0.1.10
+- Bump version to 0.1.11
 
 ### Added
-- chore(deps): bump rusqlite to 0.42, clear RUSTSEC-2026-0459
-- docs: sync test-suite numbers + security-audit narrative
-- test(softmask): #[ignore] load-sensitive bench assertion
-- chore(deps): security bump — candle 0.11.1 (zip 9.10.1) + serde_json 1.0.157
-- ci(release): changelog layout — new-release block on top, filter empty unreleased stub
+- ci: rebuild ci.yml on release.yml's proven setup pattern
+- docs(roadmap): triage known issues with evidence
+- chore(examples): remove benchmark_pesti_runner fossil; rewrite BENCHMARKS.md to match reality
+- chore(deps): sync root Cargo.lock member versions to 0.1.10
+- style(runner): rustfmt model.rs import order
+- ci(security): security posture — dependabot config, standalone audit workflow, real SECURITY.md
+
+## [0.1.10](https://github.com/CromboJambo/pesti/compare/v0.1.9...v0.1.10) (2026-12-29)
 
 ## [0.1.9](https://github.com/CromboJambo/pesti/compare/v0.1.8...v0.1.9) (2026-12-29)
 
