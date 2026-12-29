@@ -10,7 +10,7 @@ PESTI follows [Semantic Versioning (SemVer)](https://semver.org/) with the follo
 
 ## Current Version
 
-**v0.1.1** — never cut. No git tag exists for it (the repo's only tag is `v0.1.0-pesti-structural-tokenizer`); the workspace version is currently 0.1.4. The CHANGELOG entry dated 2026-08-05 ("Initial Production Release") records intent, not a published release.
+**v0.1.5** — cut automatically on 2026-12-29 by the first successful run of the Release & Version Bump workflow (bump commit + tag `v0.1.5` on main). History: v0.1.1 was never cut; the repo's earlier only tag was `v0.1.0-pesti-structural-tokenizer`; the CHANGELOG entry dated 2026-08-05 ("Initial Production Release") records intent, not a published release.
 
 ## Release Checklist
 
@@ -24,33 +24,34 @@ PESTI follows [Semantic Versioning (SemVer)](https://semver.org/) with the follo
 ### Release Steps
 
 #### Option A: Automated (GitHub Actions)
-1. Push to `main` branch → CI runs automatically
-2. Trigger "Release & Version Bump" workflow manually
-3. Select version bump type: `patch`, `minor`, or `major`
-4. Workflow updates versions and creates tag
+1. Push to `main` → the "Release & Version Bump" workflow runs automatically (default: patch bump)
+2. Or trigger it manually via workflow_dispatch, selecting `patch`, `minor`, or `major`
+3. Workflow verifies the build, bumps `[workspace.package]` version (members inherit),
+   regenerates CHANGELOG.md, commits, and tags — GITHUB_TOKEN pushes don't re-trigger
+   the workflow, so there's no loop
 
 #### Option B: Manual
 ```bash
-# 1. Update version in root Cargo.toml
-sed -i 's/^version = "[0-9]\+\.[0-9]\+\.[0-9]\+"/version = "0.1.1"/g' Cargo.toml
+# 1. Update version in root Cargo.toml ([workspace.package]) — members inherit
+sed -i 's/^version = "[0-9]\+\.[0-9]\+\.[0-9]+"/version = "0.1.6"/g' Cargo.toml
 
-# 2. Update individual package versions (if not workspace-managed)
-for TOML in */Cargo.toml; do
-  if grep -q "version.workspace = true" "$TOML"; then
-    continue
-  fi
-  sed -i 's/^version = "[0-9]\+\.[0-9]\+\.[0-9]\+"/version = "0.1.1"/g' "$TOML"
-done
+# 2. Align the workspace-excluded crate (members need no edit; pesti-gguf,
+#    pesti-expert-cache, and pesti-structural-tokenizer version independently)
+sed -i 's/^version = "[0-9]\+\.[0-9]\+\.[0-9]+"/version = "0.1.6"/' crates/pesti-conformance/Cargo.toml
 
-# 3. Generate changelog
+# 3. Regenerate lockfiles with the new versions (no build needed)
+cargo metadata --format-version 1 > /dev/null
+(cd crates/pesti-conformance && cargo metadata --format-version 1 > /dev/null)
+
+# 4. Generate changelog
 conventional-changelog -p angular -r 0 > CHANGELOG.md
 
-# 4. Commit and tag
-git add Cargo.toml */Cargo.toml CHANGELOG.md
-git commit -m "chore: bump version to 0.1.1"
-git tag v0.1.1
+# 5. Commit and tag
+git add Cargo.toml Cargo.lock CHANGELOG.md crates/pesti-conformance/Cargo.toml crates/pesti-conformance/Cargo.lock
+git commit -m "chore: bump version to 0.1.6"
+git tag v0.1.6
 git push
-git push origin v0.1.1
+git push origin v0.1.6
 ```
 
 ### Post-Release

@@ -1,6 +1,6 @@
 [package]
 name = "qwen2-bpe"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 description = "Pure Rust implementation of Qwen2's custom byte-level BPE tokenizer"
 license = "MIT"

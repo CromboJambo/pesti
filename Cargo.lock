@@ -2750,7 +2750,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-durable-objects"
-version = "0.1.0"
+version = "0.1.5"
 dependencies = [
  "mirror-log",
  "serde",
@@ -2821,7 +2821,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-gguf-cli"
-version = "0.1.0"
+version = "0.1.5"
 dependencies = [
  "clap",
  "pesti-gguf 0.2.5",
@@ -2833,7 +2833,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-mcp-server"
-version = "0.1.3"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "pesti-structural-tokenizer",
@@ -2864,7 +2864,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-runner"
-version = "0.1.2"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -3188,7 +3188,7 @@ dependencies = [
 
 [[package]]
 name = "qwen2-bpe"
-version = "0.1.0"
+version = "0.1.5"
 dependencies = [
  "serde_json",
  "thiserror 2.0.21",
