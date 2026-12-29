@@ -2573,7 +2573,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pesti-cli"
-version = "0.1.12"
+version = "0.1.15"
 dependencies = [
  "anyhow",
  "clap",
@@ -2585,7 +2585,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-durable-objects"
-version = "0.1.12"
+version = "0.1.15"
 dependencies = [
  "mirror-log",
  "serde",
@@ -2598,11 +2598,11 @@ dependencies = [
 
 [[package]]
 name = "pesti-embeddings"
-version = "0.1.12"
+version = "0.1.15"
 dependencies = [
  "anyhow",
  "clap",
- "pesti-gguf 0.2.5 (registry+https://github.com/rust-lang/crates.io-index)",
+ "pesti-gguf",
  "pesti-runner",
  "pesti-structural",
  "pesti-structural-tokenizer",
@@ -2613,7 +2613,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-expert-cache"
-version = "0.1.12"
+version = "0.1.15"
 dependencies = [
  "criterion 0.8.2",
  "cudarc",
@@ -2629,7 +2629,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-gguf"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "clap",
  "criterion 0.5.1",
@@ -2642,22 +2642,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "pesti-gguf"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e515c238d1fbf268ce1ab5a9e625ab1404c3d50cf55482d179fb5227923e1f5b"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.27",
-]
-
-[[package]]
 name = "pesti-gguf-cli"
-version = "0.1.12"
+version = "0.1.15"
 dependencies = [
  "clap",
- "pesti-gguf 0.2.5",
+ "pesti-gguf",
  "serde_json",
  "tempfile",
  "tracing",
@@ -2693,7 +2682,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-mcp-server"
-version = "0.1.12"
+version = "0.1.15"
 dependencies = [
  "anyhow",
  "pesti-structural-tokenizer",
@@ -2708,7 +2697,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-plug-in"
-version = "0.1.12"
+version = "0.1.15"
 dependencies = [
  "chrono",
  "pesti-safetensors",
@@ -2722,7 +2711,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-runner"
-version = "0.1.12"
+version = "0.1.15"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -2734,7 +2723,7 @@ dependencies = [
  "memmap2",
  "ndarray",
  "nvml-wrapper",
- "pesti-gguf 0.2.5",
+ "pesti-gguf",
  "pesti-llama-cpp-2",
  "pesti-llama-cpp-sys-2",
  "pesti-plug-in",
@@ -2760,13 +2749,13 @@ dependencies = [
 
 [[package]]
 name = "pesti-safetensors"
-version = "0.1.12"
+version = "0.1.15"
 dependencies = [
  "chrono",
  "half",
  "hex",
  "path-absolutize",
- "pesti-gguf 0.2.5",
+ "pesti-gguf",
  "rusqlite",
  "safetensors 0.7.0",
  "serde",
@@ -2780,7 +2769,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-server"
-version = "0.1.12"
+version = "0.1.15"
 dependencies = [
  "async-stream",
  "axum",
@@ -2796,13 +2785,13 @@ dependencies = [
 
 [[package]]
 name = "pesti-state"
-version = "0.1.12"
+version = "0.1.15"
 dependencies = [
  "chrono",
  "clap",
  "hex",
  "pesti-durable-objects",
- "pesti-gguf 0.2.5",
+ "pesti-gguf",
  "pesti-weightspace",
  "rusqlite",
  "serde",
@@ -2815,7 +2804,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-structural"
-version = "0.1.12"
+version = "0.1.15"
 dependencies = [
  "serde",
  "serde_json",
@@ -2834,7 +2823,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-studio"
-version = "0.1.12"
+version = "0.1.15"
 dependencies = [
  "anyhow",
  "clap",
@@ -2849,7 +2838,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-training"
-version = "0.1.12"
+version = "0.1.15"
 dependencies = [
  "pesti-runner",
  "qwen2-bpe",
@@ -2862,11 +2851,11 @@ dependencies = [
 
 [[package]]
 name = "pesti-weightspace"
-version = "0.1.12"
+version = "0.1.15"
 dependencies = [
  "chrono",
  "half",
- "pesti-gguf 0.2.5",
+ "pesti-gguf",
  "pesti-runner",
  "pesti-safetensors",
  "pesti-state",
@@ -3040,7 +3029,7 @@ dependencies = [
 
 [[package]]
 name = "qwen2-bpe"
-version = "0.1.12"
+version = "0.1.15"
 dependencies = [
  "serde_json",
  "thiserror 2.0.27",

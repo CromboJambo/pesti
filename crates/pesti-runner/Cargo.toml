@@ -1,6 +1,8 @@
 [package]
 name = "pesti-runner"
 version.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Core inference engine for PESTI: pure-Rust GGUF transformer stack with CUDA dispatch and a llama.cpp FFI backend"
 edition = "2024"
 

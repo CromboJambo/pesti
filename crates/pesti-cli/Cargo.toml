@@ -1,6 +1,7 @@
 [package]
 name = "pesti-cli"
 version.workspace = true
+repository.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
