@@ -1,12 +1,19 @@
 # Changelog
 
-## [0.1.15] - 2026-12-29
+## [0.1.16] - 2026-12-29
 
 ### Changed
-- Bump version to 0.1.15
+- Bump version to 0.1.16
 
 ### Added
-- chore(pesti-gguf): release 0.2.6 — split-GGUF loading + cleanup (publish prerequisite)
+- fix(manifests): inherited license/repository on publish-target crates
+
+
+### Bug Fixes
+
+* **manifests:** inherited license/repository on publish-target crates ([5aaf6ee](https://github.com/CromboJambo/pesti/commit/5aaf6eef35c4e84f7de32318a2e8125170a1b550))
+
+## [0.1.15](https://github.com/CromboJambo/pesti/compare/v0.1.14...v0.1.15) (2026-12-29)
 
 ## [0.1.14](https://github.com/CromboJambo/pesti/compare/v0.1.13...v0.1.14) (2026-12-29)
 
