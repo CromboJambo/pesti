@@ -51,8 +51,10 @@ pesti-plug-in = { path = "crates/llm-plug-in", version = "0.1" }
 pesti-safetensors = { path = "crates/pesti-safetensors", version = "0.1" }
 
 # LLM inference (FFI path)
-llama-cpp-2 = "0.1.146"
-llama-cpp-sys-2 = "0.1.146"
+# Forks published 2026-12-29 (qwen4 delta until an upstream release carries it);
+# package-renamed so member dep keys, feature refs, and extern names stay stable.
+llama-cpp-2 = { package = "pesti-llama-cpp-2", version = "0.1.161" }
+llama-cpp-sys-2 = { package = "pesti-llama-cpp-sys-2", version = "0.1.161" }
 
 # Encoding support
 encoding_rs = "0.8"
@@ -140,10 +142,10 @@ reqwest = { version = "0.12", features = ["json", "blocking"] }
 inherits = "release"
 debug = 2
 
-# Local fork with the qwen4 pre-tokenizer registration cherry-picked from
-# llama.cpp master (QWEN35 splitter + ignore_merges). Remove this section and
-# .deps/llama-cpp-sys-2 once a released llama-cpp-sys-2 carries it upstream.
-[patch.crates-io]
-llama-cpp-sys-2 = { path = ".deps/llama-cpp-sys-2" }
+# qwen4 pre-tokenizer fork: superseded 2026-12-29 by the published crates
+# pesti-llama-cpp-sys-2 / pesti-llama-cpp-2 (see [workspace.dependencies] above).
+# The local .deps/ reconstruction is no longer referenced by any manifest;
+# CI's reconstruct steps are dead-but-harmless until cleaned up. Removal
+# condition: an upstream llama-cpp-sys-2 release whose bundle carries the delta.
 
 

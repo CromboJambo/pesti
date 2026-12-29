@@ -85,17 +85,29 @@ Resolved this pass (2026-12-29): `benchmark_pesti_runner.rs` compile rot — fos
 breakage — rebuilt on release.yml's proven setup pattern (mirror-lab clone + `.deps/`
 reconstruction, default features, stable toolchain, advisory clippy); fmt debt — cleared.
 
-Fork tracking: llama-cpp-sys-2 qwen4 patch (`patches/llama-cpp-sys-2-qwen4-pretokenize.patch`)
-— upstream utilityai/llama-cpp-rs **main already carries qwen4 pretokenization** (submodule
-bump `6edb00f`, 2026-12-23; verified in pinned llama-vocab.cpp). The crates.io release
-(0.1.161, published 2026-11-03) predates it. No upstream PR needed; remove the
-`[patch.crates-io]` entry + patch file when a released version's bundle includes it.
+Fork tracking: llama-cpp-sys-2 qwen4 patch — **superseded by published forks**
+(2026-12-29): `pesti-llama-cpp-sys-2` 0.1.161 and `pesti-llama-cpp-2` 0.1.161 on
+crates.io (wrapper forked at the lockfile-resolved version, not the workspace
+entry literal — .146 references APIs removed before sys .161). Workspace deps
+use `package = ...` renames so member keys, feature refs (`llama-cpp-cuda =
+["llama-cpp-2/cuda"]`), and extern names are unchanged; `[patch.crates-io]`
+removed; `.deps/` no longer referenced (kept on disk as fallback). Upstream main
+already carries qwen4 (submodule bump `6edb00f`, 2026-12-23); removal condition:
+an upstream release whose bundle includes the delta → switch back to registry
+names, delete fork deps. CI's `.deps/` reconstruct steps are dead-but-harmless
+until cleaned up (follow-up).
 
-Dependabot cargo version updates: **removed** (added then removed same day) — any cargo
-resolution in this workspace needs the mirror-lab sibling clone and `.deps/` llama-cpp
-reconstruction; Dependabot's fresh checkout has neither (verified: fresh-clone `cargo
-metadata` fails on the durable-objects path dep). Security coverage = weekly audit.yml
-gate (parses Cargo.lock directly, works bare); version bumps are manual.
+Dependabot cargo version updates: **removed** (added then removed same day) —
+any cargo resolution in a fresh clone needs the mirror-lab sibling for the
+durable-objects `mirror-log` path dep (verified: fresh-clone `cargo metadata`
+fails there), and Dependabot does neither sibling clones nor `.deps/`
+reconstruction. The llama-cpp coupling is now gone (published forks); the
+remaining blocker is publishing mirror-lab's unpublished closure — mirror-wit →
+mirror-kernel (path dep on wit, no version) → mirror-log 0.1.10 (in-tree bump
+with rusqlite 0.42; published 0.1.9 is graph-incompatible with pesti's rusqlite
+^0.42). `async-honesty` 0.1.0 is already published. Security coverage meanwhile
+= weekly audit.yml gate (parses Cargo.lock directly, works bare); version bumps
+are manual.
 
 Retired earlier this pass: "pesti-safetensors: 4 failing tests" — verified 42/42 passing.
 
