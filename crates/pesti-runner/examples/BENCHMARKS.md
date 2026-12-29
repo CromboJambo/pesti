@@ -1,37 +1,29 @@
 # Pesti Runner Benchmarks
 
-## Authoritative Benchmarks
+Current benchmark suite lives in `crates/pesti-runner/examples/`. Run from repo root:
+`cargo run --release -p pesti-runner --example <name>` — check each example's docstring
+for model-path arguments and feature requirements (cuda variants need `--features cuda`).
 
-### `benchmark_pesti_runner.rs` (Primary)
-- **Purpose:** End-to-end token generation speed with kernel timing breakdown
-- **What it measures:** Real tok/s including all overhead (model loading, encoding, prefill, decode)
-- **Why authoritative:** Measures actual user-facing performance; includes integrated profiling
-- **Usage:** `cargo run --release --features cuda --example benchmark_pesti_runner`
+## Primary A/B Tools
 
-### `benchmark_kernel_timing.rs` (Optimization Tool)
-- **Purpose:** Per-kernel timing breakdown for identifying bottlenecks
-- **What it measures:** Individual kernel execution times (GEMM, attention, etc.)
-- **Why useful:** Essential for optimization work — shows where time is spent
-- **Usage:** `cargo run --release --features cuda --example benchmark_kernel_timing`
+- **`benchmark_tok.rs`** — decode tok/s A/B; the ROADMAP-sanctioned measurement for
+  kernel/dispatch changes.
+- **`benchmark_native_vs_ffi.rs`** — native engine vs llama.cpp FFI backend: parity + speed.
+- **`benchmark_kernel_timing.rs`** — per-kernel timing breakdown (GEMM, attention) for
+  bottleneck identification.
 
-## Deprecated Benchmarks
+## Specialized Probes
 
-All other benchmarks have been moved to `examples-disabled/`. They were either:
-- Redundant with the authoritative benchmarks
-- Specific to past optimization sprints (phase-specific)
-- CPU-only tests not relevant for GPU optimization
-- Using outdated model loading paths
+`benchmark_kvcache_q4k.rs` · `benchmark_long_seq.rs` · `benchmark_cublaslt_shapes.rs` ·
+`benchmark_pure_vs_ffi.rs` / `benchmark_pure_only.rs` · `benchmark_profile.rs` ·
+`benchmark_cpu_vs_gpu.rs` · `benchmark_tok_q4k.rs`
 
-To restore any deprecated benchmark, move it back from `examples-disabled/` to `examples/`.
+Sprint-era probe files also live in this directory; they are kept for reference, not
+maintained. The root-level `examples/benchmark_pesti_runner.rs` fossil was removed
+2026-12-29 — it referenced pre-monorepo paths and model artifacts absent from the tree,
+and was never compiled by the virtual workspace.
 
-## Benchmark Results (Qwen2.5-0.5B-Instruct-Q4_K_M)
+## Performance History
 
-| Date | tok/s | Notes |
-|------|-------|-------|
-| 2026-10-13 | 16.64 | cuBLASLt algo caching, GEMM weight caching |
-
-## Target
-
-- llama.cpp CPU baseline: ~141 tok/s (Q4_0)
-- Current gap: ~8.5x slower on GPU than CPU competitor
-- Primary bottleneck: GEMM (74.9% of decode time), attention (25.0%)
+Historical benchmark results and target gaps live in [CHANGELOG.md](../../../CHANGELOG.md)
+(Performance History section), not here — this file tracks what to run, not stale numbers.
