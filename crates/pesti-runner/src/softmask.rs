@@ -654,6 +654,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "timing assertion is load-sensitive — fails under parallel-suite contention; run in isolation"]
     fn bench_segmented_vs_masked_causal() {
         use std::time::Instant;
 
