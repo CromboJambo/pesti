@@ -85,6 +85,18 @@ Resolved this pass (2026-12-29): `benchmark_pesti_runner.rs` compile rot — fos
 breakage — rebuilt on release.yml's proven setup pattern (mirror-lab clone + `.deps/`
 reconstruction, default features, stable toolchain, advisory clippy); fmt debt — cleared.
 
+Fork tracking: llama-cpp-sys-2 qwen4 patch (`patches/llama-cpp-sys-2-qwen4-pretokenize.patch`)
+— upstream utilityai/llama-cpp-rs **main already carries qwen4 pretokenization** (submodule
+bump `6edb00f`, 2026-12-23; verified in pinned llama-vocab.cpp). The crates.io release
+(0.1.161, published 2026-11-03) predates it. No upstream PR needed; remove the
+`[patch.crates-io]` entry + patch file when a released version's bundle includes it.
+
+Dependabot cargo version updates: **removed** (added then removed same day) — any cargo
+resolution in this workspace needs the mirror-lab sibling clone and `.deps/` llama-cpp
+reconstruction; Dependabot's fresh checkout has neither (verified: fresh-clone `cargo
+metadata` fails on the durable-objects path dep). Security coverage = weekly audit.yml
+gate (parses Cargo.lock directly, works bare); version bumps are manual.
+
 Retired earlier this pass: "pesti-safetensors: 4 failing tests" — verified 42/42 passing.
 
 ## Roadmap Hierarchy
