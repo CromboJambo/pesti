@@ -39,9 +39,13 @@ report thread discusses migration before release.
 
 - `cargo audit` runs as a CI gate (`.github/workflows/audit.yml`) on push, PR,
   and a weekly schedule — the schedule catches RUSTSEC-only advisories that
-  never surface as Dependabot alerts against an unchanged lockfile.
-- Dependabot opens weekly cargo PRs: minor+patch grouped into one PR, majors
-  individually (`.github/dependabot.yml`).
+  never surface as Dependabot alerts against an unchanged lockfile. It parses
+  `Cargo.lock` directly, so it works in a bare checkout.
+- No Dependabot cargo version updates: this workspace requires the mirror-lab
+  sibling clone and a `.deps/` llama-cpp reconstruction for *any* cargo
+  resolution (verified 2026-12-29 — fresh-clone `cargo metadata` fails on the
+  durable-objects path dep), and Dependabot does neither. Version bumps are
+  done manually on dev machines; security coverage is the audit gate above.
 - Status at 2026-12-29: **0 known vulnerabilities**. Remaining advisories are
   warnings-class (unmaintained/yanked transitives), tracked in ROADMAP known
   issues.
