@@ -1,6 +1,14 @@
 # Changelog
 
-# [](https://github.com/CromboJambo/pesti/compare/v0.1.8...v) (2026-12-29)
+## [0.1.9] - 2026-12-29
+
+### Changed
+- Bump version to 0.1.9
+
+### Added
+- docs(roadmap): full refresh from verified state — retire week-itemization, sync README/CHANGELOG
+- chore(plug-in): prune unused uuid + safetensors deps (manifest lint)
+- chore(publish): Phase A surgery — version fields on path deps + publish metadata
 
 ## [0.1.8](https://github.com/CromboJambo/pesti/compare/v0.1.7...v0.1.8) (2026-12-29)
 
@@ -398,15 +406,6 @@
 * **benchmark:** use llama.cpp FFI for tokenization, pesti-runner for inference only ([31fd1c8](https://github.com/CromboJambo/pesti/commit/31fd1c8fd69c04348e2b917c692394e9698447c0))
 * **cuda:** restore original Phase 1 working CudaBridge implementation ([a575321](https://github.com/CromboJambo/pesti/commit/a5753210ceb9f5d91276042b3553ef819c3ccf37))
 
-## [0.1.9] - 2026-12-29
-
-### Changed
-- Bump version to 0.1.9
-
-### Added
-- docs(roadmap): full refresh from verified state — retire week-itemization, sync README/CHANGELOG
-- chore(plug-in): prune unused uuid + safetensors deps (manifest lint)
-- chore(publish): Phase A surgery — version fields on path deps + publish metadata
 <!-- preserved-history -->
 
 # Hand-Written History

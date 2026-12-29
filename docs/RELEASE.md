@@ -44,7 +44,11 @@ cargo metadata --format-version 1 > /dev/null
 (cd crates/pesti-conformance && cargo metadata --format-version 1 > /dev/null)
 
 # 4. Regenerate the generated log, preserving hand-written history below the marker
-{ echo "# Changelog"; echo ""; conventional-changelog -p angular -r 0; } > /tmp/cl.md
+#    (NEW_VERSION = the version you're cutting; layout mirrors release.yml —
+#    new-release block first, empty conventional-changelog "unreleased" stub
+#    headings filtered out)
+NEW_VERSION=0.1.9
+{ echo "# Changelog"; echo ""; echo "## [${NEW_VERSION}] - $(date +%Y-%m-%d)"; echo ""; echo "### Changed"; echo "- Bump version to ${NEW_VERSION}"; echo ""; echo "### Added"; git log --pretty=format:"- %s" $(git describe --tags --abbrev=0 HEAD^)..HEAD 2>/dev/null || true; echo ""; conventional-changelog -p angular -r 0 > /tmp/cc_raw.md; sed -E '/^#+ \[\]\(.*\) \([0-9]{4}-[0-9]{2}-[0-9]{2}\)$/d' /tmp/cc_raw.md; echo ""; } > /tmp/cl.md
 grep -q '^<!-- preserved-history -->' CHANGELOG.md && sed -n '/^<!-- preserved-history -->/,$p' CHANGELOG.md >> /tmp/cl.md
 mv /tmp/cl.md CHANGELOG.md
 

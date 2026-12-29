@@ -163,8 +163,8 @@ jobs:
           {
             echo "# Changelog"
             echo ""
-            conventional-changelog -p angular -r 0
-            echo ""
+            # New-release block first — readers expect the newest release at top;
+            # conventional-changelog sections (newest tagged release first) follow.
             echo "## [${NEW_VERSION}] - $(date +%Y-%m-%d)"
             echo ""
             echo "### Changed"
@@ -172,6 +172,14 @@ jobs:
             echo ""
             echo "### Added"
             git log --pretty=format:"- %s" $(git describe --tags --abbrev=0 HEAD^)..HEAD 2>/dev/null || true
+            echo ""
+            # conventional-changelog emits an empty "unreleased" stub heading
+            # (e.g. "# [](compare/vX...v)") when every commit since the last tag
+            # is a preset-excluded type (chore/docs/ci). Filter empty-link
+            # headings; temp file keeps bash -e failure semantics (a pipe to sed
+            # would mask a conventional-changelog crash).
+            conventional-changelog -p angular -r 0 > /tmp/cc_raw.md
+            sed -E '/^#+ \[\]\(.*\) \([0-9]{4}-[0-9]{2}-[0-9]{2}\)$/d' /tmp/cc_raw.md
             echo ""
           } > /tmp/cl_head.md
           # Preserve hand-written history (README narrative) below the marker —
