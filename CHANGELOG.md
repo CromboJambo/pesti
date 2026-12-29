@@ -1,10 +1,13 @@
 # Changelog
 
-All notable changes to PESTI. The generated release log below is
-rewritten by conventional-changelog on each release; the hand-written history
-at the bottom (below its marker) is preserved across regenerations.
+# [](https://github.com/CromboJambo/pesti/compare/v0.1.6...v) (2026-12-29)
 
-# [](https://github.com/CromboJambo/pesti/compare/v0.1.5...v) (2026-12-29)
+
+### Bug Fixes
+
+* **lints:** cfg-gate cuda-only code paths — no-cuda build 17 warnings → 0 ([f3bb1d3](https://github.com/CromboJambo/pesti/commit/f3bb1d3a0fcde28dcd061d2f38792df5e9f3b853))
+
+## [0.1.6](https://github.com/CromboJambo/pesti/compare/v0.1.5...v0.1.6) (2026-12-29)
 
 ## [0.1.5](https://github.com/CromboJambo/pesti/compare/v0.1.0-pesti-structural-tokenizer...v0.1.5) (2026-12-29)
 
@@ -390,15 +393,18 @@ at the bottom (below its marker) is preserved across regenerations.
 
 * **benchmark:** use llama.cpp FFI for tokenization, pesti-runner for inference only ([31fd1c8](https://github.com/CromboJambo/pesti/commit/31fd1c8fd69c04348e2b917c692394e9698447c0))
 * **cuda:** restore original Phase 1 working CudaBridge implementation ([a575321](https://github.com/CromboJambo/pesti/commit/a5753210ceb9f5d91276042b3553ef819c3ccf37))
-## [0.1.6] - 2026-12-29
+
+## [0.1.7] - 2026-12-29
 
 ### Changed
-- Bump version to 0.1.6
+- Bump version to 0.1.7
 
 ### Added
-- chore(release): inherit workspace version across members; align conformance
-- docs(readme): refresh stale audit claims — test counts, cuda feature semantics, crate tree
-- chore: sync Cargo.lock with v0.1.5 version bump
+- ci(release): bump workspace-excluded conformance manifest with releases
+- docs: par down README — narrative history moved to CHANGELOG preserved section
+- ci(release): preserve hand-written changelog history across regenerations
+- chore(deps): prune unused dependencies; feature-gate nvml-wrapper + gguf serde_json
+- fix(lints): cfg-gate cuda-only code paths — no-cuda build 17 warnings → 0
 <!-- preserved-history -->
 
 # Hand-Written History
