@@ -414,6 +414,13 @@ release; everything below it is preserved verbatim. CI keys on the
 
 ## Recent Work
 
+### Late December 2026 (post-week-52) — release automation & publishing readiness
+
+- **Release loop closed end-to-end** (v0.1.6→v0.1.8): divergence rebase; changelog preservation marker verified in production across two bot runs; conformance manifest+lock auto-sync fixed (bump-loop and staging glob gaps); stale root Cargo.lock discovered and refreshed.
+- **README/CHANGELOG par-down**: README 409 → 259 lines (current-state reference only); narrative history moved below the preservation marker with a regeneration-proof workflow step.
+- **crates.io readiness audit + Phase A surgery** (`e55e67b` + `84cdcaf`): version requirements on every versionless path dep (workspace crates → 0.1, gguf → 0.2, mirror-log verified == published 0.1.9); workspace repository metadata; publish-first set (qwen2-bpe, pesti-structural, pesti-expert-cache, pesti-mcp-server) with minimal READMEs; qwen2-bpe packaging-verified; unused plug-in deps pruned (uuid, safetensors — 42/42 safetensors tests re-verified).
+- **Roadmap refresh**: root ROADMAP.md rewritten from verified state; docs/ROADMAP.md week-itemization retired (findings already preserved above); dead spec links fixed; stale known-issues lines retired against re-run tests.
+
 ### Weeks 50-52 — December 2026
 
 - **Qwen4exp native inference** (through stage 6b): decode-phase timing instrumentation and rayon output GEMV, shipped bit-identical (trace md5 verified through every change); expert-slab LRU cache measured a net loss and stays dormant; MoE floor cost model documented in spec §16.8.

@@ -36,14 +36,15 @@ burn rather than just call them:
   independent pure-numpy reference.
 - **A CUDA dispatch path** (`cudarc`-based) for GPU kernels, feature-gated so
   the crate compiles and the parser/dequant layer runs without a GPU.
-- **pesti-runner**: inference engine with F16 compute via cuBLAS Hgemm — ~73 tok/s measured on Qwen2.5-0.5B-Instruct (RTX 3070 Ti) after architecture simplification and persistent weight caching (point-in-time Week 29 measurement; no benchmark artifact committed — re-run before relying on it). Experimental hybrid Gated DeltaNet + MoE FFN support (Qwen3.5); see the correction note in [ROADMAP.md](ROADMAP.md).
+- **pesti-runner**: inference engine — llama.cpp FFI backend for production speed plus a native pure-Rust transformer path that is the active conformance frontier: token-for-token agreement with the FFI oracle on the Qwen2.5 family, hybrid DeltaNet/MoE models through stage 4 (Qwen3.5-4B BF16: 64/64 top-1 vs llama.cpp). Last committed GPU benchmark: 65.5 tok/s best config ([docs/benchmarks/BASELINE-RERUN-2026-12-27.md](docs/benchmarks/BASELINE-RERUN-2026-12-27.md)); native CPU decode ladder reached ~34 tok/s on Qwen2.5-Coder-1.5B (jambo, 2026-12-29).
 - **pesti-structural-tokenizer** — AST-based Rust code tokenizer for LLM code understanding. Published to crates.io as `pesti-structural-tokenizer` (v0.1.2); in-tree version is 0.1.5.
 
 The headline capability is **conformance**: forward-pass fixes are checked
 against `conformance-corpus/ref_forward.py` (an independent numpy oracle), not
-just "it compiles" or "it runs." (Caveat: the Qwen3.5 DeltaNet *native*
-reference was found non-conformant on 2026-09-12 — see the correction note in
-[ROADMAP.md](ROADMAP.md).)
+just "it compiles" or "it runs." (The Qwen3.5 DeltaNet native reference was rebuilt after a 2026-09-12
+non-conformance finding — stage 4 conformance now passes 64/64 top-1 vs
+llama.cpp on BF16; see [CHANGELOG.md](CHANGELOG.md) and
+docs/spec-qwen35-native-reference.md.)
 
 Narrative history — milestones, the performance journey, conformance results —
 lives in [CHANGELOG.md](CHANGELOG.md): generated release log on top, hand-written
@@ -87,8 +88,8 @@ cargo test -p pesti-runner --features cuda --lib
 | Coherent CPU text generation | `"The capital of France is"` → `"Paris. It is the largest city in Europe..."` |
 | Self-contained GGUF tokenizer | Fox-sentence encodes to `[785, 3974, 13876, 38835, 34208, 916, 279, 15678, 5562, 13]`, matches HF reference |
 | Library test suite | **296 passed / 0 failed / 1 ignored** (`cargo test -p pesti-runner --features cuda --lib`, verified 2026-12-29 at current HEAD) |
-| pesti-runner F16 GPU inference | **~73 tok/s** on Qwen2.5-0.5B-Instruct-Q4_K_M (RTX 3070 Ti) — after persistent weight caching + GQA optimization (4.5x speedup from post-refactor baseline of ~16 tok/s); point-in-time measurement, no benchmark artifact committed |
-| Hybrid DeltaNet/MoE inference | **~12.5 tok/s** on Qwen3.5-4B — this is the llama.cpp-FFI baseline (CPU path), not a native-path measurement; see correction note in [ROADMAP.md](ROADMAP.md) |
+| pesti-runner F16 GPU inference | **65.5 tok/s** best config (large-batch, ctx=8192/batch=1024) on Qwen2.5-0.5B-Q4_K_M — committed artifact [BASELINE-RERUN-2026-12-27](docs/benchmarks/BASELINE-RERUN-2026-12-27.md); the Week-29 ~73 tok/s figure's model file is now a 447-byte stub |
+| Hybrid DeltaNet/MoE native path | **Qwen3.5-4B BF16 conformance complete (stage 4):** 64/64 top-1 vs llama.cpp, Pearson r=1.0; quantized-hybrid loading panics (open — see ROADMAP known issues). The historical ~12.5 tok/s figure was the FFI CPU baseline |
 | llama.cpp FFI runner | ~218 tok/s on TinyLlama-1.1B, consistent across Q3_K_M–Q8_0 (historical, no committed artifact — recorded in `test_models/README.md`; removed from the runner README in the 2026-12-14 audit) |
 | pesti-structural-tokenizer | Published to crates.io as `pesti-structural-tokenizer` (v0.1.2; in-tree 0.1.5); syn-based AST parsing; folded-map span folding; budget-aware collapsing |
 
@@ -169,7 +170,7 @@ pesti/
 │   ├── compare_all_layers.py
 │   ├── compare_full_vectors.py
 │   └── CONFORMANCE.md
-├── docs/                         # Design docs, benchmarks, history (docs/ROADMAP.md mirrors root)
+├── docs/                         # Design docs, benchmarks, history (docs/ROADMAP.md retired — root is canonical)
 ├── specs/                        # Design specifications
 ├── scripts/                      # Benchmark and setup scripts
 ├── tests/                        # Standalone test files (workspace root)
@@ -228,17 +229,17 @@ pesti/
 
 ## Roadmap
 
-Full milestone plan, engineering lessons, and known gaps:
-[`docs/ROADMAP.md`](docs/ROADMAP.md). The 5-phase GPU inference stack refactor:
-[`docs/REFACTOR_SPEC.md`](docs/REFACTOR_SPEC.md). Completed milestones live in
-[CHANGELOG.md](CHANGELOG.md).
+Canonical planning doc: [ROADMAP.md](ROADMAP.md) — current state, active
+workstreams, known issues. The engine refactor phases:
+[`docs/REFACTOR_SPEC.md`](docs/REFACTOR_SPEC.md). Completed milestones and
+engineering history live in [CHANGELOG.md](CHANGELOG.md).
 
 ### Next (frontier)
-- [ ] KV cache quantization — reduce memory bandwidth pressure
-- [ ] Speculative decoding — increase effective tokens/sec
-- [ ] Custom CUDA kernels for non-GEMM operations
-- [ ] Larger model support (3B+) with benchmarking
-- [ ] Contribute back to llama.cpp / candle / burn
+- [ ] qwen4exp stage 6+ speed — MoE IQ-dequant floor (~960M elems/step)
+- [ ] Conformance breadth — Qwen3.5 quantized-hybrid panic, 0.5B divergence characterization, sm_86 fused-decode crash
+- [ ] REFACTOR_SPEC phase 4-5 — KV-cache quantization into the attention kernel; execution graph / kernel fusion
+- [ ] crates.io publishing — publish-first set (qwen2-bpe, structural, expert-cache, mcp-server), then runner after the llama-cpp-sys-2 fork decision
+- [ ] Speculative decoding — candidate throughput lever, not started
 
 ---
 

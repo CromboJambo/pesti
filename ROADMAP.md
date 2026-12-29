@@ -2,123 +2,102 @@
 
 **Goal:** Portable execution substrate for transformer inference — stable Rust, GPU-first via CUDA dispatch, validated against llama.cpp reference outputs.
 
-## Current State (Week 49)
+## Current State (verified 2026-12-29)
 
-Working GPU inference path for Qwen2.5-0.5B-Instruct with profiling infrastructure. Llama.cpp replacement track built out (CLI, studio, server) — with known gaps: the server's SSE streaming buffers the full response before replaying it (not incremental token streaming), see the Phase 4 note below. **Hybrid architecture support (Gated DeltaNet + MoE FFN) implemented; Qwen3.5-4B native reference corrected 2026-09-12 — see correction note below.**
+The active frontier is the **native pure-Rust inference path**: it matches the
+llama.cpp FFI backend token-for-token on every prompt tested in the Qwen2.5
+family, and carries hybrid DeltaNet/MoE models through staged conformance
+(Qwen3.5-4B BF16: 64/64 top-1 vs llama.cpp; qwen4exp 35B MoE: 95.8% top-1 at
+the stage-5 gate with a landed speed program). The GPU substrate work (fused
+attention, CUTLASS evaluation, persistent weight caching) is complete and
+documented; a week of conformance-gated kernel work moved native CPU decode
+from 3.40 to ~34 tok/s.
 
-**Throughput:** pesti-runner: ~73 tok/s vs llama.cpp: 504.04 tok/s (Qwen2.5-0.5B-Instruct-Q4_K_M, RTX 3070 Ti) after architecture simplification — point-in-time measurements, no benchmark artifact committed; re-run before relying on them. The hybrid ~12.5 tok/s figure is the llama.cpp-FFI baseline per the correction note below, not evidence of native-path correctness.
+**Verified capabilities:**
+- Native vs FFI: token IDs + text identical across budgets 8/16/32/64/128 and short/~570-token prompts (post N+1 bookkeeping fix); native/FFI decode ratio 0.93–0.96 under load (Qwen2.5-Coder-1.5B Q4_K_M, jambo CPU)
+- Decode ladder: F-10 quantized GEMM → AVX2 dequant (2.19×) → SIMD dot (1.74×) → int8 GEMV (+52%) → Q6_K int8 GEMV (+13.4%); batched CPU prefill landed (5.2→15.0 tok/s short-prompt)
+- DeltaKvCache integrated into the inference path: 75% KV memory savings, output identical to full-precision baseline across models/devices
+- Qwen3.5-4B BF16 native conformance: 64/64 top-1 agreement, Pearson r=1.0 (stage 4, `ca64d6f`); quantized-hybrid loading is an open panic (below)
+- qwen4exp native: stage-5 gate 46/48 = 95.8% top-1, mean r=0.992; stage-6 speed landed — 6-pos replay 24.5s → 8.2s, every change trace-md5 exact
+- Workspace hygiene: zero-warning builds across four configs; 296 lib tests passing; pesti-safetensors 42/42 (re-run 2026-12-29)
+- Release automation closed-loop: every push to main verifies, bumps, regenerates the changelog above the preservation marker, and tags — proven through v0.1.8 in production
+- crates.io Phase A surgery landed (`e55e67b` + `84cdcaf`): version requirements on every path dep; publish-first set ready; qwen2-bpe packaging-verified
 
-**Week 49 focus:** Documentation consolidation and release preparation. Hybrid architecture support implemented — Qwen3.5-4B loads natively (Stage 1, verified via `examples/probe_qwen35_native_load.rs`); DeltaNet native reference semantics still incomplete per the correction note below.
+**Throughput:** point-in-time numbers only. Committed GPU artifact:
+[docs/benchmarks/BASELINE-RERUN-2026-12-27.md](docs/benchmarks/BASELINE-RERUN-2026-12-27.md)
+(65.5 tok/s best config, large-batch ctx=8192/batch=1024). The Week-29 ~73 tok/s
+figure's model file is now a stub. Native CPU measurements and the full
+optimization journey: CHANGELOG preserved history ("Performance History").
 
-## Roadmap Hierarchy
+## Active Workstreams
 
-This document is the top-level project roadmap. Detailed implementation plans live in module-specific roadmaps and specs:
+### 1. qwen4exp native speed (stage 6+)
+Landed: rayon expert parallelization (2.1× decode), phase timers, row-parallel
+output GEMV (7.8×), parallel GDN projections (7.6×). Measured net loss, kept
+dormant: expert-slab LRU cache — one token's working set (~3.84GB) exceeds any
+practical budget, so hit rate is structurally ~0% regardless of routing
+concentration. Remaining MoE floor is IQ dequant compute (~960M elems/step);
+levers: faster IQ3 decode, write-into-slice + thread_local scratch,
+arena-backed cache (spec §16.7–16.8).
 
-| Document | Scope |
-|----------|-------|
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Detailed phase-by-phase work, completed weeks, optimization analysis |
-| [crates/pesti-runner/ROADMAP.md](crates/pesti-runner/ROADMAP.md) | Inference engine module: GPU dispatch, transformer layers, kernel integration |
-| [docs/REFACTOR_SPEC.md](docs/REFACTOR_SPEC.md) | Architecture refactor plan (fused attention, GEMM integration, KV cache quantization) |
-| [docs/spec-gpu-optimization-phases.md](docs/spec-gpu-optimization-phases.md) | GPU optimization phase specifications |
-| [docs/spec-qwen35-native-reference.md](docs/spec-qwen35-native-reference.md) | Correct Qwen3.5 native reference (Phase 3 prerequisite): exact llama.cpp semantics, gap analysis, staged plan |
-| [docs/SPEC_LLM_RUNNER_TRAINING.md](docs/SPEC_LLM_RUNNER_TRAINING.md) | LLM runner, tuning, and safetensors track |
-| [docs/specs/WEIGHTSPACE_SPEC.md](docs/specs/WEIGHTSPACE_SPEC.md) | Weight-space programming: runtime weight editing API |
-| [specs/PESTI_STATE_SPEC.md](specs/PESTI_STATE_SPEC.md) | Persistence and provenance for weight-space operations |
-| [specs/PESTI_COMPLEXITY_ARCHITECTURE_SPEC.md](specs/PESTI_COMPLEXITY_ARCHITECTURE_SPEC.md) | Kernel selection & device abstraction (rustc-inspired complexity patterns) |
+### 2. Conformance breadth
+Close the open bugs below; characterize the 0.5B divergence before citing that
+model as a conformance target. Gate register:
+[crates/pesti-conformance/CONFORMANCE.md](crates/pesti-conformance/CONFORMANCE.md);
+Kernel Conformance CI gate green since the candle-gating fix.
 
-## Completed Work (Summary)
+### 3. crates.io publishing
+Phase A done (manifest surgery, metadata, publish-first READMEs). Next: push
+approval cuts v0.1.9; then token + publish the mutually independent set
+(qwen2-bpe, pesti-structural, pesti-expert-cache, pesti-mcp-server) in any
+order. Decisions gating the rest: llama-cpp-sys-2 fork story for runner
+(published manifests drop `[patch.crates-io]` — consumers would silently lose
+the qwen4 pre-tokenizer), the `publish = false` trio (safetensors must precede
+weightspace), conformance scope (default: don't publish; it's a CI gate).
 
-### GPU Inference Substrate
-- ✅ Fused attention kernel with numerical conformance vs llama.cpp
-- ✅ KV cache autoregressive validation suite
-- ✅ Real tokenizer integration (qwen2-bpe crate, 50k vocab)
-- ✅ Long sequence support verified to seq=4096
-- ✅ F16 GPU inference via cuBLAS hgemm
-- ✅ Trait-based linear layer integration
-- ✅ Non-matmul GPU kernels: SwiGLU, RMSNorm, RoPE, Softmax
-- ✅ GPU weight caching via lazy upload
-- ✅ Deep profiling and GEMM optimization analysis
-- ✅ cuBLASLt/CUTLASS evaluation (found slower for LLM decode shapes)
+### 4. Engine refactor phases 4–5 ([REFACTOR_SPEC.md](docs/REFACTOR_SPEC.md))
+Phases 1–3 landed (fused attention, GEMM integration incl. the F-10 quantized
+path, non-matmul GPU kernels). Phase 4: the Q4_K KV-cache module exists but is
+not wired into the attention kernel (DeltaKvCache delta compression is the
+integrated adjacent). Phase 5: execution graph / kernel fusion. Sequenced
+around native-path work, not parallel to it.
 
-### Hybrid Architecture Support (Gated DeltaNet + MoE FFN)
-- ✅ **Gated DeltaNet layers** — linear attention with gated recurrent state, conformant vs llama.cpp reference (max Δ ~1e-4)
-- ✅ **MoE FFN implementation** — router scoring, top-K expert selection, shared expert gating, weighted output combination
-- ✅ **GGUF tensor mapping** for Qwen3.5 hybrid models (DeltaNet + MoE tensor names and layouts)
-- ✅ **HybridBlock dispatch** — runtime layer routing between attention and linear-attention blocks
-- ✅ **Qwen3.5-4B inference verified** — coherent text generation on ftw3 (RTX 3070 Ti), ~12.5 tok/s CPU path
-- ✅ **pesti-cli binary** — CLI interface for inference with GPU layer control (`--gpu-layers`)
+## Completed (history in [CHANGELOG.md](CHANGELOG.md))
 
-> **Correction (2026-09-12):** The Qwen3.5-4B claims above predate a direct
-> gap analysis against the unsloth `Qwen3.5-4B-MTP-GGUF` conversion and
-> llama.cpp's `qwen35.cpp`. Findings: pesti's native DeltaNet reference is
-> missing conv1d+SiLU, L2 q/k norms, the delta correction term (`d = β(v−Sᵀk)`),
-> per-head gated RMSNorm, and the output gate; config parsing mis-derived
-> head_dim/ffn size and included the MTP block. The ~12.5 tok/s figure is the
-> llama.cpp-FFI baseline, not evidence of native-path correctness. Phase 3 is
-> re-scoped: correct native reference first (stages 1–4), GPU dispatch second
-> (stage 5). See [docs/spec-qwen35-native-reference.md](docs/spec-qwen35-native-reference.md).
-> Stage 1 (config + loader fixes) landed and verified via
-> `examples/probe_qwen35_native_load.rs` — Qwen3.5-4B now loads natively
-> (32 layers, head_dim=256, ffn=9216, MTP excluded).
+- **Decode ladder + conformance fixes** (2026-12-27/29): F-10 quantized GEMM, AVX2 dequant, SIMD dot, int8/Q6_K GEMV, EOS/EOG stop-token parity (`0073745`), batched CPU prefill — see Performance History
+- **Release automation** (v0.1.5→v0.1.8): changelog preservation marker, conformance version sync, lockfile staging; verified in production across two bot runs
+- **README/CHANGELOG par-down** + crates.io audit + Phase A surgery (`e55e67b`, `84cdcaf`)
+- Earlier one-liners: fused attention (+59%, conformance-passing) · CUTLASS/cuBLASLt evaluation (negative result — plain cuBLAS optimal for m=1 decode shapes) · persistent weight caching + GQA (4.5×, Week 29; model file since stubbed) · softmask type-safe masking · tensor layer separation · llama.cpp replacement track phases 1–4 (CLI/studio/auto-tune/server) · structural PEG embeddings (100% workspace parse coverage; spec archived) · weightspace crate (spec archived) · pesti-state persistence · domain QLoRA pipeline (pesti-training, crabjar decision data)
 
-### Llama.cpp Replacement Track
-- ✅ Phase 1: `pesti` CLI binary with llama.cpp-compatible argument parsing
-- ✅ Phase 2: `pesti-studio` model management (hardware detection, HF Hub search/download)
-- ✅ Phase 3: Auto-tuning engine with benchmarking infrastructure
-- ✅ Phase 4: Enhanced server mode (hot-swapping, connection pooling, SSE streaming)
-
-### Structural PEG Embeddings Track
-- ✅ Phase 1: Core types + `.peg` meta-parser + grammar validation
-- ✅ Phase 2: PEG evaluator (recursive descent) with span tracking and named captures
-- ✅ Phase 3: Structural feature extraction wired into pesti-embeddings pipeline
-- ✅ Phase 4: Rust grammar with error recovery — **100% parse coverage** on pesti workspace (459 files, 85,958 lines), up from 4.6% with strict parsing
-
-See [specs/structural-grammar-peg-spec.md](specs/structural-grammar-peg-spec.md) for full spec and implementation notes.
-
-## Upcoming Work
-
-### Optimization Path Decision (Week 30)
-Based on Week 28 findings, GEMM compute is at practical optimum. Remaining throughput gap likely stems from other factors. Candidate optimization paths:
-1. KV cache quantization — reduce memory bandwidth pressure
-2. Speculative decoding — increase effective tokens/sec
-3. Custom CUDA kernels for non-GEMM ops — attention, RMSNorm, RoPE optimization headroom
-
-### Weight-Space Programming (Spec'd)
-Runtime weight editing API for surgical model adaptation without training loops. Based on arXiv:2611.05341v1 findings showing LLMs can design targeted weight patches (median 3 parameter changes vs ~430 for fine-tuning).
-
-**API surface:** `pesti-weightspace` crate with WeightSpaceSession for atomic edit application, snapshot/rollback, and weight statistics computation. Complements existing PEFT/LoRA infrastructure by providing direct parameter access.
-
-**Key design decisions:**
-- Raw tensor access with shape validation (not layer abstraction)
-- Atomic patch application (all edits succeed or all fail)
-- Dequantize → edit → requantize workflow for quantized models
-- JSON I/O for external LLM integration (pesti executes patches proposed by LLM)
-
-See [docs/specs/WEIGHTSPACE_SPEC.md](docs/specs/WEIGHTSPACE_SPEC.md) for full spec.
-
-### Complexity Architecture: Kernel Selection & Device Abstraction (Spec'd)
-
-Apply rustc's complexity-management patterns to pesti-runner's kernel dispatch. The 5-dimensional decision space (hardware × dtype × seq_len × batch × kernel availability) is currently handled with duplicated procedural branching across dispatch methods. Restructure into a memoized `KernelSelector` with a static kernel registry — adding a kernel becomes a data change, not a code change.
-
-**Three phases:**
-1. **KernelSelector** (immediate): Extract kernel selection from dispatch methods into a memoized lookup. ~200 lines of duplicated branching removed.
-2. **ExecutionMode unification** (immediate): Resolve GPU/CPU decision once at init instead of per-call.
-3. **Device-agnostic model graph** (deferred): Separate "what to compute" from "where to compute it." Only when a third backend is needed or dispatch.rs grows past ~1500 lines again.
-
-See [specs/PESTI_COMPLEXITY_ARCHITECTURE_SPEC.md](specs/PESTI_COMPLEXITY_ARCHITECTURE_SPEC.md) for full spec.
-
-### LLM Runner, Tuning & Safetensors Track (Planned)
-- QLoRA fine-tuning pipeline with hardware-aware configuration
-- Dataset loading, training loop, checkpointing, adapter saving
-- Target: within 2x of Unsloth Python implementation on same hardware
-- See [docs/SPEC_LLM_RUNNER_TRAINING.md](docs/SPEC_LLM_RUNNER_TRAINING.md) for full spec
-
-## Known Issues / Debt
+## Known Issues / Debt (verified 2026-12-29)
 
 | Issue | Status | Impact |
 |-------|--------|--------|
-| pesti-safetensors: 4 failing tests (Q4_K/Q5_K/Q6_K dequant + config) | Open | Can't fully validate quantized model loading |
-| Examples don't compile after API changes | Recurring | Developer experience, not runtime |
+| Qwen3.5-4B quantized hybrid panics at `model.rs:3243` (mixed-dtype loading; BF16 passes) | Open | Blocks quantized-hybrid conformance |
+| 0.5B q4_k_m b64 diverges from FFI at char 57 — pre-existing, uncharacterized | Open | Don't cite 0.5B as a conformance model until characterized |
+| Native fused-decode runtime crash on sm_86 (ILLEGAL_ADDRESS after clean attach) | Open P0 | GPU decode path blocked; isolate with an independent harness |
+| `benchmark_pesti_runner.rs` doesn't compile (E0308/E0599/E0609) | Open | Use `benchmark_tok` for decode A/B |
+| `ci.yml` broken for PRs (missing mirror-lab clone, `.deps/` reconstruction, CUDA install) | Open | Dependabot PR checks die in ~15s |
+
+Retired this pass: "pesti-safetensors: 4 failing tests" — verified 42/42 passing.
+
+## Roadmap Hierarchy
+
+| Document | Scope | Status |
+|----------|-------|--------|
+| [ROADMAP.md](ROADMAP.md) (this file) | Canonical planning: current state, workstreams, known issues | Active |
+| [crates/pesti-runner/ROADMAP.md](crates/pesti-runner/ROADMAP.md) | Inference engine module detail | Module doc |
+| [docs/REFACTOR_SPEC.md](docs/REFACTOR_SPEC.md) | Engine refactor phases 1–5 + exit criteria | Active (phases 1–3 landed) |
+| [docs/spec-qwen4-native-reference.md](docs/spec-qwen4-native-reference.md) | qwen4exp native support: stages, cost model (§16.7–16.8) | Living |
+| [crates/pesti-conformance/CONFORMANCE.md](crates/pesti-conformance/CONFORMANCE.md) | Conformance gate register (F-gates) | Active |
+| [specs/PESTI_COMPLEXITY_ARCHITECTURE_SPEC.md](specs/PESTI_COMPLEXITY_ARCHITECTURE_SPEC.md) | KernelSelector architecture; selector integrated into DispatchContext, full dispatch migration not yet verified | Living |
+| [docs/SPEC_LLM_RUNNER_TRAINING.md](docs/SPEC_LLM_RUNNER_TRAINING.md) | Runner/tuning/safetensors track design | Historical — component status tracked in this file |
+| [docs/spec-gpu-optimization-phases.md](docs/spec-gpu-optimization-phases.md) | GPU optimization phase specs | Historical (substrate work complete) |
+
+Archived specs: WEIGHTSPACE_SPEC (`doc-archive/`), PESTI_STATE_SPEC and
+structural-grammar-peg-spec (`specs/archive/`). `docs/ROADMAP.md` retired to a
+pointer stub 2026-12-29 — its week-by-week itemization (Weeks 26–30) is
+preserved in CHANGELOG history.
 
 ## Failure Modes (Reference)
 
@@ -135,4 +114,4 @@ When heading toward these patterns, expect trouble:
 **GPU memory allocation is cheap:** Don't over-optimize by avoiding `cudaMalloc`. The cost is in synchronization and kernel launches, not allocation.
 
 ---
-*Updated: December 9, 2026 — Hybrid architecture support (Gated DeltaNet + MoE FFN) complete; Qwen3.5-4B inference verified*
+*Updated: December 29, 2026 — full refresh from verified state (tests re-run, links audited, claims grep-checked). Week-by-week itemization retired to CHANGELOG preserved history.*
