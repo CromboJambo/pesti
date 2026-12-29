@@ -83,8 +83,13 @@ pub mod phase_timing {
     pub const HC_COMB_FFN: usize = 10;
     pub const HEAD_MIX: usize = 11;
     pub const OUT_GEMV: usize = 12;
+    // GDN sub-phases (stage 6b-ii): fire inside gdn_layer_forward.
+    pub const GDN_QKVZ: usize = 13;
+    pub const GDN_BA: usize = 14;
+    pub const GDN_DECODE: usize = 15;
+    pub const GDN_OUT: usize = 16;
 
-    const NAMES: [&str; 13] = [
+    const NAMES: [&str; 17] = [
         "emb",
         "ple_gather",
         "hc_init",
@@ -98,11 +103,15 @@ pub mod phase_timing {
         "hc_comb_ffn",
         "head_mix",
         "out_gemv",
+        "gdn_qkvz",
+        "gdn_ba",
+        "gdn_decode",
+        "gdn_out",
     ];
 
     static ON: AtomicBool = AtomicBool::new(false);
     static INIT: OnceLock<()> = OnceLock::new();
-    static NS: [AtomicU64; 13] = [const { AtomicU64::new(0) }; 13];
+    static NS: [AtomicU64; 17] = [const { AtomicU64::new(0) }; 17];
 
     #[inline]
     fn enabled() -> bool {

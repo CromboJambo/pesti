@@ -20,7 +20,8 @@
 //! `head_dim = ssm.state_size` (128), `kernel = ssm.conv_kernel` (4).
 
 use crate::error::{Result, RunnerError};
-use crate::transformer::qwen4exp_moe::{dequant_by_dtype, gemv_colmajor};
+use crate::transformer::qwen4exp_model::phase_timing;
+use crate::transformer::qwen4exp_moe::{dequant_by_dtype, gemv_colmajor, gemv_colmajor_par};
 use crate::transformer::qwen35_gdn::{GdnGateAct, Qwen35GdnDims, Qwen35GdnState, gdn_decode_step};
 
 /// Dequantized weights for one GDN layer (tier D: dense, materialized once).
@@ -107,32 +108,46 @@ pub fn gdn_layer_forward(
 
     // 1. Fused qkvz projection → [q | k | v | z]; split at conv_channels
     //    (build_qkvz, :775-780).
-    let qkvz = gemv_colmajor(&w.qkv_gate_w, x, w.n_embd, channels + value_dim);
+    let qkvz = {
+        let _t = phase_timing::tick(phase_timing::GDN_QKVZ);
+        // Stage 6b-ii: row-parallel (bit-identical); 73% of GDN wall.
+        gemv_colmajor_par(&w.qkv_gate_w, x, w.n_embd, channels + value_dim)
+    };
     let (qkv, z) = qkvz.split_at(channels);
 
     // 2. beta/alpha projection → [beta | alpha] (:1487-1495). The delta net
     //    reads F32 gates; sigmoid(beta) and softplus(alpha + dt_bias) happen
     //    inside the decode step.
-    let ba = gemv_colmajor(&w.beta_alpha_w, x, w.n_embd, 2 * dims.n_v_heads);
+    let ba = {
+        let _t = phase_timing::tick(phase_timing::GDN_BA);
+        gemv_colmajor(&w.beta_alpha_w, x, w.n_embd, 2 * dims.n_v_heads)
+    };
     let (beta_raw, alpha_raw) = ba.split_at(dims.n_v_heads);
 
     // 3. Conv + L2 norm + delta rule + sigmoid-gated RMSNorm (:806).
-    let out = gdn_decode_step(
-        state,
-        dims,
-        GdnGateAct::Sigmoid,
-        qkv,
-        z,
-        beta_raw,
-        alpha_raw,
-        &w.conv_w,
-        &w.ssm_a,
-        &w.dt_bias,
-        &w.norm_w,
-    );
+    let out = {
+        let _t = phase_timing::tick(phase_timing::GDN_DECODE);
+        gdn_decode_step(
+            state,
+            dims,
+            GdnGateAct::Sigmoid,
+            qkv,
+            z,
+            beta_raw,
+            alpha_raw,
+            &w.conv_w,
+            &w.ssm_a,
+            &w.dt_bias,
+            &w.norm_w,
+        )
+    };
 
     // 4. Output projection [value_dim → n_embd] (:1590).
-    Ok(gemv_colmajor(&w.out_w, &out, value_dim, w.n_embd))
+    Ok({
+        let _t = phase_timing::tick(phase_timing::GDN_OUT);
+        // Stage 6b-ii: row-parallel (bit-identical); 23% of GDN wall.
+        gemv_colmajor_par(&w.out_w, &out, value_dim, w.n_embd)
+    })
 }
 
 // ---------------------------------------------------------------------------

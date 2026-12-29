@@ -1121,3 +1121,20 @@ Phase sums ≈ wall (trace push negligible). Findings:
 - **Result**: out_gemv 0.218 → 0.028 s/step (**7.8×**); trace md5 exact match
   vs pre-change baseline (`def30f07…`); report values identical; qwen4exp lib
   tests 40/40 green.
+
+### 16.6 Stage 6b-ii — GDN sub-phase attribution + parallel projections (landed)
+
+- Four sub-timers added to `phase_timing` inside `gdn_layer_forward`
+  (`gdn_qkvz` / `gdn_ba` / `gdn_decode` / `gdn_out`); sub-phase sums match the
+  GDN total exactly (accounting clean).
+- **Serial baseline** (shares stable across runs): qkvz **73%**, out **23%**,
+  decode (delta-rule recurrence) 3.6%, beta/alpha 0.5% → the two projection
+  GEMVs are 96% of GDN; the recurrence is negligible and stays serial
+  (inherently sequential per position).
+- **Fix**: `gemv_colmajor_par` for qkvz (2048×12288) and out (4096×2048) —
+  same bit-identity guarantee as §16.5 (row-independent, serial-order dots).
+- **Result**: gdn 0.848 → 0.111 s/step (**7.6×**; qkvz 11.2×, out 9.8×);
+  trace md5 exact match; qwen4exp tests 40/40 green. Best native wall yet:
+  **8.2s** for the 6-position replay (vs 24.5–32.7s serial baseline). MoE is
+  now ~69% of decode wall — the dequant cache (§16.3 item 3) is the remaining
+  big lever.
