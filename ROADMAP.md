@@ -69,17 +69,23 @@ around native-path work, not parallel to it.
 - **README/CHANGELOG par-down** + crates.io audit + Phase A surgery (`e55e67b`, `84cdcaf`)
 - Earlier one-liners: fused attention (+59%, conformance-passing) · CUTLASS/cuBLASLt evaluation (negative result — plain cuBLAS optimal for m=1 decode shapes) · persistent weight caching + GQA (4.5×, Week 29; model file since stubbed) · softmask type-safe masking · tensor layer separation · llama.cpp replacement track phases 1–4 (CLI/studio/auto-tune/server) · structural PEG embeddings (100% workspace parse coverage; spec archived) · weightspace crate (spec archived) · pesti-state persistence · domain QLoRA pipeline (pesti-training, crabjar decision data)
 
-## Known Issues / Debt (verified 2026-12-29)
+## Known Issues / Debt (triaged 2026-12-29)
 
 | Issue | Status | Impact |
 |-------|--------|--------|
-| Qwen3.5-4B quantized hybrid panics at `model.rs:3243` (mixed-dtype loading; BF16 passes) | Open | Blocks quantized-hybrid conformance |
-| 0.5B q4_k_m b64 diverges from FFI at char 57 — pre-existing, uncharacterized | Open | Don't cite 0.5B as a conformance model until characterized |
-| Native fused-decode runtime crash on sm_86 (ILLEGAL_ADDRESS after clean attach) | Open P0 | GPU decode path blocked; isolate with an independent harness |
-| `benchmark_pesti_runner.rs` doesn't compile (E0308/E0599/E0609) | Open | Use `benchmark_tok` for decode A/B |
-| `ci.yml` broken for PRs (missing mirror-lab clone, `.deps/` reconstruction, CUDA install) | Open | Dependabot PR checks die in ~15s |
+| Native fused-decode runtime crash on sm_86 (ILLEGAL_ADDRESS after clean attach). Triaged: jambo is sm_89 (4070 Ti SUPER) + sm_120 (5060 Ti) — not reproducible from this machine; the crash node is unidentified | Open P0 | GPU decode path blocked; repro needs an sm_86 node or an independent harness run there |
+| Qwen3.5-4B quantized hybrid panic (recorded at `model.rs:3243`, mixed-dtype loading; BF16 passes). Triaged: no Qwen3.5 artifacts on jambo (test_models/ = TinyLlama only), line coordinates stale, no in-repo repro harness | Open — artifact-blocked | Blocks quantized-hybrid conformance; unblock = quantized GGUF + recorded repro command |
+| 0.5B q4_k_m b64 diverges from FFI at char 57 — pre-existing, uncharacterized. Triaged: artifact-blocked (no Qwen2.5-0.5B locally); characterization also needs an FFI oracle run | Open — artifact-blocked | Don't cite 0.5B as a conformance model until characterized |
+| Release bot leaves root `Cargo.lock` workspace-member versions stale each bump (manually synced in `8db0479`; bump step needs the same awk sync it does for the conformance lock) | Open | Release hygiene; local cargo runs silently re-sync and dirty the tree |
+| Clippy lint debt: ~30+ style warnings workspace-wide (unnecessary casts, collect-then-scan, push-after-create); ci.yml clippy job is advisory until cleaned | Open | CI hygiene |
+| No hosted cuda compile gate in CI (toolkit alignment: release installs 12.6, dev machines run 13.x); cuda-gated code verified locally + by release verify only | Open | CI coverage gap |
 
-Retired this pass: "pesti-safetensors: 4 failing tests" — verified 42/42 passing.
+Resolved this pass (2026-12-29): `benchmark_pesti_runner.rs` compile rot — fossil removed
+(orphaned at root `examples/`, BENCHMARKS.md rewritten to match reality); `ci.yml` PR
+breakage — rebuilt on release.yml's proven setup pattern (mirror-lab clone + `.deps/`
+reconstruction, default features, stable toolchain, advisory clippy); fmt debt — cleared.
+
+Retired earlier this pass: "pesti-safetensors: 4 failing tests" — verified 42/42 passing.
 
 ## Roadmap Hierarchy
 
