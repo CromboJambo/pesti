@@ -1,17 +1,16 @@
 # Changelog
 
-## [0.1.11] - 2026-12-29
+## [0.1.12] - 2026-12-29
 
 ### Changed
-- Bump version to 0.1.11
+- Bump version to 0.1.12
 
 ### Added
-- ci: rebuild ci.yml on release.yml's proven setup pattern
-- docs(roadmap): triage known issues with evidence
-- chore(examples): remove benchmark_pesti_runner fossil; rewrite BENCHMARKS.md to match reality
-- chore(deps): sync root Cargo.lock member versions to 0.1.10
-- style(runner): rustfmt model.rs import order
-- ci(security): security posture — dependabot config, standalone audit workflow, real SECURITY.md
+- docs(roadmap): fork tracking + dependabot removal rationale
+- ci(security): remove cargo dependabot entry — structurally incompatible with this workspace
+- chore(safetensors): prune unused bytemuck, add repository field
+
+## [0.1.11](https://github.com/CromboJambo/pesti/compare/v0.1.10...v0.1.11) (2026-12-29)
 
 ## [0.1.10](https://github.com/CromboJambo/pesti/compare/v0.1.9...v0.1.10) (2026-12-29)
 
