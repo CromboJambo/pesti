@@ -2760,7 +2760,6 @@ dependencies = [
 name = "pesti-safetensors"
 version = "0.1.10"
 dependencies = [
- "bytemuck",
  "chrono",
  "half",
  "hex",

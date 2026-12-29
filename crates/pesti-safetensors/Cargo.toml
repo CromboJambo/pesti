@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
 description = "Safe model weight serialization: candle-core safetensors integration for SQLite-backed storage, zero-copy lazy loading, avoiding pickle-style code execution"
 
 [dependencies]
@@ -20,7 +21,6 @@ sha2.workspace = true
 hex.workspace = true
 safetensors.workspace = true
 pesti-gguf = { workspace = true }
-bytemuck = "1.14"
 half.workspace = true
 
 [dev-dependencies]
