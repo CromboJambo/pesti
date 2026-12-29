@@ -64,11 +64,13 @@ encoding_rs = "0.8"
 # runtime and the candle_bridge GEMM path falls back to CPU by design. Keeping
 # cuda out of the workspace default is what lets the CPU-only conformance CI
 # suite build without nvcc (candle-kernels' build script hard-requires it).
-# NOTE (2026-12-26): candle-core 0.11.x pulls zip 9.1.3+ (fixes 5 Dependabot alerts incl. critical RCE),
-# but also requires smallvec 2.x → rustc 1.100+, conflicting with ADR-019's 1.97.1 pin. Staying on 0.10.2
-# until either (a) toolchain bump is approved, or (b) candle-core backports the zip fix to 0.10.x.
-candle-core = { version = "0.10.2", package = "candle-core" }
-candle-nn = { version = "0.10.2" }
+# NOTE (2026-12-29): bumped 0.10.2 → 0.11.1 — zip resolves to 9.10.1, clearing all
+# 8 RustSec zip advisories (incl. critical RCE GHSA-m665-v7pm-7grj). Prior blocker
+# (smallvec 2.x needs rustc ≥1.100 vs ADR-019's 1.97.1 pin) was cleared by toolchain
+# bump 4f60053 (channel 1.101.0, 2026-12-26). Verified: workspace check + conformance
+# check clean, runner lib suite green. Conformance Cargo.lock re-resolved in tandem.
+candle-core = { version = "0.11.1", package = "candle-core" }
+candle-nn = { version = "0.11.1" }
 
 # NDArray support
 ndarray = "0.16"
