@@ -72,8 +72,13 @@ fn default_prompts() -> Vec<String> {
 }
 
 struct ModelResult {
+    // Recorded per-model results for reporting; only structural_scores is
+    // consumed in-crate (reconstruction gap).
+    #[allow(dead_code)]
     name: String,
+    #[allow(dead_code)]
     outputs: Vec<String>,
+    #[allow(dead_code)]
     throughputs: Vec<f64>,
     structural_scores: Vec<f64>,
 }

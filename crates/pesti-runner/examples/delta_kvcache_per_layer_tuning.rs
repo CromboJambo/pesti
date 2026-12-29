@@ -165,7 +165,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Calculate memory usage for tuned steps
     let mut delta_bytes_tuned = 0;
-    for (i, &steps) in model.delta_steps.iter().enumerate() {
+    for (_i, &steps) in model.delta_steps.iter().enumerate() {
         let step = steps[0];
         let layer_bytes = 2
             * model.config.num_kv_heads

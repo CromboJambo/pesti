@@ -41,7 +41,7 @@ fn test_qwen2_5_coder_safetensors_inference() {
 
     // 2. Load tokenizer from HF tokenizer.json
     println!("Loading tokenizer from tokenizer.json...");
-    let (tok_config, mut tokenizer) = load_tokenizer_from_hf_dir(model_dir)
+    let (tok_config, tokenizer) = load_tokenizer_from_hf_dir(model_dir)
         .unwrap_or_else(|e| panic!("Failed to load tokenizer: {}", e));
     println!("  vocab_size={}", tok_config.vocab_size);
 

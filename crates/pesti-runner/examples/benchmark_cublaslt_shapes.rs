@@ -3,8 +3,7 @@
 //! Uses cublasLtMatmul with heuristic algorithm selection tuned for
 //! m=1 tall-skinny shapes typical of autoregressive decode steps.
 
-use cudarc::cublas::{result, sys};
-use cudarc::driver::{CudaContext, CudaStream};
+use cudarc::driver::CudaContext;
 use half::f16;
 use std::time::Instant;
 
@@ -37,7 +36,7 @@ fn main() {
         // Allocate device memory
         let mut a_dev = unsafe { stream.alloc(a_host.len()) }.expect("alloc A failed");
         let mut b_dev = unsafe { stream.alloc(b_host.len()) }.expect("alloc B failed");
-        let mut c_dev: cudarc::driver::CudaSlice<f16> =
+        let c_dev: cudarc::driver::CudaSlice<f16> =
             unsafe { stream.alloc(m * n) }.expect("alloc C failed");
 
         // Copy to device

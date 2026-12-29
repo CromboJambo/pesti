@@ -1,7 +1,7 @@
 //! Compare GpuLinearLayer vs CpuLinearLayer outputs for the same input.
 //! This isolates whether the GPU GEMM path produces correct results.
 
-use pesti_runner::kernel::linear::{LinearLayer, new_linear_layer};
+use pesti_runner::kernel::linear::new_linear_layer;
 
 fn main() {
     // Create a simple test: 4 inputs -> 3 outputs

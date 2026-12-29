@@ -2,7 +2,6 @@
 //! Uses pesti-runner's own GGUF loader and transformer implementation.
 
 use pesti_runner::gguf_weight_loader::load_gguf_weights;
-use pesti_runner::profiler;
 use pesti_runner::transformer::tokenizer::{TokenizerBackend, load_tokenizer_from_gguf};
 use pesti_runner::transformer::{LlamaModel, SamplingConfig};
 use rand::SeedableRng;

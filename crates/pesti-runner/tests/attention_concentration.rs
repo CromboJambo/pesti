@@ -55,7 +55,12 @@ mod tests {
         .expect("failed to alloc concentrations");
 
         // Copy input to device
-        pesti_runner::cuda_runtime::copy_host_to_device(weights_buf, &weights).expect("h2d failed");
+        pesti_runner::cuda_runtime::copy_host_to_device(
+            weights_buf,
+            weights.as_ptr() as *const u8,
+            weights.len() * std::mem::size_of::<f32>(),
+        )
+        .expect("h2d failed");
 
         // Build and launch kernel
         let kernel =
@@ -66,9 +71,9 @@ mod tests {
             .expect("failed to build attention concentration kernel");
 
         kernel
-            .forward(
-                weights_buf,
-                concentrations_buf,
+            .launch(
+                weights_buf as u64,
+                concentrations_buf as u64,
                 seq_len,
                 num_heads,
                 batch_size,
@@ -77,8 +82,12 @@ mod tests {
 
         // Read back results
         let mut concentrations = vec![0.0f32; num_heads];
-        pesti_runner::cuda_runtime::copy_device_to_host(&mut concentrations, concentrations_buf)
-            .expect("d2h failed");
+        pesti_runner::cuda_runtime::copy_device_to_host(
+            concentrations.as_mut_ptr() as *mut u8,
+            concentrations_buf,
+            concentrations.len() * std::mem::size_of::<f32>(),
+        )
+        .expect("d2h failed");
 
         // Verify concentration scores
         assert!(

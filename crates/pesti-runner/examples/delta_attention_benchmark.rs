@@ -9,7 +9,7 @@ use std::time::Instant;
 
 #[cfg(feature = "cuda")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use cudarc::driver::{CudaContext, CudaStream};
+    use cudarc::driver::CudaContext;
     use pesti_runner::kernel::fused_decode_attention::build_fused_decode_attention_kernel;
     use pesti_runner::kernel::fused_decode_attention_delta::build_delta_fused_decode_attention_kernel;
 
@@ -92,13 +92,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut q_dev = unsafe { stream.alloc(q.len()) }?;
         let mut k_full_dev = unsafe { stream.alloc(k_full.len()) }?;
         let mut v_full_dev = unsafe { stream.alloc(v_full.len()) }?;
-        let mut out_std_dev: cudarc::driver::CudaSlice<f32> = unsafe { stream.alloc(head_dim) }?;
+        let out_std_dev: cudarc::driver::CudaSlice<f32> = unsafe { stream.alloc(head_dim) }?;
 
         let mut k_base_dev = unsafe { stream.alloc(k_base.len()) }?;
         let mut v_base_dev = unsafe { stream.alloc(v_base.len()) }?;
         let mut k_deltas_dev = unsafe { stream.alloc(k_deltas.len()) }?;
         let mut v_deltas_dev = unsafe { stream.alloc(v_deltas.len()) }?;
-        let mut out_delta_dev: cudarc::driver::CudaSlice<f32> = unsafe { stream.alloc(head_dim) }?;
+        let out_delta_dev: cudarc::driver::CudaSlice<f32> = unsafe { stream.alloc(head_dim) }?;
 
         // Transfer data to device
         stream.memcpy_htod(&q, &mut q_dev)?;
@@ -110,7 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         stream.memcpy_htod(&v_deltas, &mut v_deltas_dev)?;
 
         // Get raw device pointers
-        use cudarc::driver::{DevicePtr, DevicePtrMut};
+        use cudarc::driver::DevicePtr;
         let (q_ptr, _) = q_dev.device_ptr(&stream);
         let (k_full_ptr, _) = k_full_dev.device_ptr(&stream);
         let (v_full_ptr, _) = v_full_dev.device_ptr(&stream);

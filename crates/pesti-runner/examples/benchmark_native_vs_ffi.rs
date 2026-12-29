@@ -68,7 +68,7 @@ fn main() {
     let mut ffi_decode_tps = 0.0f64;
     let mut ffi_prefill_tps = 0.0f64;
     let mut ffi_e2e_tps = 0.0f64;
-    let mut ffi_gen = 0usize;
+    let ffi_gen;
     let mut ffi_text = String::new();
     let mut ffi_ids: Vec<String> = Vec::new();
     if native_only {

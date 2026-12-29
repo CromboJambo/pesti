@@ -3,7 +3,7 @@
 //! Loads actual GGUF model files, extracts architectural metadata, embeds the
 //! descriptions, and compares models based on structural similarity.
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use pesti_embeddings::Embedder;
 use pesti_gguf::parse_gguf;
 use std::fs;
@@ -197,7 +197,7 @@ fn main() -> Result<()> {
         "/home/crombo/projects/active/pesti/conformance-corpus/qwen2.5-0.5b-instruct-q4_k_m.gguf";
 
     println!("Loading embedding model...");
-    let embedder = Embedder::load(embedder_model)?;
+    let mut embedder = Embedder::load(embedder_model)?;
 
     // Embed each model description
     println!("Embedding model descriptions...");
@@ -221,14 +221,14 @@ fn main() -> Result<()> {
     println!("\n=== Model Similarity Matrix ===");
     println!("Cosine similarity between model architecture descriptions:\n");
 
-    let n = embeddings.len();
+    let _n = embeddings.len();
     print!("{:<20}", "Model");
     for (_, _, _) in &embeddings {
         print!("{:>10}", "");
     }
     println!();
 
-    for (i, (path_a, desc_a, emb_a)) in embeddings.iter().enumerate() {
+    for (i, (path_a, _desc_a, emb_a)) in embeddings.iter().enumerate() {
         let name_a = Path::new(path_a).file_name().unwrap().to_string_lossy();
         print!("{:<20}", &name_a[..std::cmp::min(name_a.len(), 18)]);
 
@@ -248,8 +248,8 @@ fn main() -> Result<()> {
     println!("\n=== Analysis ===");
     let mut max_sim = -1.0;
     let mut min_sim = 1.0;
-    for (i, (_, desc_a, emb_a)) in embeddings.iter().enumerate() {
-        for (j, (path_b, desc_b, emb_b)) in embeddings.iter().enumerate() {
+    for (i, (_, _desc_a, emb_a)) in embeddings.iter().enumerate() {
+        for (j, (_path_b, _desc_b, emb_b)) in embeddings.iter().enumerate() {
             if i < j {
                 let sim = cosine_similarity(emb_a, emb_b);
                 if sim > max_sim {
@@ -268,8 +268,8 @@ fn main() -> Result<()> {
 
     // Identify most similar pair
     let mut best_pair = (0, 0, -1.0);
-    for (i, (_, desc_a, emb_a)) in embeddings.iter().enumerate() {
-        for (j, (path_b, desc_b, emb_b)) in embeddings.iter().enumerate() {
+    for (i, (_, _desc_a, emb_a)) in embeddings.iter().enumerate() {
+        for (j, (_path_b, _desc_b, emb_b)) in embeddings.iter().enumerate() {
             if i < j {
                 let sim = cosine_similarity(emb_a, emb_b);
                 if sim > best_pair.2 {

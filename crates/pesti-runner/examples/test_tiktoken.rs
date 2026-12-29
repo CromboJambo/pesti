@@ -9,7 +9,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // tiktoken-rs requires a model name (e.g., "cl100k_base" for GPT-3.5/4)
     // For Qwen2, we need to use the correct encoding
 
-    match tiktoken_rs::get_bpe_from_model("qwen2") {
+    match tiktoken_rs::bpe_for_model("qwen2") {
         Ok(tokenizer) => {
             let tokens = tokenizer.encode_with_special_tokens(text);
             println!("✅ tiktoken-rs encoding successful!");

@@ -26,6 +26,8 @@ struct FunctionProfile {
     line_start: usize,
     line_end: usize,
     name: String,
+    // Recorded source span for reporting; not consumed in-crate.
+    #[allow(dead_code)]
     span: Span,
     feature_count: usize,
     roles: Vec<String>,

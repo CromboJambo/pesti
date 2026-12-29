@@ -22,7 +22,7 @@ mod tests {
                 eprintln!("DEBUG: CUBIN module loaded successfully!");
                 let func = module.load_function("vec_add_f16");
                 match &func {
-                    Ok(f) => eprintln!("DEBUG: Function 'vec_add_f16' found!"),
+                    Ok(_f) => eprintln!("DEBUG: Function 'vec_add_f16' found!"),
                     Err(e) => eprintln!("DEBUG: Function lookup failed: {:?}", e),
                 }
             }
@@ -46,7 +46,7 @@ mod tests {
                 eprintln!("DEBUG: PTX module loaded successfully!");
                 let func = module.load_function("vec_add_f16");
                 match &func {
-                    Ok(f) => eprintln!("DEBUG: Function 'vec_add_f16' found!"),
+                    Ok(_f) => eprintln!("DEBUG: Function 'vec_add_f16' found!"),
                     Err(e) => eprintln!("DEBUG: Function lookup failed: {:?}", e),
                 }
             }

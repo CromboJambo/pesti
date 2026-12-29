@@ -216,7 +216,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Memory comparison
     println!("\nMemory Comparison:");
-    let channels = num_kv_heads * head_dim;
+    let _channels = num_kv_heads * head_dim;
     let f32_bytes = 2 * seq_len * head_dim * 4;
 
     for &interval in &test_intervals {

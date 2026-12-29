@@ -1,16 +1,14 @@
 //! Test cuBLASLt API surface via cudarc
 //! Explores available functions for shape-optimized GEMM
 
-use cudarc::cublas::{result, sys};
-use cudarc::driver::{CudaContext, CudaStream};
-use half::f16;
+use cudarc::driver::CudaContext;
 
 fn main() {
     println!("Testing cuBLASLt API surface...");
 
     // Initialize CUDA context
     let ctx = CudaContext::new(0).expect("CUDA init failed");
-    let stream = ctx.default_stream();
+    let _stream = ctx.default_stream();
 
     // Check cublasLt availability
     println!("cuBLASLt functions available in cudarc sys module:");

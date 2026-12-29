@@ -6,7 +6,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("=== Testing tiktoken-rs with GPT-2 ===");
     println!("Text: {}", text);
 
-    match tiktoken_rs::get_bpe_from_model("gpt2") {
+    match tiktoken_rs::bpe_for_model("gpt2") {
         Ok(tokenizer) => {
             let tokens = tokenizer.encode_with_special_tokens(text);
             println!("✅ tiktoken-rs encoding successful!");

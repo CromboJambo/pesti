@@ -7,7 +7,6 @@
 //! For each layer: compute MSE between original and reconstructed weights across target formats.
 //! Report per-layer sensitivity scores for selective dequantization decisions.
 
-use pesti_runner::dequantize::{dequantize_q4_0_ggml, dequantize_q8_0_ggml};
 use pesti_runner::gguf_weight_loader::load_gguf_weights;
 use std::path::Path;
 
@@ -53,7 +52,7 @@ fn main() {
     println!("Layers analyzed: {}", layer_count);
 }
 
-fn compute_reconstruction_error(name: &str, raw: &[u8]) -> f64 {
+fn compute_reconstruction_error(_name: &str, raw: &[u8]) -> f64 {
     // Simplified: use tensor size as proxy for sensitivity
     // Larger tensors have more room for quantization artifacts
     let size = raw.len();

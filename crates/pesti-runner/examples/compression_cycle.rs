@@ -66,7 +66,7 @@ fn main() -> anyhow::Result<()> {
     );
     println!("{}", "-".repeat(48));
     for (quant, r) in &results {
-        let best = results.iter().find(|(_, x)| x.throughput == r.throughput);
+        let _best = results.iter().find(|(_, x)| x.throughput == r.throughput);
         println!(
             "{:<8} {:>10.2} {:>11.0}% {:>12}",
             quant,
@@ -81,14 +81,17 @@ fn main() -> anyhow::Result<()> {
 
 #[derive(Debug)]
 struct CycleResult {
+    // Recorded per-cycle metadata for reporting; not consumed in-crate.
+    #[allow(dead_code)]
     quantization: String,
     throughput: f64,
     structural_score: f64,
+    #[allow(dead_code)]
     compile_success: bool,
     tokens_generated: usize,
 }
 
-fn run_cycle(model_path: PathBuf, output_dir: PathBuf) -> anyhow::Result<Vec<CycleResult>> {
+fn run_cycle(model_path: PathBuf, _output_dir: PathBuf) -> anyhow::Result<Vec<CycleResult>> {
     let mut results = Vec::new();
 
     println!("Loading model...");

@@ -1,6 +1,3 @@
-use pesti_runner::transformer::tokenizer::{PestiTokenizer, TokenizerBackend};
-use std::env;
-
 fn main() {
     // Use the structural tokenizer directly via its crate API.
     let tokenizer = pesti_structural_tokenizer::StructuralTokenizer::new();

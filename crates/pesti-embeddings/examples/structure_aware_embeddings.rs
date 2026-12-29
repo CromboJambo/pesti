@@ -62,7 +62,7 @@ fn main() -> Result<()> {
     });
 
     println!("Loading embedding model from: {}", model_path);
-    let embedder = Embedder::load(&model_path)?;
+    let mut embedder = Embedder::load(&model_path)?;
     let tokenizer = StructuralTokenizer::new();
 
     // Test cases: structurally similar vs dissimilar code

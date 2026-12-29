@@ -54,7 +54,7 @@ fn main() -> Result<()> {
     });
 
     println!("Loading embedding model...");
-    let embedder = Embedder::load(&model_path)?;
+    let mut embedder = Embedder::load(&model_path)?;
     let tokenizer = StructuralTokenizer::new();
 
     // Query: find functions with similar structure to this one

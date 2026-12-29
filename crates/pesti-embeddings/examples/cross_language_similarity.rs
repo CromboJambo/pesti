@@ -20,26 +20,6 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     dot / (norm_a * norm_b)
 }
 
-/// Combine embeddings with weighted average.
-fn combine_embeddings(
-    text_emb: &[f32],
-    struct_emb: &[f32],
-    text_weight: f32,
-    struct_weight: f32,
-) -> Vec<f32> {
-    let mut combined = Vec::with_capacity(text_emb.len());
-    for i in 0..text_emb.len() {
-        combined.push(text_emb[i] * text_weight + struct_emb[i] * struct_weight);
-    }
-    let norm: f32 = combined.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if norm > 0.0 {
-        for i in 0..combined.len() {
-            combined[i] /= norm;
-        }
-    }
-    combined
-}
-
 fn main() -> Result<()> {
     let model_path = std::env::args().nth(1).unwrap_or_else(|| {
         "/home/crombo/projects/active/pesti/conformance-corpus/qwen2.5-0.5b-instruct-q4_k_m.gguf"
@@ -47,7 +27,7 @@ fn main() -> Result<()> {
     });
 
     println!("Loading embedding model...");
-    let embedder = Embedder::load(&model_path)?;
+    let mut embedder = Embedder::load(&model_path)?;
     let tokenizer = StructuralTokenizer::new();
 
     // Equivalent algorithms in different languages

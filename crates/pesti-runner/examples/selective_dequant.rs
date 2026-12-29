@@ -68,7 +68,7 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn evaluate_tasks(
-    model_name: &str,
+    _model_name: &str,
     model_path: &PathBuf,
     tasks: &[(&str, &str)],
 ) -> anyhow::Result<Vec<(String, f64)>> {

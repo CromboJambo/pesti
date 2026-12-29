@@ -4,7 +4,7 @@
 
 #[test]
 fn test_mistralrs_gemm_kernel_creation() {
-    use pesti_runner::kernel::{GemmArch, GemmKernel};
+    use pesti_runner::kernel::GemmArch;
     use pesti_runner::mistralrs_backend;
 
     let backend = mistralrs_backend::MistralRsBackend::default();
@@ -29,7 +29,7 @@ fn test_mistralrs_gemm_kernel_creation() {
 
 #[test]
 fn test_mistralrs_attention_kernel_creation() {
-    use pesti_runner::kernel::{AttentionArch, AttentionKernel};
+    use pesti_runner::kernel::AttentionArch;
     use pesti_runner::mistralrs_backend;
 
     let backend = mistralrs_backend::MistralRsBackend::default();
