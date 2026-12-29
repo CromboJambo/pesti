@@ -56,6 +56,11 @@
 //! - f32 accumulation everywhere matches master's CPU semantics; GPU/f16 paths
 //!   are stage-6 concerns.
 
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use rayon::prelude::*;
 
 use pesti_gguf::types::GgufDtype;
@@ -94,6 +99,12 @@ pub struct MoeFfnWeights<'a> {
     pub down_dtype: u32,
     /// Shared-expert gate vector `ffn_gate_inp_shexp.weight`: `[n_embd]` F32.
     pub gate_inp_shexp: &'a [f32],
+    /// Layer index — expert-cache key component (0 in synthetic tests).
+    pub il: usize,
+    /// Budgeted dequant-slab cache (stage 6b-iii); `None` → direct dequant.
+    /// Cached bytes are identical to fresh dequant output, so results are
+    /// bit-identical either way.
+    pub cache: Option<&'a ExpertSlabCache>,
 }
 
 /// Dequantized-once shared expert (dense class — eager per §8.1 tier D).
@@ -408,6 +419,217 @@ mod tests_par_gemv {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Expert slab cache (stage 6b-iii — strata technique #4 lite, spec §16.3)
+// ---------------------------------------------------------------------------
+
+/// Matrix roles within an expert triple (cache-key component).
+pub const MATRIX_GATE: u8 = 0;
+pub const MATRIX_UP: u8 = 1;
+pub const MATRIX_DOWN: u8 = 2;
+
+type SlabKey = (u32, u32, u8); // (layer, expert, matrix)
+
+#[derive(Debug)]
+struct CacheEntry {
+    data: Arc<Vec<f32>>,
+    used: u64,
+}
+
+#[derive(Debug)]
+struct CacheInner {
+    map: HashMap<SlabKey, CacheEntry>,
+    /// use-counter → key, for O(log n) LRU eviction.
+    lru: BTreeMap<u64, SlabKey>,
+    counter: u64,
+    bytes: usize,
+}
+
+/// Budgeted LRU cache of dequantized expert slabs. Converts repeated
+/// per-token dequant work into resident memory; cached bytes are exactly
+/// what [`dequant_expert_slab`] would produce, so results stay bit-identical.
+/// Thread-safe for the rayon expert loop: locks are held only for map
+/// operations — dequantization runs outside.
+#[derive(Debug)]
+pub struct ExpertSlabCache {
+    budget_bytes: usize,
+    inner: Mutex<CacheInner>,
+    hits: AtomicU64,
+    misses: AtomicU64,
+    evictions: AtomicU64,
+}
+
+impl ExpertSlabCache {
+    pub fn new(budget_bytes: usize) -> Self {
+        Self {
+            budget_bytes,
+            inner: Mutex::new(CacheInner {
+                map: HashMap::new(),
+                lru: BTreeMap::new(),
+                counter: 0,
+                bytes: 0,
+            }),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
+            evictions: AtomicU64::new(0),
+        }
+    }
+
+    pub fn budget_bytes(&self) -> usize {
+        self.budget_bytes
+    }
+
+    /// (hits, misses, evictions, resident bytes). A miss whose dequant raced
+    /// a concurrent insert of the same key still counts as a miss.
+    pub fn stats(&self) -> (u64, u64, u64, usize) {
+        (
+            self.hits.load(Ordering::Relaxed),
+            self.misses.load(Ordering::Relaxed),
+            self.evictions.load(Ordering::Relaxed),
+            self.inner.lock().map(|i| i.bytes).unwrap_or(0),
+        )
+    }
+
+    /// Hit → refresh LRU position, return the shared slab. Miss → run
+    /// `dequant` outside the lock, then insert; a concurrent inserter of the
+    /// same key wins and this thread's work is dropped (dedup). Slabs larger
+    /// than the whole budget are returned uncached (no thrash).
+    pub fn get_or_dequant(
+        &self,
+        key: SlabKey,
+        dequant: impl FnOnce() -> Result<Vec<f32>>,
+    ) -> Result<Arc<Vec<f32>>> {
+        if let Some(data) = self.lookup(key) {
+            return Ok(data);
+        }
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        let data = Arc::new(dequant()?);
+        let size = data.len() * std::mem::size_of::<f32>();
+        if size > self.budget_bytes {
+            return Ok(data);
+        }
+        let mut inner = self.inner.lock().expect("cache mutex");
+        // Dedup: another thread may have inserted while we dequantized.
+        if let Some(entry) = inner.map.get(&key) {
+            let data = entry.data.clone();
+            drop(inner);
+            return Ok(data);
+        }
+        inner.counter += 1;
+        let used = inner.counter;
+        while inner.bytes + size > self.budget_bytes {
+            let Some((_, &victim)) = inner.lru.first_key_value() else {
+                break;
+            };
+            inner.lru.pop_first();
+            if let Some(e) = inner.map.remove(&victim) {
+                inner.bytes -= e.data.len() * std::mem::size_of::<f32>();
+                self.evictions.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        inner.bytes += size;
+        inner.map.insert(
+            key,
+            CacheEntry {
+                data: data.clone(),
+                used,
+            },
+        );
+        inner.lru.insert(used, key);
+        Ok(data)
+    }
+
+    fn lookup(&self, key: SlabKey) -> Option<Arc<Vec<f32>>> {
+        let mut inner = self.inner.lock().expect("cache mutex");
+        // Read `used` under an immutable borrow that ends before the lru
+        // mutation (a MutexGuard field access borrows the whole target).
+        let used = inner.map.get(&key)?.used;
+        inner.lru.remove(&used);
+        inner.counter += 1;
+        let used = inner.counter; // local copy: no borrow of `inner` in args below
+        let data = {
+            let entry = inner.map.get_mut(&key)?;
+            entry.used = used;
+            entry.data.clone()
+        };
+        inner.lru.insert(used, key);
+        self.hits.fetch_add(1, Ordering::Relaxed);
+        Some(data)
+    }
+}
+
+/// Cache-aware slab fetch for [`moe_ffn_forward`]: with a cache, repeated
+/// (layer, expert, matrix) touches across tokens become memory hits; without
+/// one, direct dequant. Bit-identical either way.
+#[allow(clippy::too_many_arguments)]
+pub fn expert_slab_cached(
+    cache: Option<&ExpertSlabCache>,
+    il: usize,
+    matrix: u8,
+    expert: usize,
+    raw_full: &[u8],
+    dtype: u32,
+    in_dim: usize,
+    out_dim: usize,
+) -> Result<Arc<Vec<f32>>> {
+    match cache {
+        None => Ok(Arc::new(dequant_expert_slab(
+            raw_full, dtype, expert, in_dim, out_dim,
+        )?)),
+        Some(c) => c.get_or_dequant((il as u32, expert as u32, matrix), || {
+            dequant_expert_slab(raw_full, dtype, expert, in_dim, out_dim)
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests_expert_cache {
+    use std::sync::Arc;
+
+    use super::{ExpertSlabCache, MATRIX_DOWN, MATRIX_GATE, MATRIX_UP};
+
+    #[test]
+    fn lru_evicts_least_recently_used() {
+        // Budget: two 4-elem (16 B) slabs.
+        let c = ExpertSlabCache::new(32);
+        let k1 = (0, 1, MATRIX_GATE);
+        let k2 = (0, 2, MATRIX_UP);
+        let k3 = (0, 3, MATRIX_DOWN);
+
+        let a = c.get_or_dequant(k1, || Ok(vec![1.0f32; 4])).unwrap();
+        let b = c.get_or_dequant(k2, || Ok(vec![2.0f32; 4])).unwrap();
+        assert_eq!(c.stats().0, 0, "no hits yet");
+        // Touch k1 → LRU order is now k2, k1.
+        let a2 = c.get_or_dequant(k1, || Ok(vec![9.9f32; 4])).unwrap();
+        assert!(Arc::ptr_eq(&a, &a2), "hit must return the same slab");
+        // k3 misses and evicts k2 (least recently used).
+        let _c3 = c.get_or_dequant(k3, || Ok(vec![3.0f32; 4])).unwrap();
+        let (h, m, ev, bytes) = c.stats();
+        assert_eq!((h, m, ev, bytes), (1, 3, 1, 32));
+        // k2 is gone; k1 and k3 still cached.
+        let _ = c
+            .get_or_dequant(k1, || panic!("k1 should be cached"))
+            .unwrap();
+        let _ = c
+            .get_or_dequant(k3, || panic!("k3 should be cached"))
+            .unwrap();
+        let (h2, m2, ev2, _) = c.stats();
+        assert_eq!((h2, m2, ev2), (3, 3, 1));
+        let _ = b;
+    }
+
+    #[test]
+    fn oversize_slabs_are_not_cached() {
+        let c = ExpertSlabCache::new(8); // budget smaller than one slab
+        let r = c
+            .get_or_dequant((0, 0, MATRIX_GATE), || Ok(vec![0.0f32; 4]))
+            .unwrap();
+        assert_eq!(r.len(), 4);
+        let (_, m, ev, bytes) = c.stats();
+        assert_eq!((m, ev, bytes), (1, 0, 0));
+    }
+}
+
 #[inline]
 fn silu(x: f32) -> f32 {
     x / (1.0 + (-x).exp())
@@ -462,12 +684,32 @@ pub fn moe_ffn_forward(
     let expert_outs: Result<Vec<Vec<f32>>> = ids
         .par_iter()
         .map(|&e| {
-            let gate = dequant_expert_slab(w.gate_exps, w.gate_dtype, e, n_embd, n_ff)?;
-            let up = dequant_expert_slab(w.up_exps, w.up_dtype, e, n_embd, n_ff)?;
+            let gate = expert_slab_cached(
+                w.cache,
+                w.il,
+                MATRIX_GATE,
+                e,
+                w.gate_exps,
+                w.gate_dtype,
+                n_embd,
+                n_ff,
+            )?;
+            let up = expert_slab_cached(
+                w.cache, w.il, MATRIX_UP, e, w.up_exps, w.up_dtype, n_embd, n_ff,
+            )?;
             let g = gemv_colmajor(&gate, x, n_embd, n_ff);
             let u = gemv_colmajor(&up, x, n_embd, n_ff);
             let act: Vec<f32> = g.iter().zip(u).map(|(g, u)| silu(*g) * u).collect();
-            let down = dequant_expert_slab(w.down_exps, w.down_dtype, e, n_ff, n_embd)?;
+            let down = expert_slab_cached(
+                w.cache,
+                w.il,
+                MATRIX_DOWN,
+                e,
+                w.down_exps,
+                w.down_dtype,
+                n_ff,
+                n_embd,
+            )?;
             Ok(gemv_colmajor(&down, &act, n_ff, n_embd))
         })
         .collect();
@@ -723,6 +965,8 @@ mod tests {
             down_exps: &down_raw,
             down_dtype: 18,
             gate_inp_shexp: &sh_gate_vec,
+            il: 0,
+            cache: None,
         };
 
         let x: Vec<f32> = (0..n_embd).map(|i| ((i as f32) * 0.07).sin()).collect();
@@ -826,6 +1070,8 @@ mod tests {
             down_exps: &raw,
             down_dtype: 18,
             gate_inp_shexp: &sh,
+            il: 0,
+            cache: None,
         };
 
         // Wrong input length.

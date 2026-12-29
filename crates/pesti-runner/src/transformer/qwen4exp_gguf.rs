@@ -40,7 +40,9 @@ use crate::transformer::qwen4exp_hc::HcMixWeights;
 use crate::transformer::qwen4exp_model::{
     Qwen4ExpLayer, Qwen4ExpModel, gdn_dims_from_cfg, qsa_dims_from_cfg,
 };
-use crate::transformer::qwen4exp_moe::{DequantizedSharedExpert, dequant_by_dtype};
+use crate::transformer::qwen4exp_moe::{
+    DequantizedSharedExpert, ExpertSlabCache, dequant_by_dtype,
+};
 use crate::transformer::qwen4exp_native::derive_config;
 use crate::transformer::qwen4exp_ple::{PleConfig, PleLayerWeights};
 
@@ -376,6 +378,14 @@ pub fn load_qwen4exp_model(path: &Path) -> Result<Qwen4ExpModel<'static>> {
     // ---- lm_head: output.weight Q6_K → tier-D f32 (~2 GB at real dims) ----
     let output_w = Some(deq("output.weight", b * cfg.vocab_size)?);
 
+    // Stage 6b-iii: budgeted expert-slab cache, opt-in via env (MB). Absent
+    // or 0 → no cache (direct dequant per call; bit-identical either way).
+    let expert_cache = std::env::var("PESTI_Q4_EXPERT_CACHE_MB")
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|mb| *mb > 0)
+        .map(|mb| ExpertSlabCache::new(mb.saturating_mul(1 << 20)));
+
     let model = Qwen4ExpModel {
         cfg,
         layers,
@@ -385,6 +395,7 @@ pub fn load_qwen4exp_model(path: &Path) -> Result<Qwen4ExpModel<'static>> {
         ple_table_raw,
         ple_cfg,
         output_w,
+        expert_cache,
     };
     model.validate()?;
     Ok(model)

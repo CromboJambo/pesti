@@ -171,6 +171,14 @@ fn phase_native(gguf: &str, artifact: &str) {
             elapsed.as_secs_f64()
         );
     }
+    if let Some(c) = model.expert_cache.as_ref() {
+        let (h, m, ev, bytes) = c.stats();
+        eprintln!(
+            "expert cache: hits={h} misses={m} evictions={ev} resident={:.0}MB/{:.0}MB",
+            bytes as f64 / 1e6,
+            c.budget_bytes() as f64 / 1e6
+        );
+    }
     write_trace(&format!("{artifact}.trace"), &all_traces);
     let mean_r = pearson_sum / n_pos as f64;
     println!(

@@ -47,7 +47,8 @@ use crate::transformer::qwen4exp_attn::{
 use crate::transformer::qwen4exp_gdn::{GdnLayerWeights, gdn_layer_forward};
 use crate::transformer::qwen4exp_hc::{HcMixWeights, hc_combine, hc_init, hc_mix};
 use crate::transformer::qwen4exp_moe::{
-    DequantizedSharedExpert, MoeFfnWeights, gemv_colmajor, gemv_colmajor_par, moe_ffn_forward,
+    DequantizedSharedExpert, ExpertSlabCache, MoeFfnWeights, gemv_colmajor, gemv_colmajor_par,
+    moe_ffn_forward,
 };
 use crate::transformer::qwen4exp_native::Qwen4ExpConfig;
 use crate::transformer::qwen4exp_ple::{
@@ -260,6 +261,9 @@ pub struct Qwen4ExpModel<'a> {
     /// Tier D lm_head (`output.weight` Q6_K dequantized, colmajor f32).
     /// None → [`DecodeOut::logits`] is None (traces still work).
     pub output_w: Option<Vec<f32>>,
+    /// Budgeted LRU cache of dequantized expert slabs (stage 6b-iii);
+    /// `Some` iff `PESTI_Q4_EXPERT_CACHE_MB` was set at load.
+    pub expert_cache: Option<ExpertSlabCache>,
 }
 
 impl Qwen4ExpModel<'_> {
@@ -506,6 +510,8 @@ impl Qwen4ExpModel<'_> {
                 down_exps: &layer.down_exps,
                 down_dtype: layer.down_dtype,
                 gate_inp_shexp: &layer.gate_inp_shexp,
+                il,
+                cache: self.expert_cache.as_ref(),
             };
             let ffn_out = {
                 let _t = phase_timing::tick(phase_timing::MOE);
@@ -877,6 +883,7 @@ mod tests {
             ple_table_raw,
             ple_cfg,
             output_w: Some(rand_vec(&mut seed, n_embd * vocab, 0.1)),
+            expert_cache: None,
         };
         model.validate().expect("synthetic model must validate");
         model

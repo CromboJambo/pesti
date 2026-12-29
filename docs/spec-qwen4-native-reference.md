@@ -1138,3 +1138,61 @@ Phase sums ≈ wall (trace push negligible). Findings:
   **8.2s** for the 6-position replay (vs 24.5–32.7s serial baseline). MoE is
   now ~69% of decode wall — the dequant cache (§16.3 item 3) is the remaining
   big lever.
+
+### 16.7 Stage 6b-iii — budgeted expert-slab cache (strata technique #4 lite)
+
+**Design.** `ExpertSlabCache` (qwen4exp_moe.rs): LRU over dequantized expert
+slabs keyed `(layer, expert, matrix∈{gate,up,down})`, values `Arc<Vec<f32>>`.
+Budget via `PESTI_Q4_EXPERT_CACHE_MB` at load (absent/0 → no cache; zero
+behavior change). Mutex held only for map ops — dequantization runs outside
+the lock; concurrent same-key misses dedup to the first inserter. Slabs larger
+than the whole budget are returned uncached (no thrash). Cached bytes are
+exactly `dequant_expert_slab` output → **bit-identical by construction**;
+wired through `MoeFfnWeights::{il, cache}` so the rayon expert loop is
+unchanged structurally. Unit tests: LRU eviction order + oversize no-cache.
+
+**Why a cache and not finer parallelism.** §16.4 showed MoE gets only ~2× of
+the possible 8× from rayon — memory/allocation-bound (~3.8 GB/token of f32
+dequant writes + per-slab 4MB Vecs). Full materialization is impossible
+(10,240 expert triples × 12MB ≈ 123GB); a budgeted cache converts repeated
+per-token dequant work into resident memory for the hot set. Strata's
+sampled-CLOCK admission is the heavier version; exact LRU via BTreeMap is
+v1 (O(log n) ops, predictable).
+
+**Evaluation protocol.** The 6-position artifact understates expert reuse
+(§16.4 caveat), so A/B runs use the 48+ position `qwen4exp_conf64.bin`
+artifact: Run A = cache off (new binary; its trace must also match the old
+binary's trace md5 `39b45b1d…` — code-path equivalence check), Run B = cache
+on at 2048MB. Gates: trace byte-identical between runs; moe s/step delta and
+hit rate reported from cache stats (hits/misses/evictions/resident).
+
+**Result — measured net loss; mechanism kept dormant, pivot to §16.8.**
+48-position conf64 artifact (vocab 248320), release, quiet machine (~65s/run):
+
+| Run | Cache | moe s/step | hits / misses / evictions | Trace |
+|---|---|---|---|---|
+| A | off | **0.884** | — | `39b45b1d…` (= old binary ✓) |
+| B | 2048MB | 0.954 (+8%) | **0** / 46,080 / 45,568 | identical ✓ |
+| C | 5120MB | 1.060 (+20%) | 18,021 (39%) / 28,059 / 26,779 | identical ✓ |
+
+Bit-identity held in every configuration (traces byte-identical; report values
+unchanged: 46/48, mean r=0.992216). Two findings:
+
+1. **Capacity structure**: one token touches 960 slabs ≈ 3.84GB of distinct
+   slab data — a 2GB budget is smaller than a single token's working set, so
+   LRU guarantees ~0% hits regardless of routing concentration (run B). At
+   5GB (> working set) reuse becomes measurable: **39% hit rate** — the
+   router does concentrate, but not enough to pay for the machinery.
+2. **Eviction churn dominates**: ~558 slab frees/step, each a glibc
+   mmap/munmap cycle over 4MB → ~1M page faults/step plus `mmap_lock`
+   serialization across the rayon pool. This is very likely the real "memory-
+   bound" effect behind §16.4's ~2×-of-8× rayon efficiency: fault handling
+   neither parallelizes nor scales. Hit savings (39% of dequant) < eviction +
+   scattered-Arc-read + lock overhead at every budget tested.
+
+**Pivot (§16.8)**: thread-local scratch slabs — map each worker's slab pages
+once, reuse across tasks and steps → zero alloc, zero page faults, zero
+mmap_lock traffic after warmup. Attacks the same bottleneck without RAM cost
+or eviction machinery. The cache stays in-tree, env-gated off by default
+(zero cost when disabled); an arena-backed redesign (pool-recycled slabs +
+cache admission) is the only variant worth revisiting if MoE dominates again.
