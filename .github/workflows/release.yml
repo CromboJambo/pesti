@@ -59,6 +59,12 @@ jobs:
           sudo dpkg -i cuda-keyring.deb
           sudo apt-get update
           sudo apt-get install -y cuda-toolkit-12-6
+          # CUDA 12.6's nvcc hard-rejects host compilers newer than GCC 13;
+          # ubuntu-latest (noble) defaults to GCC 14. Install gcc-13 and
+          # point nvcc at it via CUDAHOSTCXX (pure-C++ builds like llama.cpp
+          # keep using the default compiler — only nvcc host passes are gated).
+          sudo apt-get install -y gcc-13 g++-13
+          echo "CUDAHOSTCXX=/usr/bin/g++-13" >> $GITHUB_ENV
           export PATH=/usr/local/cuda-12.6/bin:$PATH
           echo "CUDA path: $(which nvcc)"
       - name: Set CUDA compute capability for CI
