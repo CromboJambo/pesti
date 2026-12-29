@@ -72,9 +72,11 @@ encoding_rs.workspace = true
 
 [features]
 default = []
-# Enables pesti-runner's native CUDA kernel paths (cudarc). Does NOT pull in
+# Enables pesti-runner's native CUDA kernel paths (cudarc) and candle-core's
+# CUDA backend (real CudaDevice instead of the dummy stub — without this,
+# candle_bridge GEMM falls back to CPU at runtime). Does NOT pull in
 # llama.cpp's CUDA backend — use `llama-cpp-cuda` for that separately.
-cuda = ["cudarc"]
+cuda = ["cudarc", "candle-core/cuda"]
 # Enables llama.cpp's CUDA backend (requires working CUDA toolkit build).
 llama-cpp-cuda = ["llama-cpp-2/cuda"]
 llama_cpp_2_v156 = []
