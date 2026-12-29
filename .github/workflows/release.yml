@@ -21,7 +21,12 @@ permissions:
 jobs:
   release:
     name: Release & Version Bump
-    runs-on: ubuntu-latest
+    # CUDA 12.6 headers collide with Ubuntu 24.04's glibc 2.39 (cospi/sinpi/
+    # rsqrt exception-specification errors in candle-kernels' nvcc builds —
+    # a known noble + CUDA <12.8 incompatibility). The workflow installs from
+    # the ubuntu2204 CUDA repo, so pin the runner image to match. If GitHub
+    # retires this image, move to the ubuntu2404 repo + cuda-toolkit-12-9.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,14 +65,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cuda-toolkit-12-6
           # CUDA 12.6's nvcc hard-rejects host compilers newer than GCC 13;
-          # ubuntu-latest (noble) defaults to GCC 14. Install gcc-13 and pin
-          # it as the nvcc host compiler. candle-kernels builds via cudaforge,
-          # which passes -ccbin from NVCC_CCBIN (it ignores CUDAHOSTCXX); set
-          # both so any nvcc consumer lands on gcc-13. Pure-C++ builds
-          # (llama.cpp via cmake) keep the default compiler.
-          sudo apt-get install -y gcc-13 g++-13
-          echo "NVCC_CCBIN=/usr/bin/g++-13" >> $GITHUB_ENV
-          echo "CUDAHOSTCXX=/usr/bin/g++-13" >> $GITHUB_ENV
+          # noble defaults to GCC 14 (jammy does not). Install gcc-13 where
+          # available and pin it as the nvcc host compiler. candle-kernels
+          # builds via cudaforge, which passes -ccbin from NVCC_CCBIN (it
+          # ignores CUDAHOSTCXX); set both so any nvcc consumer lands on
+          # gcc-13. On jammy the default g++ (11) is already supported and
+          # the pin is skipped. Pure-C++ builds keep the default compiler.
+          sudo apt-get install -y gcc-13 g++-13 || true
+          if [ -x /usr/bin/g++-13 ]; then
+            echo "NVCC_CCBIN=/usr/bin/g++-13" >> $GITHUB_ENV
+            echo "CUDAHOSTCXX=/usr/bin/g++-13" >> $GITHUB_ENV
+          fi
           export PATH=/usr/local/cuda-12.6/bin:$PATH
           echo "CUDA path: $(which nvcc)"
       - name: Set CUDA compute capability for CI
