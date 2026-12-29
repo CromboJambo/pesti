@@ -1,6 +1,8 @@
 # Changelog
 
-# [](https://github.com/CromboJambo/pesti/compare/v0.1.6...v) (2026-12-29)
+# [](https://github.com/CromboJambo/pesti/compare/v0.1.7...v) (2026-12-29)
+
+## [0.1.7](https://github.com/CromboJambo/pesti/compare/v0.1.6...v0.1.7) (2026-12-29)
 
 
 ### Bug Fixes
@@ -394,17 +396,13 @@
 * **benchmark:** use llama.cpp FFI for tokenization, pesti-runner for inference only ([31fd1c8](https://github.com/CromboJambo/pesti/commit/31fd1c8fd69c04348e2b917c692394e9698447c0))
 * **cuda:** restore original Phase 1 working CudaBridge implementation ([a575321](https://github.com/CromboJambo/pesti/commit/a5753210ceb9f5d91276042b3553ef819c3ccf37))
 
-## [0.1.7] - 2026-12-29
+## [0.1.8] - 2026-12-29
 
 ### Changed
-- Bump version to 0.1.7
+- Bump version to 0.1.8
 
 ### Added
-- ci(release): bump workspace-excluded conformance manifest with releases
-- docs: par down README — narrative history moved to CHANGELOG preserved section
-- ci(release): preserve hand-written changelog history across regenerations
-- chore(deps): prune unused dependencies; feature-gate nvml-wrapper + gguf serde_json
-- fix(lints): cfg-gate cuda-only code paths — no-cuda build 17 warnings → 0
+- ci(release): stage conformance manifest+lock on bumps; sync lock version
 <!-- preserved-history -->
 
 # Hand-Written History
