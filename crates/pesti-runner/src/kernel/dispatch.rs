@@ -60,6 +60,7 @@ use crate::kernel::memory_stub::MemoryManager;
 #[cfg(feature = "cuda")]
 use crate::kernel::rope::CudaRopeKernel;
 use crate::kernel::selector::ComputeArch;
+#[cfg(feature = "cuda")]
 use std::sync::Arc;
 
 use candle_core::{DType, Device, Tensor};
@@ -549,7 +550,7 @@ impl DispatchContext {
         alpha: f32,
         beta: f32,
     ) -> Result<Vec<f32>, DispatchError> {
-        use crate::kernel::selector::{ComputeArch, KernelDType, KernelId, KernelRequest};
+        use crate::kernel::selector::{KernelDType, KernelId, KernelRequest};
         use crate::profiler;
 
         let c_len = m * n;
@@ -738,7 +739,7 @@ impl DispatchContext {
         batch_size: usize,
         #[cfg(feature = "cuda")] weight_t_gpu: Option<&Tensor>,
     ) -> Result<Vec<f32>, DispatchError> {
-        use crate::kernel::selector::{ComputeArch, KernelDType, KernelId, KernelRequest};
+        use crate::kernel::selector::{KernelDType, KernelId, KernelRequest};
 
         let m = batch_size;
         let k = in_features;
@@ -1276,7 +1277,7 @@ impl AttentionDispatch {
         let v = self.wv.forward(ctx, x, effective_batch)?;
 
         // Selector-based dispatch: decide GPU vs CPU attention via the kernel registry.
-        use crate::kernel::selector::{ComputeArch, KernelDType, KernelId, KernelRequest};
+        use crate::kernel::selector::{KernelDType, KernelId, KernelRequest};
 
         // Phase 2: Use ExecutionMode instead of per-call GPU availability checks.
         let arch = ctx.mode.arch();
