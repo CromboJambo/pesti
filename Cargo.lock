@@ -2598,7 +2598,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pesti-cli"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "anyhow",
  "clap",
@@ -2610,7 +2610,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-durable-objects"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "mirror-log",
  "serde",
@@ -2623,7 +2623,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-embeddings"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "anyhow",
  "clap",
@@ -2638,7 +2638,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-expert-cache"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "criterion 0.8.2",
  "cudarc",
@@ -2679,7 +2679,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-gguf-cli"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "clap",
  "pesti-gguf 0.2.5",
@@ -2691,7 +2691,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-mcp-server"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "anyhow",
  "pesti-structural-tokenizer",
@@ -2706,7 +2706,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-plug-in"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "chrono",
  "pesti-safetensors",
@@ -2720,7 +2720,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-runner"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -2758,7 +2758,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-safetensors"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bytemuck",
  "chrono",
@@ -2779,7 +2779,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-server"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "async-stream",
  "axum",
@@ -2795,7 +2795,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-state"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "chrono",
  "clap",
@@ -2814,7 +2814,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-structural"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "serde",
  "serde_json",
@@ -2833,7 +2833,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-studio"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "anyhow",
  "clap",
@@ -2848,7 +2848,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-training"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "pesti-runner",
  "qwen2-bpe",
@@ -2861,7 +2861,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-weightspace"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "chrono",
  "half",
@@ -3039,7 +3039,7 @@ dependencies = [
 
 [[package]]
 name = "qwen2-bpe"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "serde_json",
  "thiserror 2.0.27",
