@@ -2196,7 +2196,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pesti-conformance"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "clap",
  "cudarc 0.19.10",
@@ -2217,7 +2217,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-plug-in"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -2231,7 +2231,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-runner"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -2267,7 +2267,7 @@ dependencies = [
 
 [[package]]
 name = "pesti-safetensors"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bytemuck",
  "chrono",

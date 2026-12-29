@@ -134,8 +134,11 @@ jobs:
           NEW_VERSION="${{ steps.new_version.outputs.new }}"
           sed -i 's/^version = "[0-9]\+\.[0-9]\+\.[0-9]\+"/version = "'$NEW_VERSION'"/g' Cargo.toml
           
-          # Update individual package versions
-          for TOML_FILE in */Cargo.toml; do
+          # Update individual package versions. The glob misses crates/* —
+          # members inherit via version.workspace = true (skipped below), but
+          # the workspace-EXCLUDED conformance crate carries a literal version
+          # and must be bumped explicitly or it drifts every release.
+          for TOML_FILE in */Cargo.toml crates/pesti-conformance/Cargo.toml; do
             if grep -q "version.workspace = true" "$TOML_FILE"; then
               continue
             fi
