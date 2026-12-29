@@ -668,7 +668,7 @@ mod tests {
 
 #[cfg(test)]
 mod bench_gemm {
-    use super::*;
+
     use crate::kernel::candle_bridge;
     use std::time::Instant;
 

@@ -28,8 +28,6 @@ pub struct MistralRsGemmKernel {
     arch: GemmArch,
     /// Whether the underlying device is actually available.
     available: bool,
-    /// Device ordinal (if CUDA).
-    device_idx: Option<usize>,
 }
 
 impl MistralRsGemmKernel {
@@ -59,11 +57,7 @@ impl MistralRsGemmKernel {
             );
         }
 
-        Some(Self {
-            arch,
-            available,
-            device_idx,
-        })
+        Some(Self { arch, available })
     }
 
     /// Run GEMM using mistral.rs tensor operations.

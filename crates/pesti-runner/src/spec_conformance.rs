@@ -263,7 +263,7 @@ pub fn run_spec(runner: &LlamaRunner, spec: &ConformanceSpec) -> Result<SpecResu
                     }
                 }
             }
-            SpecAssertion::MinSpecAcceptanceRate { min_rate } => {
+            SpecAssertion::MinSpecAcceptanceRate { min_rate: _ } => {
                 // Speculative decoding not yet implemented — mark as pending
                 AssertionResult {
                     assertion: assertion.clone(),

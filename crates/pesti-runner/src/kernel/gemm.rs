@@ -306,6 +306,10 @@ pub struct CudaGemmKernel {
     arch: GemmArch,
     context: Arc<CudaContext>,
     stream: Arc<CudaStream>,
+    // Lifetime anchor, never read back: CudaFunction does not own its module
+    // (`_module` is a ZST); dropping this would unload the CUDA module under
+    // live function handles.
+    #[allow(dead_code)]
     module: Arc<CudaModule>,
     function: CudaFunction,
 }

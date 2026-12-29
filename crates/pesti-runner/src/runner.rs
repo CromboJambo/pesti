@@ -189,7 +189,6 @@ impl RunnerBridge {
 /// `RunnerBridge` (remote LM Studio HTTP transport) into a single execution
 /// pipeline.
 pub struct DeviceRouter {
-    selector: (), // Stub - actual implementation only exists with CUDA
     bridge: RunnerBridge,
 }
 
@@ -197,7 +196,6 @@ impl DeviceRouter {
     /// Create a new router with default device selection and runner config.
     pub fn new(config: RunnerConfig) -> Self {
         Self {
-            selector: (), // Stub - actual implementation only exists with CUDA
             bridge: RunnerBridge::new(config),
         }
     }
@@ -206,7 +204,6 @@ impl DeviceRouter {
     pub fn with_priority(_config: RunnerConfig, _priority: Vec<()>) -> Self {
         // Stub - actual implementation only exists with CUDA
         Self {
-            selector: (),
             bridge: RunnerBridge::new(_config),
         }
     }

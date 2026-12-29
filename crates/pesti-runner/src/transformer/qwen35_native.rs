@@ -272,7 +272,7 @@ impl Qwen35NativeModel {
         let mut gdn_states = Vec::with_capacity(cfg.n_layer);
         let mut k_caches = Vec::with_capacity(cfg.n_layer);
         let mut v_caches = Vec::with_capacity(cfg.n_layer);
-        let mut cache_lens = vec![0usize; cfg.n_layer];
+        let cache_lens = vec![0usize; cfg.n_layer];
         for lw in &layers {
             match lw.kind {
                 LayerKind::Gdn => {

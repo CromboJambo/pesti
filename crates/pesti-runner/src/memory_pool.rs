@@ -40,7 +40,7 @@ impl Default for MemoryPoolConfig {
         Self {
             initial_allocations: 10,
             max_allocations: 100,
-            /// Common sizes from benchmark analysis
+            // Common sizes from benchmark analysis
             size_classes: vec![
                 32 * 1024,        // 32 KB (small tensors)
                 128 * 1024,       // 128 KB (medium tensors)
@@ -182,9 +182,7 @@ impl MemoryPool {
         for (class_idx, pool) in self.pools.iter().enumerate() {
             let mut pool = pool.lock().unwrap();
             while let Some(buffer) = pool.pop_front() {
-                unsafe {
-                    free_device_memory(buffer.ptr)?;
-                }
+                free_device_memory(buffer.ptr)?;
             }
 
             // Replenish to initial count
@@ -210,7 +208,7 @@ impl Drop for MemoryPool {
         for pool in self.pools.iter() {
             if let Ok(mut pool) = pool.lock() {
                 while let Some(buffer) = pool.pop_front() {
-                    let _ = unsafe { free_device_memory(buffer.ptr) };
+                    let _ = free_device_memory(buffer.ptr);
                 }
             }
         }
@@ -231,7 +229,10 @@ pub struct ExecutionBatch {
 struct SequenceConfig {
     seq_q: usize,
     seq_k: usize,
+    // Recorded per sequence; scheduling currently reads only seq_q/seq_k.
+    #[allow(dead_code)]
     num_heads: usize,
+    #[allow(dead_code)]
     head_dim: usize,
 }
 

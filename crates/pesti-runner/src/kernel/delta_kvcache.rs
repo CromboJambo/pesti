@@ -727,7 +727,7 @@ impl DeltaKvCache {
     /// Adapt per-dimension steps from current metric estimates.
     /// Only called if GTD-aware mode is enabled and adapt_interval > 0.
     fn maybe_adapt_steps(&mut self, target_avg_step: f32) {
-        let channels = self.num_kv_heads * self.head_dim;
+        let _channels = self.num_kv_heads * self.head_dim;
 
         if let Some(steps) = self.k_metric.get_steps(target_avg_step) {
             self.k_perdim_quantizer = Some(PerDimQuantizer::new(steps));

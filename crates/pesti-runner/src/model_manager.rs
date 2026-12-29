@@ -123,7 +123,6 @@ pub struct ModelManager {
     usage_stats: Arc<RwLock<HashMap<String, ModelUsageStats>>>,
     preload_config: PreloadConfig,
     preload_queue: Arc<RwLock<VecDeque<String>>>,
-    shutdown_tx: Arc<watch::Sender<bool>>,
 }
 
 impl ModelManager {
@@ -132,13 +131,11 @@ impl ModelManager {
     }
 
     pub fn with_config(config: PreloadConfig) -> Self {
-        let (shutdown_tx, _) = watch::channel(false);
         Self {
             loaded_models: Arc::new(RwLock::new(HashMap::new())),
             usage_stats: Arc::new(RwLock::new(HashMap::new())),
             preload_config: config,
             preload_queue: Arc::new(RwLock::new(VecDeque::new())),
-            shutdown_tx: Arc::new(shutdown_tx),
         }
     }
 

@@ -67,7 +67,7 @@ impl CudaModule {
             "cuda_shim: Loading CUBIN module from {}",
             cubin_path.display()
         );
-        let cu_module = match unsafe { result::module::load(cstring) } {
+        let cu_module = match result::module::load(cstring) {
             Ok(m) => {
                 eprintln!("cuda_shim: CUBIN module loaded successfully");
                 m

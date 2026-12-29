@@ -34,8 +34,13 @@ impl Default for DeltaFusedDecodeAttentionConfig {
 /// CUDA fused attention kernel with delta-encoded KV cache.
 #[derive(Clone)]
 pub struct DeltaFusedDecodeAttentionKernel {
+    // `context`/`module` are lifetime anchors, never read back: CudaFunction
+    // does not own its module (`_module` is a ZST), so dropping them would
+    // unload CUDA resources under live function handles.
+    #[allow(dead_code)]
     context: Arc<CudaContext>,
     stream: Arc<CudaStream>,
+    #[allow(dead_code)]
     module: std::sync::Arc<crate::cuda_shim::CudaModule>,
     function: crate::cuda_shim::CudaFunction,
 }

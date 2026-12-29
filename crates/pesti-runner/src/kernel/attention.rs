@@ -11,7 +11,6 @@
 //!
 use crate::kernel::device_buf::DeviceBuffer;
 use crate::kernel::gemm::{CpuGemmKernel, CudaGemmKernel, GemmArch, GemmKernel};
-use crate::kernel::softmax::SoftmaxKernel;
 use half::f16;
 
 /// Attention architecture selector.
@@ -393,8 +392,12 @@ impl AttentionKernel for CudaAttentionKernel {
 /// Builder for WGMMA attention kernels.
 pub struct CudaAttentionKernelBuilder {
     arch: AttentionArch,
+    // Never read back — retained for the in-progress WGMMA build path.
+    #[allow(dead_code)]
     context: std::sync::Arc<cudarc::driver::safe::CudaContext>,
+    #[allow(dead_code)]
     stream: std::sync::Arc<cudarc::driver::safe::CudaStream>,
+    #[allow(dead_code)]
     device_info: crate::cuda_runtime::CudaDeviceInfo,
 }
 
@@ -436,19 +439,16 @@ impl CudaAttentionKernelBuilder {
 pub struct GemmBasedAttentionKernel {
     gemm_kernel: CudaGemmKernel,
     backend: std::sync::Arc<crate::kernel::memory::CudaMemoryBackend>,
-    softmax_kernel: Box<dyn SoftmaxKernel>,
 }
 
 impl GemmBasedAttentionKernel {
     pub fn new(
         gemm_kernel: CudaGemmKernel,
         backend: std::sync::Arc<crate::kernel::memory::CudaMemoryBackend>,
-        softmax_kernel: Box<dyn SoftmaxKernel>,
     ) -> Self {
         Self {
             gemm_kernel,
             backend,
-            softmax_kernel,
         }
     }
 

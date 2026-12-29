@@ -47,8 +47,7 @@ use crate::transformer::qwen4exp_attn::{
 use crate::transformer::qwen4exp_gdn::{GdnLayerWeights, gdn_layer_forward};
 use crate::transformer::qwen4exp_hc::{HcMixWeights, hc_combine, hc_init, hc_mix};
 use crate::transformer::qwen4exp_moe::{
-    DequantizedSharedExpert, ExpertSlabCache, MoeFfnWeights, gemv_colmajor, gemv_colmajor_par,
-    moe_ffn_forward,
+    DequantizedSharedExpert, ExpertSlabCache, MoeFfnWeights, gemv_colmajor_par, moe_ffn_forward,
 };
 use crate::transformer::qwen4exp_native::Qwen4ExpConfig;
 use crate::transformer::qwen4exp_ple::{

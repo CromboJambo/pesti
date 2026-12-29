@@ -28,6 +28,8 @@ use crate::error::{Result, RunnerError};
 use half::f16;
 
 /// Quantization dtype enumeration
+// Q4_0/Q4_K/etc. are domain-standard ggml quantization identifiers, not typos.
+#[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuantDtype {
     Q4_0,

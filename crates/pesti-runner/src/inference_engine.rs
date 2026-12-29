@@ -38,8 +38,6 @@ pub struct InferenceEngine {
     /// CUDA stream for async operations.
     #[cfg(feature = "cuda")]
     stream: Option<Arc<cudarc::driver::safe::CudaStream>>,
-    /// Memory manager for allocating device/host buffers.
-    memory_manager: crate::kernel::MemoryManager,
     /// Backup CPU GEMM kernel for runtime fallback.
     cpu_gemm: crate::kernel::CpuGemmKernel,
     /// Backup CPU attention kernel for runtime fallback.
@@ -62,9 +60,6 @@ impl InferenceEngine {
                 dtype,
                 gemm: Box::new(crate::kernel::CpuGemmKernel::new()),
                 attention: Box::new(crate::kernel::CpuAttentionKernel::new(AttentionArch::Cpu)),
-                memory_manager: crate::kernel::MemoryManager::Cpu(
-                    crate::kernel::CpuMemoryBackend::new(1024 * 1024),
-                ),
                 cpu_gemm: crate::kernel::CpuGemmKernel::new(),
                 cpu_attention: crate::kernel::CpuAttentionKernel::new(AttentionArch::Cpu),
                 inertia_manager: InertiaManager::new(1024), // default queue size
@@ -166,46 +161,14 @@ impl InferenceEngine {
                             info,
                         ));
 
-                    #[cfg(feature = "flash-attention")]
-                    {
-                        let flash_config = crate::kernel::FlashAttentionConfig::default();
-                        match crate::kernel::FlashAttentionKernel::new(
-                            cuda_rt.context().clone(),
-                            s.clone(),
-                            (*backend).clone(),
-                            flash_config,
-                        ) {
-                            Ok(flash_kernel) => {
-                                tracing::info!("Using Flash Attention PTX kernel (Option C)");
-                                (Box::new(flash_kernel), Some(backend))
-                            }
-                            Err(e) => {
-                                tracing::warn!(error = %e, "Flash Attention failed, falling back to GEMM-based attention");
-                                let softmax_kernel: Box<dyn crate::kernel::SoftmaxKernel> =
-                                    Box::new(crate::kernel::CpuSoftmaxKernel::new());
-                                let attention_kernel = GemmBasedAttentionKernel::new(
-                                    gemm_kernel,
-                                    backend.clone(),
-                                    softmax_kernel,
-                                );
-                                tracing::info!("Using GEMM-based attention kernel (Option A)");
-                                (Box::new(attention_kernel), Some(backend))
-                            }
-                        }
-                    }
-
-                    #[cfg(not(feature = "flash-attention"))]
-                    {
-                        let softmax_kernel: Box<dyn crate::kernel::SoftmaxKernel> =
-                            Box::new(crate::kernel::CpuSoftmaxKernel::new());
-                        let attention_kernel = GemmBasedAttentionKernel::new(
-                            gemm_kernel,
-                            backend.clone(),
-                            softmax_kernel,
-                        );
-                        tracing::info!("Using GEMM-based attention kernel (Option A)");
-                        (Box::new(attention_kernel), Some(backend))
-                    }
+                    // GEMM-based attention (Option A). The former
+                    // `flash-attention` PTX path was removed: its feature was
+                    // never declared and FlashAttentionKernel no longer exists
+                    // in `kernel` (only an unrelated trait in `unsloth`).
+                    let attention_kernel =
+                        GemmBasedAttentionKernel::new(gemm_kernel, backend.clone());
+                    tracing::info!("Using GEMM-based attention kernel (Option A)");
+                    (Box::new(attention_kernel), Some(backend))
                 } else {
                     (
                         Box::new(crate::kernel::CpuAttentionKernel::new(AttentionArch::Cpu)),
@@ -228,9 +191,6 @@ impl InferenceEngine {
                 cuda_runtime,
                 #[cfg(feature = "cuda")]
                 stream,
-                memory_manager: crate::kernel::MemoryManager::Cpu(
-                    crate::kernel::CpuMemoryBackend::new(1024 * 1024),
-                ),
                 cpu_gemm: crate::kernel::CpuGemmKernel::new(),
                 cpu_attention: crate::kernel::CpuAttentionKernel::new(AttentionArch::Cpu),
                 #[cfg(feature = "cuda")]

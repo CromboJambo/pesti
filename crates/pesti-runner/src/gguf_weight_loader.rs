@@ -752,13 +752,15 @@ mod dot_avx2 {
         // v = [v0..v7]: fold the 128-bit halves, then adjacent pairs, then
         // lane0 + lane1. Shuffle immediates: 0x4E swaps 128-bit halves,
         // 0x55 broadcasts lane 1.
-        let lo = _mm256_castps256_ps128(v);
-        let hi = _mm256_extractf128_ps::<1>(v);
-        let s = _mm_add_ps(lo, hi); // [v0+v4, v1+v5, v2+v6, v3+v7]
-        let swapped = _mm_shuffle_ps::<0x4E>(s, s); // [v2+v6, v3+v7, v0+v4, v1+v5]
-        let pairwise = _mm_add_ps(s, swapped); // lanes 0/1 hold the two half-sums
-        let total = _mm_add_ss(pairwise, _mm_shuffle_ps::<0x55>(pairwise, pairwise));
-        _mm_cvtss_f32(total)
+        unsafe {
+            let lo = _mm256_castps256_ps128(v);
+            let hi = _mm256_extractf128_ps::<1>(v);
+            let s = _mm_add_ps(lo, hi); // [v0+v4, v1+v5, v2+v6, v3+v7]
+            let swapped = _mm_shuffle_ps::<0x4E>(s, s); // [v2+v6, v3+v7, v0+v4, v1+v5]
+            let pairwise = _mm_add_ps(s, swapped); // lanes 0/1 hold the two half-sums
+            let total = _mm_add_ss(pairwise, _mm_shuffle_ps::<0x55>(pairwise, pairwise));
+            _mm_cvtss_f32(total)
+        }
     }
 
     /// 8-wide FMA dot product: two vector accumulators (16 elements/iter) to
@@ -768,37 +770,39 @@ mod dot_avx2 {
     /// verified avx2+fma support.
     #[target_feature(enable = "avx2,fma")]
     pub(super) unsafe fn dot_f32_avx2(x: &[f32], w: &[f32]) -> f32 {
-        let n = x.len().min(w.len());
-        let mut acc0 = _mm256_setzero_ps();
-        let mut acc1 = _mm256_setzero_ps();
-        let mut i = 0;
-        while i + 16 <= n {
-            acc0 = _mm256_fmadd_ps(
-                _mm256_loadu_ps(x.as_ptr().add(i)),
-                _mm256_loadu_ps(w.as_ptr().add(i)),
-                acc0,
-            );
-            acc1 = _mm256_fmadd_ps(
-                _mm256_loadu_ps(x.as_ptr().add(i + 8)),
-                _mm256_loadu_ps(w.as_ptr().add(i + 8)),
-                acc1,
-            );
-            i += 16;
+        unsafe {
+            let n = x.len().min(w.len());
+            let mut acc0 = _mm256_setzero_ps();
+            let mut acc1 = _mm256_setzero_ps();
+            let mut i = 0;
+            while i + 16 <= n {
+                acc0 = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(x.as_ptr().add(i)),
+                    _mm256_loadu_ps(w.as_ptr().add(i)),
+                    acc0,
+                );
+                acc1 = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(x.as_ptr().add(i + 8)),
+                    _mm256_loadu_ps(w.as_ptr().add(i + 8)),
+                    acc1,
+                );
+                i += 16;
+            }
+            while i + 8 <= n {
+                acc0 = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(x.as_ptr().add(i)),
+                    _mm256_loadu_ps(w.as_ptr().add(i)),
+                    acc0,
+                );
+                i += 8;
+            }
+            let mut sum = hsum256(_mm256_add_ps(acc0, acc1));
+            while i < n {
+                sum += x[i] * w[i];
+                i += 1;
+            }
+            sum
         }
-        while i + 8 <= n {
-            acc0 = _mm256_fmadd_ps(
-                _mm256_loadu_ps(x.as_ptr().add(i)),
-                _mm256_loadu_ps(w.as_ptr().add(i)),
-                acc0,
-            );
-            i += 8;
-        }
-        let mut sum = hsum256(_mm256_add_ps(acc0, acc1));
-        while i < n {
-            sum += x[i] * w[i];
-            i += 1;
-        }
-        sum
     }
 }
 
@@ -1140,16 +1144,18 @@ mod gemv_i8_avx2 {
 
     #[inline(always)]
     unsafe fn hsum_i32_256(v: __m256i) -> i32 {
-        // [a0..a7] → Σa. Fold the 128-bit halves, then adjacent dword pairs
-        // (0x4E swaps them), then lane0 + lane1 — the integer twin of
-        // dot_avx2::hsum256's idiom.
-        let lo = _mm256_castsi256_si128(v);
-        let hi = _mm256_extracti128_si256::<1>(v);
-        let s = _mm_add_epi32(lo, hi); // [a0+a4, a1+a5, a2+a6, a3+a7]
-        let swapped = _mm_shuffle_epi32::<0x4E>(s); // [a2+a6, a3+a7, a0+a4, a1+a5]
-        let pairwise = _mm_add_epi32(s, swapped); // lanes 0/1 hold the two half-sums
-        let total = _mm_add_epi32(pairwise, _mm_shuffle_epi32::<0x55>(pairwise));
-        _mm_cvtsi128_si32(total)
+        unsafe {
+            // [a0..a7] → Σa. Fold the 128-bit halves, then adjacent dword pairs
+            // (0x4E swaps them), then lane0 + lane1 — the integer twin of
+            // dot_avx2::hsum256's idiom.
+            let lo = _mm256_castsi256_si128(v);
+            let hi = _mm256_extracti128_si256::<1>(v);
+            let s = _mm_add_epi32(lo, hi); // [a0+a4, a1+a5, a2+a6, a3+a7]
+            let swapped = _mm_shuffle_epi32::<0x4E>(s); // [a2+a6, a3+a7, a0+a4, a1+a5]
+            let pairwise = _mm_add_epi32(s, swapped); // lanes 0/1 hold the two half-sums
+            let total = _mm_add_epi32(pairwise, _mm_shuffle_epi32::<0x55>(pairwise));
+            _mm_cvtsi128_si32(total)
+        }
     }
 
     #[target_feature(enable = "avx2")]
@@ -1161,60 +1167,63 @@ mod gemv_i8_avx2 {
         act_scales: &[f32],
         act_sums: &[i32],
     ) -> f32 {
-        let nb = k / 32;
-        debug_assert_eq!(nx.len(), k);
-        let mut acc = 0.0f32;
-        let mask_0f = _mm256_set1_epi8(0x0F);
-        let ones = _mm256_set1_epi16(1);
+        unsafe {
+            let nb = k / 32;
+            debug_assert_eq!(nx.len(), k);
+            let mut acc = 0.0f32;
+            let mask_0f = _mm256_set1_epi8(0x0F);
+            let ones = _mm256_set1_epi16(1);
 
-        // Walk superblocks: d/dmin decode once per superblock (constant across
-        // its 8 sub-blocks) and offsets advance incrementally — no per-block
-        // geometry recomputation, no repeated f16 conversion. The f32
-        // accumulation stays in ascending block order, so results are identical
-        // to the scalar reference (integer partials are exact either way).
-        let mut j = 0; // global 32-element block index within the row
-        while j < nb {
-            // First block of this superblock crossed by the row: local block
-            // index l = (flat element % 256) / 32 ∈ [0, 8).
-            let g0 = o * k + j * 32;
-            let sb = g0 / 256;
-            let start_l = (g0 % 256) / 32;
-            let hdr = sb * 144;
-            let d = super::f16_to_f32(&raw[hdr..hdr + 2]);
-            let dmin = super::f16_to_f32(&raw[hdr + 2..hdr + 4]);
-            let scales12 = &raw[hdr + 4..hdr + 16];
-            // Sub-blocks of this superblock the row still needs. The global
-            // sub-block index satisfies s_idx % 8 == l, so get_scale_min_k4
-            // takes the local index directly.
-            let take = (8 - start_l).min(nb - j);
-            for li in 0..take {
-                let l = start_l + li; // local block within the superblock [0, 8)
-                let chunk = l / 2; // qs 32-byte run holding this sub-block
-                let half = l % 2; // nibble half: 0 = low, 1 = high
-                let (sc, m) = super::get_scale_min_k4(l, scales12);
-                let a_s = d * sc as f32;
-                let b_s = dmin * m as f32;
+            // Walk superblocks: d/dmin decode once per superblock (constant across
+            // its 8 sub-blocks) and offsets advance incrementally — no per-block
+            // geometry recomputation, no repeated f16 conversion. The f32
+            // accumulation stays in ascending block order, so results are identical
+            // to the scalar reference (integer partials are exact either way).
+            let mut j = 0; // global 32-element block index within the row
+            while j < nb {
+                // First block of this superblock crossed by the row: local block
+                // index l = (flat element % 256) / 32 ∈ [0, 8).
+                let g0 = o * k + j * 32;
+                let sb = g0 / 256;
+                let start_l = (g0 % 256) / 32;
+                let hdr = sb * 144;
+                let d = super::f16_to_f32(&raw[hdr..hdr + 2]);
+                let dmin = super::f16_to_f32(&raw[hdr + 2..hdr + 4]);
+                let scales12 = &raw[hdr + 4..hdr + 16];
+                // Sub-blocks of this superblock the row still needs. The global
+                // sub-block index satisfies s_idx % 8 == l, so get_scale_min_k4
+                // takes the local index directly.
+                let take = (8 - start_l).min(nb - j);
+                for li in 0..take {
+                    let l = start_l + li; // local block within the superblock [0, 8)
+                    let chunk = l / 2; // qs 32-byte run holding this sub-block
+                    let half = l % 2; // nibble half: 0 = low, 1 = high
+                    let (sc, m) = super::get_scale_min_k4(l, scales12);
+                    let a_s = d * sc as f32;
+                    let b_s = dmin * m as f32;
 
-                let wbytes =
-                    _mm256_loadu_si256(raw.as_ptr().add(hdr + 16 + chunk * 32) as *const __m256i);
-                // High half: shift within 16-bit lanes then mask, killing
-                // cross-byte bleed (same extraction the dequant decoder uses).
-                let w = if half == 0 {
-                    _mm256_and_si256(wbytes, mask_0f)
-                } else {
-                    _mm256_and_si256(_mm256_srli_epi16::<4>(wbytes), mask_0f)
-                };
-                let xv = _mm256_loadu_si256(nx.as_ptr().add((j + li) * 32) as *const __m256i);
-                let pairs = _mm256_maddubs_epi16(w, xv); // u8 × i8 → i16 pair sums
-                let wide = _mm256_madd_epi16(pairs, ones); // → 8 × i32
-                let p = hsum_i32_256(wide);
+                    let wbytes = _mm256_loadu_si256(
+                        raw.as_ptr().add(hdr + 16 + chunk * 32) as *const __m256i
+                    );
+                    // High half: shift within 16-bit lanes then mask, killing
+                    // cross-byte bleed (same extraction the dequant decoder uses).
+                    let w = if half == 0 {
+                        _mm256_and_si256(wbytes, mask_0f)
+                    } else {
+                        _mm256_and_si256(_mm256_srli_epi16::<4>(wbytes), mask_0f)
+                    };
+                    let xv = _mm256_loadu_si256(nx.as_ptr().add((j + li) * 32) as *const __m256i);
+                    let pairs = _mm256_maddubs_epi16(w, xv); // u8 × i8 → i16 pair sums
+                    let wide = _mm256_madd_epi16(pairs, ones); // → 8 × i32
+                    let p = hsum_i32_256(wide);
 
-                let sx = act_scales[j + li];
-                acc += (a_s * sx) * p as f32 - (b_s * sx) * act_sums[j + li] as f32;
+                    let sx = act_scales[j + li];
+                    acc += (a_s * sx) * p as f32 - (b_s * sx) * act_sums[j + li] as f32;
+                }
+                j += take;
             }
-            j += take;
+            acc
         }
-        acc
     }
 
     /// Horizontal sum of four i32 lanes ([a0..a3] → Σa): adjacent dword pairs
@@ -1222,9 +1231,11 @@ mod gemv_i8_avx2 {
     /// [`hsum_i32_256`].
     #[inline(always)]
     unsafe fn hsum_i32x4(v: __m128i) -> i32 {
-        let s = _mm_add_epi32(v, _mm_shuffle_epi32::<0x4E>(v));
-        let t = _mm_add_epi32(s, _mm_shuffle_epi32::<0x55>(s));
-        _mm_cvtsi128_si32(t)
+        unsafe {
+            let s = _mm_add_epi32(v, _mm_shuffle_epi32::<0x4E>(v));
+            let t = _mm_add_epi32(s, _mm_shuffle_epi32::<0x55>(s));
+            _mm_cvtsi128_si32(t)
+        }
     }
 
     /// AVX2 Q6_K GEMV kernel. Per 32-element block (one region of one chunk):
@@ -1247,66 +1258,68 @@ mod gemv_i8_avx2 {
         act_scales: &[f32],
         half_sums: &[i32],
     ) -> f32 {
-        let nb = k / 32;
-        debug_assert_eq!(nx.len(), k);
-        let mut acc = 0.0f32;
-        let mask_0f = _mm256_set1_epi8(0x0F);
-        let mask_03 = _mm256_set1_epi8(0x03);
-        let ones = _mm256_set1_epi16(1);
+        unsafe {
+            let nb = k / 32;
+            debug_assert_eq!(nx.len(), k);
+            let mut acc = 0.0f32;
+            let mask_0f = _mm256_set1_epi8(0x0F);
+            let mask_03 = _mm256_set1_epi8(0x03);
+            let ones = _mm256_set1_epi16(1);
 
-        // Walk superblocks: d decodes once per superblock (constant across its
-        // 8 blocks) — same structure as the q4_K kernel. The f32 accumulation
-        // stays in ascending block order, so results are identical to the
-        // scalar reference (integer partials are exact either way).
-        let mut j = 0;
-        while j < nb {
-            let g0 = o * k + j * 32;
-            let sb = g0 / 256;
-            let start_l = (g0 % 256) / 32; // local block within the superblock [0, 8)
-            let hdr = sb * 210;
-            let d = super::f16_to_f32(&raw[hdr + 208..hdr + 210]);
-            let take = (8 - start_l).min(nb - j);
-            for li in 0..take {
-                let l = start_l + li; // local 32-element block within the superblock
-                let chunk = l / 4; // 128-element chunk: four blocks of 32 per chunk
-                let region = l % 4; // 32-element region within the chunk [0, 4)
-                let s_a = raw[hdr + 192 + chunk * 8 + region * 2] as i8 as f32;
-                let s_b = raw[hdr + 192 + chunk * 8 + region * 2 + 1] as i8 as f32;
-                let ql_base = hdr + chunk * 64 + (region & 1) * 32;
-                let qh_base = hdr + 128 + chunk * 32;
+            // Walk superblocks: d decodes once per superblock (constant across its
+            // 8 blocks) — same structure as the q4_K kernel. The f32 accumulation
+            // stays in ascending block order, so results are identical to the
+            // scalar reference (integer partials are exact either way).
+            let mut j = 0;
+            while j < nb {
+                let g0 = o * k + j * 32;
+                let sb = g0 / 256;
+                let start_l = (g0 % 256) / 32; // local block within the superblock [0, 8)
+                let hdr = sb * 210;
+                let d = super::f16_to_f32(&raw[hdr + 208..hdr + 210]);
+                let take = (8 - start_l).min(nb - j);
+                for li in 0..take {
+                    let l = start_l + li; // local 32-element block within the superblock
+                    let chunk = l / 4; // 128-element chunk: four blocks of 32 per chunk
+                    let region = l % 4; // 32-element region within the chunk [0, 4)
+                    let s_a = raw[hdr + 192 + chunk * 8 + region * 2] as i8 as f32;
+                    let s_b = raw[hdr + 192 + chunk * 8 + region * 2 + 1] as i8 as f32;
+                    let ql_base = hdr + chunk * 64 + (region & 1) * 32;
+                    let qh_base = hdr + 128 + chunk * 32;
 
-                let qlv = _mm256_loadu_si256(raw.as_ptr().add(ql_base) as *const __m256i);
-                let qhv = _mm256_loadu_si256(raw.as_ptr().add(qh_base) as *const __m256i);
-                // Lower four bits: regions 0/1 take the low nibble, 2/3 the
-                // high (shift within 16-bit lanes then mask — kills cross-byte
-                // bleed, same extraction the q4_K kernel uses).
-                let w_ql = if region < 2 {
-                    _mm256_and_si256(qlv, mask_0f)
-                } else {
-                    _mm256_and_si256(_mm256_srli_epi16::<4>(qlv), mask_0f)
-                };
-                // Upper two bits: bit pair [2·region, 2·region+1] of every
-                // byte, then ×16 into the high-nibble position.
-                let w_qh = _mm256_slli_epi16::<4>(_mm256_and_si256(
-                    _mm256_srlv_epi32(qhv, _mm256_set1_epi32((region * 2) as i32)),
-                    mask_03,
-                ));
-                let w = _mm256_or_si256(w_ql, w_qh); // u8 values 0..63
+                    let qlv = _mm256_loadu_si256(raw.as_ptr().add(ql_base) as *const __m256i);
+                    let qhv = _mm256_loadu_si256(raw.as_ptr().add(qh_base) as *const __m256i);
+                    // Lower four bits: regions 0/1 take the low nibble, 2/3 the
+                    // high (shift within 16-bit lanes then mask — kills cross-byte
+                    // bleed, same extraction the q4_K kernel uses).
+                    let w_ql = if region < 2 {
+                        _mm256_and_si256(qlv, mask_0f)
+                    } else {
+                        _mm256_and_si256(_mm256_srli_epi16::<4>(qlv), mask_0f)
+                    };
+                    // Upper two bits: bit pair [2·region, 2·region+1] of every
+                    // byte, then ×16 into the high-nibble position.
+                    let w_qh = _mm256_slli_epi16::<4>(_mm256_and_si256(
+                        _mm256_srlv_epi32(qhv, _mm256_set1_epi32((region * 2) as i32)),
+                        mask_03,
+                    ));
+                    let w = _mm256_or_si256(w_ql, w_qh); // u8 values 0..63
 
-                let xv = _mm256_loadu_si256(nx.as_ptr().add((j + li) * 32) as *const __m256i);
-                let pairs = _mm256_maddubs_epi16(w, xv); // u8 × i8 → i16 pair sums
-                let wide = _mm256_madd_epi16(pairs, ones); // → 8 × i32
-                let pa = hsum_i32x4(_mm256_castsi256_si128(wide));
-                let pb = hsum_i32x4(_mm256_extracti128_si256::<1>(wide));
+                    let xv = _mm256_loadu_si256(nx.as_ptr().add((j + li) * 32) as *const __m256i);
+                    let pairs = _mm256_maddubs_epi16(w, xv); // u8 × i8 → i16 pair sums
+                    let wide = _mm256_madd_epi16(pairs, ones); // → 8 × i32
+                    let pa = hsum_i32x4(_mm256_castsi256_si128(wide));
+                    let pb = hsum_i32x4(_mm256_extracti128_si256::<1>(wide));
 
-                let sx = act_scales[j + li];
-                let pa_t = (pa - 32 * half_sums[2 * (j + li)]) as f32;
-                let pb_t = (pb - 32 * half_sums[2 * (j + li) + 1]) as f32;
-                acc += (d * sx) * (s_a * pa_t + s_b * pb_t);
+                    let sx = act_scales[j + li];
+                    let pa_t = (pa - 32 * half_sums[2 * (j + li)]) as f32;
+                    let pb_t = (pb - 32 * half_sums[2 * (j + li) + 1]) as f32;
+                    acc += (d * sx) * (s_a * pa_t + s_b * pb_t);
+                }
+                j += take;
             }
-            j += take;
+            acc
         }
-        acc
     }
 }
 
@@ -1355,7 +1368,7 @@ mod gemv_i8_tests {
 
     /// Ground truth: dequantize the whole stream with the existing scalar
     /// decoder, then exact f64 dot of row `o` against `x`.
-    fn reference_row(raw: &[u8], k: usize, o: usize, w_stream: &[f32], x: &[f32]) -> f64 {
+    fn reference_row(_raw: &[u8], k: usize, o: usize, w_stream: &[f32], x: &[f32]) -> f64 {
         let mut acc = 0.0f64;
         for i in 0..k {
             acc += w_stream[o * k + i] as f64 * x[i] as f64;

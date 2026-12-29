@@ -28,8 +28,13 @@ pub trait RopeKernel: Send + Sync {
 #[cfg(feature = "cuda")]
 /// GPU RoPE kernel.
 pub struct CudaRopeKernel {
+    // `context`/`module` are lifetime anchors, never read back: CudaFunction
+    // does not own its module (`_module` is a ZST), so dropping them would
+    // unload CUDA resources under live function handles.
+    #[allow(dead_code)]
     context: Arc<CudaContext>,
     stream: Arc<CudaStream>,
+    #[allow(dead_code)]
     module: std::sync::Arc<crate::cuda_shim::CudaModule>,
     function: CudaFunction,
 }

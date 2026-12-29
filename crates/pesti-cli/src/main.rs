@@ -225,7 +225,6 @@ fn load_and_diagnose(
     model_path: &str,
     prompt_text: &str,
 ) -> Result<Option<pesti_runner::diagnostics::spectral::SpectralProfileReport>> {
-    use pesti_runner::diagnostics::spectral::SpectralProfileReport;
     use pesti_runner::transformer::LlamaModel;
 
     eprintln!("Loading model for diagnostics: {}", model_path);
@@ -274,8 +273,6 @@ fn load_and_diagnose(
 
 /// Compare spectral diagnostics between two models (e.g., full-precision vs quantized).
 fn run_diagnostics_compare(args: &Args, prompt_text: &str, compare_model_path: &str) -> Result<()> {
-    use pesti_runner::diagnostics::spectral::{ProfileSummary, SpectralProfileReport};
-
     eprintln!("=== Quantization Comparison Mode ===");
     eprintln!("Model A (primary):   {}", args.model);
     eprintln!("Model B (compare):   {}", compare_model_path);

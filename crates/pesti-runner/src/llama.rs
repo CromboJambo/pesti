@@ -868,6 +868,8 @@ impl LlamaRunner {
 }
 
 /// KV cache type.
+// Q4_K is a domain-standard ggml quantization identifier, not a typo.
+#[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, Default)]
 pub enum KvCacheType {
     #[default]

@@ -399,12 +399,6 @@ impl<'a> PythonLexer<'a> {
         self.source.get(self.pos..)?.chars().next()
     }
 
-    /// Peek at the character N bytes ahead.
-    fn peek_at(&self, byte_offset: usize) -> Option<char> {
-        let target = self.pos + byte_offset;
-        self.source.get(target..)?.chars().next()
-    }
-
     /// Advance the position by one character.
     fn advance(&mut self) {
         if let Some(c) = self.peek() {

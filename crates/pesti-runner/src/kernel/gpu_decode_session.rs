@@ -108,7 +108,6 @@ impl GpuDecodeBuffers {
 /// 4. Drop session to free all GPU buffers
 pub struct GpuDecodeSession {
     pub(crate) buffers: GpuDecodeBuffers,
-    pub(crate) n_layers: usize,
     pub(crate) helper_kernels: Option<HelperKernels>,
 
     /// Per-layer weight handles on GPU (f16). These are the same weights used
@@ -154,7 +153,6 @@ impl GpuDecodeSession {
         assert_eq!(layer_weights.len(), n_layers);
         GpuDecodeSession {
             buffers,
-            n_layers,
             layer_weights,
             output_head_w,
             helper_kernels,

@@ -15,17 +15,22 @@ pub struct ConfigVariant {
 }
 
 /// Results from benchmarking a single config variant.
+// Measured metrics retained for reporting; some are not read in-crate.
 #[derive(Debug, Clone)]
 pub struct BenchmarkResult {
     pub config_name: String,
     pub n_ctx: u32,
     pub n_batch: u32,
+    #[allow(dead_code)]
     pub n_threads: i32,
     pub n_gpu_layers: i32,
     pub load_time_ms: f64,
+    #[allow(dead_code)]
     pub prompt_eval_ms: f64,
+    #[allow(dead_code)]
     pub eval_ms: f64,
     pub tokens_per_second: f64,
+    #[allow(dead_code)]
     pub generated_tokens: usize,
 }
 

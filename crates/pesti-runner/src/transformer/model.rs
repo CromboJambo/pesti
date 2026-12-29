@@ -1157,7 +1157,9 @@ impl LlamaModel {
 
     /// Load fused attention kernels into all AttentionDispatch layers.
     /// Must be called after CUDA initialization when running on GPU.
+    // Parked: call site above disabled (CUDA_ERROR_ILLEGAL_ADDRESS investigation).
     #[cfg(feature = "cuda")]
+    #[allow(dead_code)]
     fn init_fused_kernels(&mut self) {
         use crate::cuda_runtime::{CudaRuntime, is_available};
         use crate::kernel::fused_attention_conformant::{
@@ -1745,7 +1747,7 @@ impl LlamaModel {
                 }
                 _ => {
                     // Fallback: treat as flat 1D tensor
-                    let elements = data.as_ref().map(|d| d.len() / 4).unwrap_or(0);
+                    let _elements = data.as_ref().map(|d| d.len() / 4).unwrap_or(0);
                     (
                         config.embed_dim as u32,
                         data.map(|d| Linear::from_f32_weight(&d, None)),

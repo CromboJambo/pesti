@@ -865,24 +865,6 @@ impl DispatchContext {
         out
     }
 
-    /// Get the detected CUDA SM version (defaults to 86 if unknown).
-    fn cuda_sm(&self) -> u16 {
-        #[cfg(feature = "cuda")]
-        {
-            self.engine
-                .cuda_device_info()
-                .map(|info| {
-                    let (major, minor) = info.compute_capability;
-                    (major as u16) * 10 + (minor as u16)
-                })
-                .unwrap_or(86)
-        }
-        #[cfg(not(feature = "cuda"))]
-        {
-            0
-        }
-    }
-
     #[cfg(not(feature = "cuda"))]
     pub fn dispatch_linear(
         &self,
@@ -2327,7 +2309,7 @@ impl AttentionDispatch {
                 .map_err(|e| DispatchError::Kernel(format!("sync: {e}")))?;
 
             let mut out_f32 = vec![0.0f32; self.head_dim];
-            let out_ptr = unsafe { std::ptr::addr_of_mut!(out_f32[0]) as *mut u8 };
+            let out_ptr = std::ptr::addr_of_mut!(out_f32[0]) as *mut u8;
             ctx.memory
                 .d2h(out_handle, unsafe {
                     std::slice::from_raw_parts_mut(out_ptr, out_bytes)
@@ -2601,7 +2583,7 @@ impl AttentionDispatch {
                 .map_err(|e| DispatchError::Kernel(format!("sync: {e}")))?;
 
             let mut out_f32 = vec![0.0f32; self.head_dim];
-            let out_ptr = unsafe { std::ptr::addr_of_mut!(out_f32[0]) as *mut u8 };
+            let out_ptr = std::ptr::addr_of_mut!(out_f32[0]) as *mut u8;
             ctx.memory
                 .d2h(out_handle, unsafe {
                     std::slice::from_raw_parts_mut(out_ptr, out_bytes)

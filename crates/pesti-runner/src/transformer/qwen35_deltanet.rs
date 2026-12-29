@@ -335,7 +335,7 @@ impl Qwen35DeltaNetLayer {
         conv_weight: &[f32],
         conv_bias: &[f32],
         conv_buffer: &mut Vec<Vec<f32>>,
-        channel_offset: usize,
+        _channel_offset: usize,
     ) -> Vec<f32> {
         let d_inner = n_heads * d_head;
         let mut output = vec![0.0f32; d_inner];

@@ -30,7 +30,6 @@ use crate::error::Result;
 use crate::llama::{GenerationResult, LlamaRunner, SamplingConfig, StreamingResult, TokenInfo};
 use crate::model_manager::{ModelManager, ModelSpec, PreloadConfig, PreloadStats};
 use crate::registry::{DiscoveredModel, ModelDiscovery, ModelEntry, ModelFormat, Registry};
-use rand::SeedableRng;
 
 /// Configuration for the Runtime.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

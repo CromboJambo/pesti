@@ -13,10 +13,16 @@ use cudarc::driver::safe::{CudaContext, CudaStream};
 #[cfg(feature = "cuda")]
 #[derive(Clone)]
 pub struct HelperKernels {
+    // `context`/`*_module` are lifetime anchors, never read back: CudaFunction
+    // does not own its module (`_module` is a ZST), so dropping them would
+    // unload CUDA resources under live function handles.
+    #[allow(dead_code)]
     context: Arc<CudaContext>,
     stream: Arc<CudaStream>,
+    #[allow(dead_code)]
     vec_add_module: Arc<crate::cuda_shim::CudaModule>,
     vec_add_fn: crate::cuda_shim::CudaFunction,
+    #[allow(dead_code)]
     swiglu_module: Arc<crate::cuda_shim::CudaModule>,
     swiglu_fn: crate::cuda_shim::CudaFunction,
 }

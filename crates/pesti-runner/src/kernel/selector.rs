@@ -92,6 +92,8 @@ impl ComputeArch {
 }
 
 /// Data type of the computation.
+// Q4_K/Q8_0 are domain-standard ggml quantization identifiers, not typos.
+#[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KernelDType {
     F32,

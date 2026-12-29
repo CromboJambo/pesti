@@ -17,12 +17,15 @@ use super::state::{Metrics, State};
 /// Main trainer for fine-tuning with adapters.
 pub struct Trainer<A: Adapter> {
     /// Base model (frozen during training)
+    // Stub trainer: stored but not yet consumed by the training loop.
+    #[allow(dead_code)]
     model: LlamaModel,
     /// Adapter being trained
     adapter: A,
     /// Training configuration
     config: TrainingConfig,
     /// Optimizer configuration
+    #[allow(dead_code)]
     optimizer_config: OptimizerConfig,
     /// Loss function
     loss_fn: Box<dyn LossFunction>,

@@ -87,23 +87,25 @@ impl CudaBridge {
             let beta = 0.0f32;
 
             unsafe {
-                self.blas.gemm(
-                    GemmConfig {
-                        transa: sys::cublasOperation_t::CUBLAS_OP_T,
-                        transb: sys::cublasOperation_t::CUBLAS_OP_N,
-                        m: n as i32,
-                        n: m as i32,
-                        k: k as i32,
-                        alpha,
-                        lda: k as i32,
-                        ldb: k as i32,
-                        beta,
-                        ldc: n as i32,
-                    },
-                    &w_dev,
-                    &x_dev,
-                    &mut y_dev,
-                );
+                self.blas
+                    .gemm(
+                        GemmConfig {
+                            transa: sys::cublasOperation_t::CUBLAS_OP_T,
+                            transb: sys::cublasOperation_t::CUBLAS_OP_N,
+                            m: n as i32,
+                            n: m as i32,
+                            k: k as i32,
+                            alpha,
+                            lda: k as i32,
+                            ldb: k as i32,
+                            beta,
+                            ldc: n as i32,
+                        },
+                        &w_dev,
+                        &x_dev,
+                        &mut y_dev,
+                    )
+                    .map_err(|e| format!("cuBLAS sgemm (f32) failed: {:?}", e))?;
             }
 
             // Copy result back to host
@@ -165,23 +167,25 @@ impl CudaBridge {
             let beta = f16::from_f32(0.0);
 
             unsafe {
-                self.blas.gemm(
-                    GemmConfig {
-                        transa: sys::cublasOperation_t::CUBLAS_OP_T,
-                        transb: sys::cublasOperation_t::CUBLAS_OP_N,
-                        m: n as i32,
-                        n: m as i32,
-                        k: k as i32,
-                        alpha,
-                        lda: k as i32,
-                        ldb: k as i32,
-                        beta,
-                        ldc: n as i32,
-                    },
-                    &w_dev,
-                    &x_dev,
-                    &mut y_dev,
-                );
+                self.blas
+                    .gemm(
+                        GemmConfig {
+                            transa: sys::cublasOperation_t::CUBLAS_OP_T,
+                            transb: sys::cublasOperation_t::CUBLAS_OP_N,
+                            m: n as i32,
+                            n: m as i32,
+                            k: k as i32,
+                            alpha,
+                            lda: k as i32,
+                            ldb: k as i32,
+                            beta,
+                            ldc: n as i32,
+                        },
+                        &w_dev,
+                        &x_dev,
+                        &mut y_dev,
+                    )
+                    .map_err(|e| format!("cuBLAS hgemm (f16) failed: {:?}", e))?;
             }
 
             // Don't sync here — caller will sync once at end of forward pass
@@ -245,23 +249,30 @@ impl CudaBridge {
             let beta = f16::from_f32(0.0);
 
             unsafe {
-                self.blas.gemm(
-                    GemmConfig {
-                        transa: sys::cublasOperation_t::CUBLAS_OP_T,
-                        transb: sys::cublasOperation_t::CUBLAS_OP_N,
-                        m: n as i32,
-                        n: m as i32,
-                        k: k as i32,
-                        alpha,
-                        lda: k as i32,
-                        ldb: k as i32,
-                        beta,
-                        ldc: n as i32,
-                    },
-                    w_dev,
-                    &x_dev,
-                    &mut y_dev,
-                );
+                self.blas
+                    .gemm(
+                        GemmConfig {
+                            transa: sys::cublasOperation_t::CUBLAS_OP_T,
+                            transb: sys::cublasOperation_t::CUBLAS_OP_N,
+                            m: n as i32,
+                            n: m as i32,
+                            k: k as i32,
+                            alpha,
+                            lda: k as i32,
+                            ldb: k as i32,
+                            beta,
+                            ldc: n as i32,
+                        },
+                        w_dev,
+                        &x_dev,
+                        &mut y_dev,
+                    )
+                    .map_err(|e| {
+                        crate::error::RunnerError::Kernel(format!(
+                            "cuBLAS gemm (f16, device weights) failed: {:?}",
+                            e
+                        ))
+                    })?;
             }
 
             // Copy result back to host (no sync — caller will sync once at end of forward pass)
@@ -330,23 +341,30 @@ impl CudaBridge {
             let beta = 0.0f32;
 
             unsafe {
-                self.blas.gemm(
-                    GemmConfig {
-                        transa: sys::cublasOperation_t::CUBLAS_OP_T,
-                        transb: sys::cublasOperation_t::CUBLAS_OP_N,
-                        m: n as i32,
-                        n: m as i32,
-                        k: k as i32,
-                        alpha,
-                        lda: k as i32,
-                        ldb: k as i32,
-                        beta,
-                        ldc: n as i32,
-                    },
-                    w_dev,
-                    &x_dev,
-                    &mut y_dev,
-                );
+                self.blas
+                    .gemm(
+                        GemmConfig {
+                            transa: sys::cublasOperation_t::CUBLAS_OP_T,
+                            transb: sys::cublasOperation_t::CUBLAS_OP_N,
+                            m: n as i32,
+                            n: m as i32,
+                            k: k as i32,
+                            alpha,
+                            lda: k as i32,
+                            ldb: k as i32,
+                            beta,
+                            ldc: n as i32,
+                        },
+                        w_dev,
+                        &x_dev,
+                        &mut y_dev,
+                    )
+                    .map_err(|e| {
+                        crate::error::RunnerError::Kernel(format!(
+                            "cuBLAS gemm (f32, device weights) failed: {:?}",
+                            e
+                        ))
+                    })?;
             }
 
             // Copy result back to host (no sync — caller will sync once at end of forward pass)
@@ -394,23 +412,30 @@ impl CudaBridge {
             let beta = f16::from_f32(0.0);
 
             unsafe {
-                self.blas.gemm(
-                    GemmConfig {
-                        transa: sys::cublasOperation_t::CUBLAS_OP_T,
-                        transb: sys::cublasOperation_t::CUBLAS_OP_N,
-                        m: n as i32,
-                        n: m as i32,
-                        k: k as i32,
-                        alpha,
-                        lda: k as i32,
-                        ldb: k as i32,
-                        beta,
-                        ldc: n as i32,
-                    },
-                    w_dev,
-                    x_dev,
-                    y_dev,
-                );
+                self.blas
+                    .gemm(
+                        GemmConfig {
+                            transa: sys::cublasOperation_t::CUBLAS_OP_T,
+                            transb: sys::cublasOperation_t::CUBLAS_OP_N,
+                            m: n as i32,
+                            n: m as i32,
+                            k: k as i32,
+                            alpha,
+                            lda: k as i32,
+                            ldb: k as i32,
+                            beta,
+                            ldc: n as i32,
+                        },
+                        w_dev,
+                        x_dev,
+                        y_dev,
+                    )
+                    .map_err(|e| {
+                        crate::error::RunnerError::Kernel(format!(
+                            "cuBLAS gemm (f16 d2d) failed: {:?}",
+                            e
+                        ))
+                    })?;
             }
 
             Ok(())
@@ -443,23 +468,30 @@ impl CudaBridge {
             let beta = 0.0f32;
 
             unsafe {
-                self.blas.gemm(
-                    GemmConfig {
-                        transa: sys::cublasOperation_t::CUBLAS_OP_T,
-                        transb: sys::cublasOperation_t::CUBLAS_OP_N,
-                        m: n as i32,
-                        n: m as i32,
-                        k: k as i32,
-                        alpha,
-                        lda: k as i32,
-                        ldb: k as i32,
-                        beta,
-                        ldc: n as i32,
-                    },
-                    w_dev,
-                    x_dev,
-                    y_dev,
-                );
+                self.blas
+                    .gemm(
+                        GemmConfig {
+                            transa: sys::cublasOperation_t::CUBLAS_OP_T,
+                            transb: sys::cublasOperation_t::CUBLAS_OP_N,
+                            m: n as i32,
+                            n: m as i32,
+                            k: k as i32,
+                            alpha,
+                            lda: k as i32,
+                            ldb: k as i32,
+                            beta,
+                            ldc: n as i32,
+                        },
+                        w_dev,
+                        x_dev,
+                        y_dev,
+                    )
+                    .map_err(|e| {
+                        crate::error::RunnerError::Kernel(format!(
+                            "cuBLAS gemm (f32 d2d) failed: {:?}",
+                            e
+                        ))
+                    })?;
             }
 
             Ok(())
@@ -478,7 +510,7 @@ impl CudaBridge {
     pub fn alloc_f16(&self, count: usize) -> crate::error::Result<cudarc::driver::CudaSlice<f16>> {
         #[cfg(feature = "cuda")]
         {
-            let mut buf = unsafe { self.stream.alloc(count) }.map_err(|e| {
+            let buf = unsafe { self.stream.alloc(count) }.map_err(|e| {
                 crate::error::RunnerError::Kernel(format!(
                     "cudaMalloc f16[{}] failed: {:?}",
                     count, e
@@ -500,7 +532,7 @@ impl CudaBridge {
     pub fn alloc_f32(&self, count: usize) -> crate::error::Result<cudarc::driver::CudaSlice<f32>> {
         #[cfg(feature = "cuda")]
         {
-            let mut buf = unsafe { self.stream.alloc(count) }.map_err(|e| {
+            let buf = unsafe { self.stream.alloc(count) }.map_err(|e| {
                 crate::error::RunnerError::Kernel(format!(
                     "cudaMalloc f32[{}] failed: {:?}",
                     count, e

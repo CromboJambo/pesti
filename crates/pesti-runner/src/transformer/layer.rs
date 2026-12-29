@@ -761,7 +761,7 @@ impl TransformerLayer {
 
 #[cfg(test)]
 mod masking_parity_tests {
-    use super::*;
+
     use crate::softmask::{Softmask, segmented_softmax};
 
     /// Verify that segmented_softmax with a causal mask produces exactly zero

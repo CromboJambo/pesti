@@ -820,7 +820,7 @@ impl DeltaNetLayer {
         n_embd: usize,
         eps: f32,
     ) -> Result<Self> {
-        let d_model = config.d_model;
+        let _d_model = config.d_model;
 
         // Build DeltaNet mechanism
         let delta_net = QwenHybridDeltaNetLayer::from_f32_weights(

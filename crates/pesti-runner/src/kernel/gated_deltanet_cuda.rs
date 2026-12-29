@@ -25,7 +25,7 @@
 //!   - alpha/beta/k: [n_heads × d_state]
 //!   - v: [n_heads × d_head]
 
-use crate::cuda_shim::{self, launch_kernel};
+use crate::cuda_shim::launch_kernel;
 use cudarc::driver::result::DriverError;
 use cudarc::driver::sys;
 use cudarc::driver::{
@@ -36,6 +36,10 @@ use std::sync::Arc;
 
 /// Gated DeltaNet CUDA kernel wrapper.
 pub struct GatedDeltaNetKernel {
+    // Lifetime anchor, never read back: CudaFunction does not own its module
+    // (`_module` is a ZST); dropping this would unload the CUDA module under
+    // live function handles.
+    #[allow(dead_code)]
     module: Arc<crate::cuda_shim::CudaModule>,
     function: crate::cuda_shim::CudaFunction,
 }

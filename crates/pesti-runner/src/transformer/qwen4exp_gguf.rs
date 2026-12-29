@@ -168,7 +168,7 @@ pub fn load_qwen4exp_model(path: &Path) -> Result<Qwen4ExpModel<'static>> {
         let is_ple = cfg.ple_layers.contains(&(il as u64));
 
         // hc mixers (merged down_inject path, §10.1-10.2)
-        let mut mk_hc = |which: &str| -> Result<HcMixWeights> {
+        let mk_hc = |which: &str| -> Result<HcMixWeights> {
             check(&format!("{p}.hc_{which}_norm.weight"), &[hc_dim])?;
             check(
                 &format!("{p}.hc_{which}_down_inject.weight"),

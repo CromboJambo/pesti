@@ -162,6 +162,8 @@ impl Callback for CheckpointCallback {
 
 /// Logging callback (saves to file).
 pub struct LoggingCallback {
+    // File logging not implemented yet — path recorded for future use.
+    #[allow(dead_code)]
     log_path: String,
 }
 

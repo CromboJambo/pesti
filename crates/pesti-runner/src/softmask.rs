@@ -603,7 +603,7 @@ mod tests {
         for k_pos in 0..seq_k {
             if weights[k_pos] > 0.0 {
                 let start = k_pos * head_dim;
-                let end = (k_pos + 1) * head_dim;
+                let _end = (k_pos + 1) * head_dim;
                 for d in 0..head_dim {
                     out[d] += weights[k_pos] * v_h[start + d];
                 }
@@ -644,7 +644,7 @@ mod tests {
         for k_pos in 0..seq_k {
             if weights[k_pos] > 0.0 {
                 let start = k_pos * head_dim;
-                let end = (k_pos + 1) * head_dim;
+                let _end = (k_pos + 1) * head_dim;
                 for d in 0..head_dim {
                     out[d] += weights[k_pos] * v_h[start + d];
                 }
