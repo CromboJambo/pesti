@@ -28,6 +28,17 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
       
+      # pesti-durable-objects carries an optional path dep on the sibling
+      # mirror-lab repo (mirror-log). Cargo must read that manifest even
+      # though the hermes-memory feature is never enabled in CI, and runners
+      # only check out pesti — so place mirror-lab where ../../../mirror-lab
+      # resolves. Public repo; no auth needed.
+      - name: Checkout mirror-lab (sibling for mirror-log path dep)
+        uses: actions/checkout@v4
+        with:
+          repository: CromboJambo/mirror-lab
+          path: ../mirror-lab
+      
       - name: Install Rust toolchain (nightly for cuda-oxide)
         uses: dtolnay/rust-toolchain@nightly
       
