@@ -36,6 +36,17 @@ jobs:
       # ../../../mirror-lab resolves. Static URL; no untrusted input.
       - name: Fetch mirror-lab sibling (for mirror-log path dep)
         run: git clone --depth 1 https://github.com/CromboJambo/mirror-lab.git "$GITHUB_WORKSPACE/../mirror-lab"
+
+      # The root [patch.crates-io] points llama-cpp-sys-2 at .deps/, which is
+      # gitignored (40MB: vendored llama.cpp). Reconstruct it hermetically —
+      # upstream 0.1.161 from crates.io + the committed qwen4 pre-tokenizer
+      # delta (verified byte-identical to the local fork, minus .cargo-ok).
+      - name: Reconstruct .deps/llama-cpp-sys-2 (upstream + qwen4 delta)
+        run: |
+          mkdir -p .deps
+          curl -fsSL https://static.crates.io/crates/llama-cpp-sys-2/llama-cpp-sys-2-0.1.161.crate | tar xz
+          mv llama-cpp-sys-2-0.1.161 .deps/llama-cpp-sys-2
+          patch -p1 -d .deps/llama-cpp-sys-2 -i patches/llama-cpp-sys-2-qwen4-pretokenize.patch
       
       - name: Install Rust toolchain (nightly for cuda-oxide)
         uses: dtolnay/rust-toolchain@nightly

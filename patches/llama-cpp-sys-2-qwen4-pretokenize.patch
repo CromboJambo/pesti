@@ -1,0 +1,19 @@
+--- a/llama.cpp/src/llama-vocab.cpp
++++ b/llama.cpp/src/llama-vocab.cpp
+@@ -2301,6 +2301,16 @@
+                 pre_type = LLAMA_VOCAB_PRE_TYPE_QWEN35;
+                 clean_spaces = false;
+             } else if (
++                    tokenizer_pre == "qwen4") {
++                // PESTI FORK (2026-12-28): qwen4exp files declare pre="qwen4";
++                // upstream llama.cpp master maps it to the QWEN35 splitter with
++                // merges ignored. Cherry-picked verbatim from
++                // ggml-org/llama.cpp master src/llama-vocab.cpp until the next
++                // llama-cpp-sys-2 release carries it. Remove with the [patch.crates-io] entry.
++                pre_type = LLAMA_VOCAB_PRE_TYPE_QWEN35;
++                ignore_merges = true;
++                clean_spaces = false;
++            } else if (
+                 tokenizer_pre == "stablelm2") {
+                 pre_type = LLAMA_VOCAB_PRE_TYPE_STABLELM2;
+             } else if (
