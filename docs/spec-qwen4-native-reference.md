@@ -1196,3 +1196,28 @@ mmap_lock traffic after warmup. Attacks the same bottleneck without RAM cost
 or eviction machinery. The cache stays in-tree, env-gated off by default
 (zero cost when disabled); an arena-backed redesign (pool-recycled slabs +
 cache admission) is the only variant worth revisiting if MoE dominates again.
+
+### 16.8 Stage 6b-iii follow-up — allocator tuning tested; MoE floor analysis
+
+- **Allocator-tunable test**: `GLIBC_TUNABLES=glibc.malloc.mmap_threshold=8388608`
+  (force 4MB slabs onto the heap, eliminating per-slab mmap/munmap): moe
+  1.035 s/step vs Run A baseline 0.884 — **no improvement** (within the ±15%
+  run-variance band; possibly slight heap-fragmentation regression). Trace
+  identical. glibc's dynamic threshold likely already self-adjusted after the
+  first frees, so per-slab mmap churn was not the dominant cost. Allocator
+  tuning is not a lever here.
+- **Thread-local scratch slabs** (zero-alloc-after-warmup) remain untested:
+  they require refactoring the dequant kernels to a write-into-slice API
+  (~6 kernels, cross-crate); with the tunable result, expected benefit is
+  now uncertain. Not worth the blast radius on current evidence.
+- **Cost model for the remaining MoE floor (~0.9 s/step)**: ~960M IQ element
+  decodes/step (960 slabs × ~1M elems) at ~7–8ns/element effective under 8-way
+  parallelism ≈ 7s serial-equivalent → **IQ dequant compute dominates**, not
+  allocation or bandwidth. rayon granularity is per-layer (8 tasks on a
+  20-thread pool → 12 idle during each layer's MoE); cross-layer parallelism
+  is blocked by the sequential trunk dependency.
+- **Candidates if MoE matters again** (all kernel-level, none cheap):
+  1. faster IQ3_XXS/IQ3_S decode kernels (LUT/SIMD — microbench ns/element
+     first),
+  2. write-into-slice dequant API + thread_local scratch (eliminates alloc),
+  3. arena-backed cache redesign (§16.7).
