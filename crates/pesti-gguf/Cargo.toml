@@ -47,3 +47,6 @@ harness = false
 [[bench]]
 name = "detailed_bench"
 harness = false
+
+[lints]
+workspace = true

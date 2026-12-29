@@ -24,3 +24,6 @@ clap.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 pesti-weightspace = { path = "../pesti-weightspace" }
+
+[lints]
+workspace = true

@@ -8,7 +8,6 @@ description = "PESTI embedding model inference - text-to-vector conversion"
 
 [dependencies]
 pesti-runner = { path = "../pesti-runner" }
-pesti-gguf = "0.2.4"
 pesti-structural-tokenizer = { path = "../pesti-structural-tokenizer" }
 pesti-structural = { path = "../pesti-structural" }
 tokenizers = { version = "0.22.0", default-features = false }
@@ -19,3 +18,7 @@ anyhow = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# Example-only: real_gguf_model_comparison.rs parses GGUF headers directly.
+pesti-gguf = "0.2.4"

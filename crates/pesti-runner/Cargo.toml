@@ -23,9 +23,6 @@ anyhow.workspace = true
 serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 
-# Mistral.rs for Qwen2 tokenizer support
-mistralrs-core = "0.8.1"
-mistralrs-vision = "0.8.1"
 serde_json.workspace = true
 
 # CPU parallelism
@@ -59,14 +56,11 @@ safetensors.workspace = true
 # Memory-mapped file access (zero-copy weight loading)
 memmap2.workspace = true
 
-# Temp files for tokenizer config
-tempfile.workspace = true
-
 # HuggingFace Hub
 hf-hub.workspace = true
 
 # ML inference (pure-Rust path)
-candle-core = { workspace = true, package = "candle-core" }
+candle-core = { workspace = true }
 candle-nn.workspace = true
 
 # Llama C++ FFI
@@ -88,3 +82,6 @@ rust-tokenizer = ["qwen2-bpe"]
 
 [dev-dependencies]
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
+
+[lints]
+workspace = true

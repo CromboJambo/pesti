@@ -13,3 +13,6 @@ thiserror = "2.0"
 default = []
 integration = []
 rust-tokenizer = []
+
+[lints]
+workspace = true

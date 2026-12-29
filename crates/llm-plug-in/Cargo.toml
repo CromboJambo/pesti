@@ -20,3 +20,6 @@ pesti-safetensors = { path = "../pesti-safetensors" }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[lints]
+workspace = true

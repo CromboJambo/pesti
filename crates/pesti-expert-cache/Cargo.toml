@@ -9,7 +9,6 @@ authors.workspace = true
 [dependencies]
 # Error handling
 thiserror.workspace = true
-anyhow.workspace = true
 
 # Serialization
 serde.workspace = true
@@ -40,3 +39,6 @@ cuda = ["dep:cudarc"]
 [dependencies.cudarc]
 version = "0.19.10"
 optional = true
+
+[lints]
+workspace = true

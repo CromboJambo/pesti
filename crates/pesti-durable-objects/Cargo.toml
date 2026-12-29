@@ -21,3 +21,6 @@ hermes-memory = ["dep:mirror-log"]
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[lints]
+workspace = true

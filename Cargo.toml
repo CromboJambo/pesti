@@ -24,10 +24,10 @@ resolver = "2"
 
 [workspace.lints.rust]
 rust_2024_compatibility = { level = "warn", priority = -1 }
-# Declared policy — NOT enforced workspace-wide: only crates that explicitly
-# inherit [lints] are covered, and pesti-runner / pesti-expert-cache contain
-# `unsafe` FFI code regardless. Do not assume this line forbids unsafe.
-unsafe_code = "forbid"
+# unsafe_code is intentionally NOT forbidden here: pesti-runner and
+# pesti-expert-cache contain unsafe FFI/SIMD code, and lint inheritance is
+# all-or-nothing. Pure-safe crates may add `unsafe_code = "forbid"` to their
+# own [lints.rust] section locally.
 unexpected_cfgs = { level = "allow", check-cfg = ['cfg(mistralrs)'] }
 
 [workspace.lints.clippy]
@@ -40,12 +40,10 @@ version = "0.1.4"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 authors = ["PESTI Contributors"]
-description = "Portable Execution Substrate for Transformer Inference"
 
 [workspace.dependencies]
 # GGUF parser
 pesti-gguf = { path = "crates/pesti-gguf" }
-pesti-structural-tokenizer = { path = "crates/pesti-structural-tokenizer" }
 # Plugin system (llm-plug-in package)
 pesti-plug-in = { path = "crates/llm-plug-in" }
 # Safetensors support
@@ -68,8 +66,6 @@ encoding_rs = "0.8"
 # until either (a) toolchain bump is approved, or (b) candle-core backports the zip fix to 0.10.x.
 candle-core = { version = "0.10.2", package = "candle-core", features = ["cuda"] }
 candle-nn = { version = "0.10.2" }
-candle-transformers = { version = "0.10.2" }
-candle-datasets = { version = "0.10.2" }
 
 # NDArray support
 ndarray = "0.16"
@@ -84,7 +80,6 @@ syn = { version = "2", features = ["full", "visit"] }
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-toml = "0.8"
 
 # Error handling
 thiserror = "2.0"
@@ -99,24 +94,17 @@ chrono = { version = "0.4.38", default-features = false, features = ["serde", "n
 
 # Tracing
 tracing = "0.1"
-tracing-appender = "0.2"
 
 # Device backend
 cudarc = { version = "0.19.10", features = ["std", "cublas", "cublaslt", "curand", "driver", "nvrtc", "f16", "f8"], default-features = false }
-intel-mkl-src = { version = "0.8.1", features = ["mkl-static-lp64-iomp"] }
-gemm = { version = "0.19.0", features = ["wasm-simd128-enable"] }
 nvml-wrapper = "0.11"
 half = { version = "2.7.1", features = ["num-traits", "use-intrinsics", "rand_distr"] }
-float8 = { version = "0.7.0", features = ["num-traits", "rand_distr"] }
 libc = "0.2.186"
-libm = "0.2.15"
 num-traits = { version = "0.2.19", default-features = false, features = ["libm"] }
-num_cpus = "1.15.0"
 rayon = "1.10.0"
 
 # Asset loading
 hf-hub = "0.4.1"
-zip = { version = "8.6.0", default-features = false }
 memmap2 = { version = "0.9.3", features = ["stable_deref_trait"] }
 safetensors = { version = "0.7.0", default-features = false, features = ["std"] }
 
@@ -125,13 +113,11 @@ regex = { version = "1.12.3", default-features = false, features = ["perf", "uni
 
 # Async
 tokio = { version = "1.51.1", features = ["full"] }
-parking_lot = "0.12"
 
 # Testing
 tempfile = "3.24.0"
 criterion = { version = "0.8", default-features = false }
 rand = { version = "0.10.1", default-features = false, features = ["std_rng"] }
-rand_distr = { version = "0.6.0", default-features = false }
 
 # CLI
 clap = { version = "4.5", features = ["derive"] }
@@ -141,7 +127,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 path-absolutize = "3.1"
 sha2 = "0.10"
 hex = "0.4"
-byteorder = { version = "1.4.3", default-features = false }
 
 # HTTP
 reqwest = { version = "0.12", features = ["json", "blocking"] }
