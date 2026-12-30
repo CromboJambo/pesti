@@ -1,6 +1,6 @@
 # Continuous Batching Spec — pesti-runner v0.4.0
 
-**Status:** In Progress  
+**Status:** On-Hold — stalled (zero batch commits in last 30 days as of 2026-12-30, repo-consolidation digest t_6c824a5e); kept open per human decision, not closed  
 **Created:** 2026-12-09 (Week 49)  
 **Target:** Production-grade serving with concurrent request handling
 
