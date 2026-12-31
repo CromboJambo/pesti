@@ -1,12 +1,21 @@
 # Changelog
 
-## [0.1.16] - 2026-12-29
+## [0.1.17] - 2026-12-31
 
 ### Changed
-- Bump version to 0.1.16
+- Bump version to 0.1.17
 
 ### Added
-- fix(manifests): inherited license/repository on publish-target crates
+- Mark CONTINUOUS-BATCHING-SPEC On-Hold with stalled annotation
+- chore(conformance): lock re-resolved against published registry versions (runner 0.1.15, gguf 0.2.6)
+- fix(publish): unblock server/jev-training/conformance for crates.io
+
+
+### Bug Fixes
+
+* **publish:** unblock server/jev-training/conformance for crates.io ([34a077b](https://github.com/CromboJambo/pesti/commit/34a077b496caed4b370bdccb75cb80cd7a5a854a))
+
+## [0.1.16](https://github.com/CromboJambo/pesti/compare/v0.1.15...v0.1.16) (2026-12-29)
 
 
 ### Bug Fixes
